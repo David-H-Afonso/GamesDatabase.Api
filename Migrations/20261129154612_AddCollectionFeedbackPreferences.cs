@@ -51,13 +51,10 @@ namespace GamesDatabase.Api.Migrations
             migrationBuilder.DropTable(
                 name: "daily_game_pick");
 
-            migrationBuilder.DropColumn(
-                name: "color",
-                table: "playlist_group");
-
-            migrationBuilder.DropColumn(
-                name: "manual_completion_level",
-                table: "game");
+            // SQLite supports native DROP COLUMN. An EF table rebuild would
+            // reset the AUTOINCREMENT high-water mark to the largest live ID.
+            migrationBuilder.Sql("ALTER TABLE playlist_group DROP COLUMN color;");
+            migrationBuilder.Sql("ALTER TABLE game DROP COLUMN manual_completion_level;");
         }
     }
 }

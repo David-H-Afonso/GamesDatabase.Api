@@ -50,13 +50,17 @@ public sealed class UserLanguageMigrationTests
             return JsonSerializer.Serialize(snapshot);
         }
 
-        var before = await Snapshot(); var migrator = db.GetService<IMigrator>();
+        var latest = await Snapshot(); var migrator = db.GetService<IMigrator>();
+        const string languageMigration = "20261127141118_AddUserPreferredLanguage";
+        await migrator.MigrateAsync(languageMigration);
+        var before = await Snapshot();
         for (var pass = 0; pass < 2; pass++)
         {
             await migrator.MigrateAsync("20261127115001_AddMetadataAutofillJobs"); Assert.Equal(before, await Snapshot());
-            await migrator.MigrateAsync(); db.ChangeTracker.Clear(); Assert.Equal(before, await Snapshot());
+            await migrator.MigrateAsync(languageMigration); db.ChangeTracker.Clear(); Assert.Equal(before, await Snapshot());
             Assert.Null((await db.Users.SingleAsync()).PreferredLanguage);
         }
+        await migrator.MigrateAsync(); db.ChangeTracker.Clear(); Assert.Equal(latest, await Snapshot());
         var next = new Game { UserId = user.Id, StatusId = status.Id, Name = "After language migration" }; db.Games.Add(next); await db.SaveChangesAsync(); Assert.True(next.Id > highest);
         await using var check = connection.CreateCommand(); check.CommandText = "PRAGMA integrity_check"; Assert.Equal("ok", await check.ExecuteScalarAsync());
         check.CommandText = "PRAGMA foreign_key_check"; await using var errors = await check.ExecuteReaderAsync(); Assert.False(await errors.ReadAsync());
