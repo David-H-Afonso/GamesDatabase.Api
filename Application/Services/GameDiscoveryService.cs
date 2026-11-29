@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using GamesDatabase.Api.Application.Interfaces;
 using GamesDatabase.Api.Application.Mapping;
 using GamesDatabase.Api.Application.Services.Steam;
@@ -12,9 +13,10 @@ using Microsoft.EntityFrameworkCore;
 
 namespace GamesDatabase.Api.Application.Services;
 
-/// <summary>Owned discovery reads. One UTC boundary for everyone, no timer or persisted shuffle.</summary>
+/// <summary>Owned discovery reads with a bounded snapshot per UTC day and set of filters.</summary>
 public sealed class GameDiscoveryService(GamesDbContext context, TimeProvider clock) : IGameDiscoveryService
 {
+    public const int DailyPickLimit = 6;
     private IQueryable<Game> Games(int userId) => context.Games.AsNoTracking().AsSplitQuery()
         .Where(game => game.UserId == userId)
         .Include(game => game.Status).Include(game => game.Platform).Include(game => game.PlayedStatus)
@@ -84,16 +86,31 @@ public sealed class GameDiscoveryService(GamesDbContext context, TimeProvider cl
         return ordered.Skip(offset).Concat(ordered.Take(offset)).ToList();
     }
 
-    private async Task<List<int>> DailyIdsAsync(int userId, RecommendationFiltersDto filters, DateOnly day, string? search, CancellationToken cancellationToken)
+    private async Task<List<int>> DailyIdsAsync(int userId, RecommendationFiltersDto filters, DateOnly day, CancellationToken cancellationToken)
     {
         if (await ValidateFiltersAsync(filters, userId, cancellationToken) is { } error) throw new ArgumentException(error);
-        var ids = await Eligible(userId, filters).Select(game => game.Id).ToListAsync(cancellationToken);
-        var ordered = OrderForDay(ids, userId, day);
-        if (string.IsNullOrWhiteSpace(search)) return ordered;
-        var phrase = new NameSearchDto { IncludeTerms = [search] };
-        var matching = await Eligible(userId, filters).Select(game => new { game.Id, game.Name }).ToListAsync(cancellationToken);
-        var found = matching.Where(game => NameSearchMatching.Matches(game.Name, phrase)).Select(game => game.Id).ToHashSet();
-        return ordered.Where(found.Contains).ToList();
+        var keyData = JsonSerializer.SerializeToUtf8Bytes(new[] { filters.IncludedStatusIds.Distinct().Order().ToArray(), filters.ExcludedStatusIds.Distinct().Order().ToArray() });
+        var filterKey = Convert.ToHexString(SHA256.HashData(keyData));
+        var dayNumber = day.DayNumber;
+        var stored = context.DailyGamePicks.AsNoTracking()
+            .Where(pick => pick.UserId == userId && pick.DayNumber == dayNumber && pick.FilterKey == filterKey)
+            .Select(pick => pick.GameIdsJson);
+        var snapshot = await stored.SingleOrDefaultAsync(cancellationToken);
+        if (snapshot is null)
+        {
+            var candidates = await Eligible(userId, filters).Select(game => game.Id).ToListAsync(cancellationToken);
+            var proposed = JsonSerializer.Serialize(OrderForDay(candidates, userId, day).Take(DailyPickLimit));
+            // Concurrent readers keep the first committed snapshot, including an empty one.
+            await context.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO daily_game_pick (user_id, day_number, filter_key, game_ids_json)
+                VALUES ({userId}, {dayNumber}, {filterKey}, {proposed})
+                ON CONFLICT (user_id, day_number, filter_key) DO NOTHING
+                """, cancellationToken);
+            snapshot = await stored.SingleAsync(cancellationToken);
+            // Discard older snapshots on demand. Retain yesterday for reads racing midnight.
+            await context.DailyGamePicks.Where(pick => pick.UserId == userId && pick.DayNumber < dayNumber - 1).ExecuteDeleteAsync(cancellationToken);
+        }
+        return JsonSerializer.Deserialize<List<int>>(snapshot) ?? [];
     }
 
     private async Task<List<GameDto>> ReadAsync(List<int> ids, int userId, CancellationToken cancellationToken)
@@ -109,21 +126,24 @@ public sealed class GameDiscoveryService(GamesDbContext context, TimeProvider cl
     {
         var now = clock.GetUtcNow();
         var day = DateOnly.FromDateTime(now.UtcDateTime);
-        var ids = await DailyIdsAsync(userId, filters, day, null, cancellationToken);
+        var ids = await DailyIdsAsync(userId, filters, day, cancellationToken);
+        var items = await ReadAsync(ids.Take(Math.Clamp(count, 1, DailyPickLimit)).ToList(), userId, cancellationToken);
         return new()
         {
             Day = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             RefreshAt = new DateTimeOffset(day.AddDays(1).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc)),
             ServerTime = now,
-            TotalMatches = ids.Count,
-            Items = await ReadAsync(ids.Take(Math.Clamp(count, 1, 24)).ToList(), userId, cancellationToken)
+            TotalMatches = items.Count,
+            Items = items
         };
     }
 
-    public async Task<PagedResult<GameDto>> DailyPageAsync(int userId, RecommendationFiltersDto filters, int page, int pageSize, string? search, CancellationToken cancellationToken = default)
+    public async Task<PagedResult<GameDto>> DailyPageAsync(int userId, RecommendationFiltersDto filters, int count, int page, int pageSize, string? search, CancellationToken cancellationToken = default)
     {
         page = Math.Clamp(page, 1, 1_000_000); pageSize = Math.Clamp(pageSize, 1, 200);
-        var ids = await DailyIdsAsync(userId, filters, DateOnly.FromDateTime(clock.GetUtcNow().UtcDateTime), search, cancellationToken);
-        return new() { Page = page, PageSize = pageSize, TotalCount = ids.Count, Data = await ReadAsync(ids.Skip((page - 1) * pageSize).Take(pageSize).ToList(), userId, cancellationToken) };
+        var picks = await DailyAsync(userId, filters, count, cancellationToken);
+        var phrase = new NameSearchDto { IncludeTerms = string.IsNullOrWhiteSpace(search) ? [] : [search] };
+        var items = picks.Items.Where(game => NameSearchMatching.Matches(game.Name, phrase)).ToList();
+        return new() { Page = page, PageSize = pageSize, TotalCount = items.Count, Data = items.Skip((page - 1) * pageSize).Take(pageSize) };
     }
 }

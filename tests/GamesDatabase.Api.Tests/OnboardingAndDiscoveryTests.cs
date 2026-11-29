@@ -202,12 +202,43 @@ public sealed class OnboardingAndDiscoveryTests(GamesDatabaseApiFactory factory)
         db.Games.AddRange(Enumerable.Range(1, 12).Select(index => new Game { UserId = user.Id, StatusId = status.Id, Name = "Clock game " + index })); await db.SaveChangesAsync();
         var clock = new MutableClock { Value = new DateTimeOffset(2026, 11, 25, 23, 59, 59, TimeSpan.Zero) };
         var service = new GameDiscoveryService(db, clock); var first = await service.DailyAsync(user.Id, new(), 24);
+        Assert.Equal(6, first.Items.Count); Assert.Equal(6, first.TotalMatches);
         Assert.Equal(first.Items.Select(game => game.Id), (await service.DailyAsync(user.Id, new(), 24)).Items.Select(game => game.Id));
         Assert.Equal("2026-11-25", first.Day); Assert.Equal(new DateTimeOffset(2026, 11, 26, 0, 0, 0, TimeSpan.Zero), first.RefreshAt);
         clock.Value = first.RefreshAt;
         var tomorrow = await service.DailyAsync(user.Id, new(), 24); Assert.Equal("2026-11-26", tomorrow.Day); Assert.NotEqual(first.Items[0].Id, tomorrow.Items[0].Id);
-        Assert.Equal(first.Items.Select(game => game.Id).Order(), tomorrow.Items.Select(game => game.Id).Order());
+        Assert.Equal(first.Items.Skip(1).Select(game => game.Id), tomorrow.Items.Take(5).Select(game => game.Id));
         Assert.Empty((await service.DailyAsync(user.Id, new() { ExcludedStatusIds = [status.Id] }, 24)).Items);
+    }
+
+    [Fact]
+    public async Task Daily_picks_survive_library_edits_and_a_new_context_without_refilling_deleted_picks()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:"); await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<GamesDbContext>().UseSqlite(connection).Options;
+        await using var db = new GamesDbContext(options); await db.Database.EnsureCreatedAsync();
+        var user = new User { Username = "Daily fixture" }; db.Users.Add(user); await db.SaveChangesAsync();
+        var regular = new GameStatus { UserId = user.Id, Name = "Fixture backlog" };
+        var playing = new GameStatus { UserId = user.Id, Name = "Fixture playing", StatusType = SpecialStatusType.Playing };
+        db.GameStatuses.AddRange(regular, playing); await db.SaveChangesAsync();
+        db.Games.AddRange(Enumerable.Range(1, 10).Select(index => new Game { UserId = user.Id, StatusId = regular.Id, Name = $"Daily fixture {index}" }));
+        await db.SaveChangesAsync();
+        var clock = new MutableClock { Value = new DateTimeOffset(2026, 11, 25, 12, 0, 0, TimeSpan.Zero) };
+        var first = await new GameDiscoveryService(db, clock).DailyAsync(user.Id, new() { IncludedStatusIds = [regular.Id, regular.Id] }, 24);
+        Assert.Equal(6, first.Items.Count);
+        db.Games.Remove((await db.Games.FindAsync(first.Items[0].Id))!);
+        (await db.Games.FindAsync(first.Items[1].Id))!.StatusId = playing.Id;
+        db.Games.Add(new Game { UserId = user.Id, StatusId = regular.Id, Name = "New after selection" }); await db.SaveChangesAsync();
+        await using var next = new GamesDbContext(options);
+        var reopened = new GameDiscoveryService(next, clock);
+        var filters = new RecommendationFiltersDto { IncludedStatusIds = [regular.Id] };
+        var sameDay = await reopened.DailyAsync(user.Id, filters, 12);
+        Assert.Equal(first.Items.Skip(1).Select(game => game.Id), sameDay.Items.Select(game => game.Id));
+        Assert.Equal(5, sameDay.TotalMatches);
+        var page = await reopened.DailyPageAsync(user.Id, filters, 3, 1, 100, null);
+        Assert.Equal(first.Items.Skip(1).Take(2).Select(game => game.Id), page.Data.Select(game => game.Id));
+        Assert.Empty((await reopened.DailyPageAsync(user.Id, filters, 6, 1, 100, "New after selection")).Data);
+        Assert.Single(await next.DailyGamePicks.ToListAsync());
     }
     private sealed class MutableClock : TimeProvider { public DateTimeOffset Value { get; set; } public override DateTimeOffset GetUtcNow() => Value; }
 }

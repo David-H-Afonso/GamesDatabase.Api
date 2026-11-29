@@ -113,13 +113,15 @@ backup/restore plan and cannot discard newer writes.
 win. IDs must be owned; count 1–24, status groups at most 100.
 
 The result has `day`, `serverTime`, UTC `refreshAt`, `totalMatches` and `items`.
-An owner-specific stable order rotates once per UTC day; small pools can repeat
-games. No scheduled worker or stored shuffle is needed.
+The API persists up to six picked IDs for the owner, UTC day and set of filters
+on the first read. Edits to the library do not replace them; deleted games are
+omitted without refilling. The next selection is available at 00:00 UTC. No
+scheduled worker is needed for this.
 
 Home supports `source: { kind: "recommendations", recommendations: { ... } }`.
-Resolved rows include day/deadline/server time. Full row results use the same pool
-and daily order, independently of preview count. Existing saved Home layouts are
-not overwritten to insert a new row.
+Resolved rows include day/deadline/server time. Full row results use the same
+selection and respect the smaller configured preview count. Existing saved Home
+layouts are not overwritten to insert a new row.
 
 ## Reviewed metadata
 

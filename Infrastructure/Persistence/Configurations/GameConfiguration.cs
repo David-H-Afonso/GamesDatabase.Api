@@ -55,6 +55,7 @@ public class GameConfiguration : IEntityTypeConfiguration<Game>
         entity.Property(e => e.ManualPlaytimeMinutes).HasColumnName("manual_playtime_minutes");
         entity.Property(e => e.ManualPlaytimeIsAdditive).HasColumnName("manual_playtime_is_additive").HasDefaultValue(false);
         entity.Property(e => e.IsManuallyCompleted).HasColumnName("IsManuallyCompleted");
+        entity.Property(e => e.ManualCompletion).HasColumnName("manual_completion_level").HasMaxLength(9);
         entity.Property(e => e.ModifiedSinceExport).HasColumnName("modified_since_export").HasDefaultValue(true);
         entity.Property(e => e.UserId).HasColumnName("user_id").IsRequired();
         entity.Property(e => e.CreatedAt).HasColumnName("created_at");

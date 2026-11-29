@@ -226,6 +226,7 @@ public class BackupScheduleService : BackgroundService
                     ManualPlaytimeMinutes = g.ManualPlaytimeMinutes?.ToString() ?? "",
                     ManualPlaytimeIsAdditive = g.ManualPlaytimeIsAdditive.ToString(),
                     IsManuallyCompleted = g.IsManuallyCompleted.ToString(),
+                    ManualCompletion = g.ManualCompletion,
                     SteamCompletionPreserved = g.SteamCompletionPreserved.ToString()
                 });
             }

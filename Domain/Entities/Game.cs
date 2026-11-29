@@ -75,8 +75,9 @@ public class Game
     public int? ManualPlaytimeMinutes { get; set; }
     public bool ManualPlaytimeIsAdditive { get; set; }
 
-    // Manual completion. For non-Steam games this is also the 100% declaration.
+    // The nullable level preserves the old interpretation when only the flag was stored.
     public bool IsManuallyCompleted { get; set; } = false;
+    public string? ManualCompletion { get; set; }
 
     // Export tracking
     public bool ModifiedSinceExport { get; set; } = true;

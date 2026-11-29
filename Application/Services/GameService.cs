@@ -254,6 +254,8 @@ public class GameService : IGameService
     {
         if (gameDto.CreationRequestId == Guid.Empty)
             return GameServiceResult<GameDto>.BadRequest("CreationRequestId must be a non-empty UUID.");
+        if (gameDto.ManualCompletion is not null && !ManualGameCompletion.IsValid(gameDto.ManualCompletion))
+            return GameServiceResult<GameDto>.BadRequest("manualCompletion must be none, completed or full.");
         var creationHash = gameDto.CreationRequestId.HasValue
             ? Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(JsonSerializer.Serialize(gameDto))))
             : null;
@@ -369,6 +371,20 @@ public class GameService : IGameService
         // game, its mappings, timestamps or history. An ID-only FK is not ownership.
         if (gameDto.ValueKind != JsonValueKind.Object)
             return GameServiceResult.BadRequest("Game updates must be a JSON object.");
+        string? manualCompletion = null;
+        bool? legacyCompletion = null;
+        if (gameDto.TryGetProperty("manualCompletion", out var manualCompletionElement))
+        {
+            if (manualCompletionElement.ValueKind != JsonValueKind.String || !ManualGameCompletion.IsValid(manualCompletionElement.GetString()))
+                return GameServiceResult.BadRequest("manualCompletion must be none, completed or full.");
+            manualCompletion = manualCompletionElement.GetString();
+        }
+        else if (gameDto.TryGetProperty("isManuallyCompleted", out var legacyCompletionElement))
+        {
+            if (legacyCompletionElement.ValueKind is not (JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null))
+                return GameServiceResult.BadRequest("isManuallyCompleted must be a boolean.");
+            legacyCompletion = legacyCompletionElement.ValueKind == JsonValueKind.True;
+        }
         foreach (var (field, label) in new[] { ("statusId", "StatusId"), ("platformId", "PlatformId"), ("playedStatusId", "PlayedStatusId") })
         {
             if (!gameDto.TryGetProperty(field, out var value) || value.ValueKind == JsonValueKind.Null) continue;
@@ -664,10 +680,7 @@ public class GameService : IGameService
             game.ManualPlaytimeIsAdditive = additiveElement.GetBoolean();
         }
 
-        if (gameDto.TryGetProperty("isManuallyCompleted", out var isManuallyCompletedElement))
-        {
-            game.IsManuallyCompleted = isManuallyCompletedElement.ValueKind != JsonValueKind.Null && isManuallyCompletedElement.GetBoolean();
-        }
+        ManualGameCompletion.Apply(game, manualCompletion, legacyCompletion);
 
         if (gameDto.TryGetProperty("critic", out _) || gameDto.TryGetProperty("story", out _)) game.CalculateScore();
 

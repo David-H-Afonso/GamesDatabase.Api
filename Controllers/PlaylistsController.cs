@@ -70,6 +70,13 @@ public sealed class PlaylistsController(IPlaylistService playlistService) : Base
         return ToActionResult(result, nameof(GetPlaylist));
     }
 
+    [HttpPost("{id:int}/duplicate")]
+    public async Task<ActionResult<PlaylistDto>> DuplicatePlaylist(int id, PlaylistDuplicateDto dto)
+    {
+        if (CurrentUserId is not > 0) return Unauthorized();
+        return ToActionResult(await playlistService.DuplicatePlaylistAsync(id, dto, CurrentUserId.Value), nameof(GetPlaylist));
+    }
+
     [HttpPut("{id}")]
     public async Task<ActionResult<PlaylistDto>> UpdatePlaylist(int id, PlaylistUpdateDto dto)
     {

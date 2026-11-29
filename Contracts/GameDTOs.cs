@@ -50,8 +50,9 @@ public class GameDto
     public int? ManualPlaytimeMinutes { get; set; }
     public bool ManualPlaytimeIsAdditive { get; set; }
 
-    // Manual 100% completion
+    // Manual declaration, independent of achievement counts.
     public bool IsManuallyCompleted { get; set; }
+    public string? ManualCompletion { get; set; }
 
     // Audit fields
     public DateTime CreatedAt { get; set; }
@@ -99,8 +100,10 @@ public class GameCreateDto
     public int? ManualPlaytimeMinutes { get; set; }
     public bool ManualPlaytimeIsAdditive { get; set; }
 
-    // Manual 100% completion
     public bool? IsManuallyCompleted { get; set; }
+    // Omit when unused so existing create-request fingerprints stay valid.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ManualCompletion { get; set; }
 }
 
 public class GameUpdateDto
@@ -136,8 +139,8 @@ public class GameUpdateDto
     public int? ManualPlaytimeMinutes { get; set; }
     public bool? ManualPlaytimeIsAdditive { get; set; }
 
-    // Manual 100% completion
     public bool? IsManuallyCompleted { get; set; }
+    public string? ManualCompletion { get; set; }
 }
 
 public class BulkUpdateGameDto

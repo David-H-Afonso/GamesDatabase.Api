@@ -152,6 +152,7 @@ public class GamesDbContext : DbContext
     public DbSet<HouseholdAccessToken> HouseholdAccessTokens { get; set; }
     public DbSet<HouseholdRefreshToken> HouseholdRefreshTokens { get; set; }
     public DbSet<CollectionPreferences> CollectionPreferences { get; set; }
+    public DbSet<DailyGamePick> DailyGamePicks { get; set; }
     public DbSet<OnboardingState> OnboardingStates { get; set; }
     public DbSet<MetadataAutofillJob> MetadataAutofillJobs { get; set; }
 

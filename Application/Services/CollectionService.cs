@@ -23,15 +23,17 @@ public sealed class CollectionService(GamesDbContext context, IGameService gameS
     public async Task<HomeConfigDto> GetHomeAsync(int userId)
     {
         var stored = await context.CollectionPreferences.AsNoTracking().SingleOrDefaultAsync(value => value.UserId == userId);
-        HomeConfigDto? config = null;
-        if (stored is not null)
-        {
-            try { config = JsonSerializer.Deserialize<HomeConfigDto>(stored.HomeConfigJson, JsonOptions); }
-            catch (JsonException) { /* A newer or invalid stored format is not overwritten by reading. */ }
-        }
+        var config = ReadStoredHome(stored);
         if (config?.Version != 1 || config.Rows is null || config.Rows.Count == 0 && stored?.HomeConfigJson == "{}") config = await DefaultHomeAsync(userId);
         config.Revision = stored?.Revision ?? 0;
         return config;
+    }
+
+    private static HomeConfigDto? ReadStoredHome(CollectionPreferences? stored)
+    {
+        if (stored is null) return null;
+        try { return JsonSerializer.Deserialize<HomeConfigDto>(stored.HomeConfigJson, JsonOptions); }
+        catch (JsonException) { return null; }
     }
 
     private async Task<HomeConfigDto> DefaultHomeAsync(int userId)
@@ -50,11 +52,15 @@ public sealed class CollectionService(GamesDbContext context, IGameService gameS
     public async Task<CatalogServiceResult<HomeConfigDto>> SaveHomeAsync(HomeConfigDto request, int userId)
     {
         if (request.Version != 1 || request.Revision < 0) return CatalogServiceResult<HomeConfigDto>.BadRequest("Unsupported Home configuration.");
-        if (await ValidateRowsAsync(request.Rows, userId, true) is { } error) return CatalogServiceResult<HomeConfigDto>.BadRequest(error);
         var stored = await context.CollectionPreferences.SingleOrDefaultAsync(value => value.UserId == userId);
         if ((stored?.Revision ?? 0) != request.Revision) return CatalogServiceResult<HomeConfigDto>.ConflictResult("Home configuration changed in another client. Reload before saving.");
+        if (await ValidateRowsAsync(request.Rows, userId, true, ReadStoredHome(stored)?.Rows) is { } error) return CatalogServiceResult<HomeConfigDto>.BadRequest(error);
         stored ??= NewPreferences(userId);
-        request.Rows.ForEach(row => row.Title = string.IsNullOrWhiteSpace(row.Title) ? null : row.Title.Trim());
+        foreach (var row in request.Rows)
+        {
+            row.Title = string.IsNullOrWhiteSpace(row.Title) ? null : row.Title.Trim();
+            if (row.Source.Kind == "recommendations") row.PreviewCount = Math.Min(row.PreviewCount, GameDiscoveryService.DailyPickLimit);
+        }
         stored.HomeConfigJson = JsonSerializer.Serialize(new HomeConfigDto { Rows = request.Rows }, JsonOptions);
         stored.Revision++;
         stored.UpdatedAt = DateTime.UtcNow;
@@ -71,15 +77,19 @@ public sealed class CollectionService(GamesDbContext context, IGameService gameS
         return stored;
     }
 
-    private async Task<string?> ValidateRowsAsync(List<HomeRowDto>? rows, int userId, bool requireOwned)
+    private async Task<string?> ValidateRowsAsync(List<HomeRowDto>? rows, int userId, bool requireOwned, List<HomeRowDto>? previouslySaved = null)
     {
         if (ValidateRowStructure(rows) is { } validation) return validation;
         foreach (var row in rows!.Where(row => row.Source.Kind == "recommendations"))
             if (await discovery.ValidateFiltersAsync(row.Source.Recommendations, userId) is { } error) return error;
         if (requireOwned)
         {
-            var listIds = rows!.Where(row => row.Source.Kind == "playlist").Select(row => row.Source.PlaylistId!.Value).Distinct().ToList();
-            var viewIds = rows!.Where(row => row.Source.Kind == "view").Select(row => row.Source.ViewId!.Value).Distinct().ToList();
+            // A deleted source may remain in an existing row; it still cannot resolve.
+            // Never allow adding it to a new row or replacing a row's source with it.
+            var changedRows = rows!.Where(row => !(previouslySaved?.Any(old => old?.Source is { } source && old.Id == row.Id &&
+                source.Kind == row.Source.Kind && source.PlaylistId == row.Source.PlaylistId && source.ViewId == row.Source.ViewId) ?? false)).ToList();
+            var listIds = changedRows.Where(row => row.Source.Kind == "playlist").Select(row => row.Source.PlaylistId!.Value).Distinct().ToList();
+            var viewIds = changedRows.Where(row => row.Source.Kind == "view").Select(row => row.Source.ViewId!.Value).Distinct().ToList();
             if (await context.Playlists.CountAsync(value => value.UserId == userId && listIds.Contains(value.Id)) != listIds.Count || await context.GameViews.CountAsync(value => value.UserId == userId && viewIds.Contains(value.Id)) != viewIds.Count) return "One or more sources are no longer available.";
         }
         return null;
@@ -187,7 +197,7 @@ public sealed class CollectionService(GamesDbContext context, IGameService gameS
             var result = await gameService.GetGamesAsync(new() { StatusId = status.Value, NameSearch = phrase, SortBy = "status", Page = page, PageSize = pageSize }, userId);
             return result.Success ? result.Data : null;
         }
-        if (row.Source.Kind == "recommendations") return await discovery.DailyPageAsync(userId, row.Source.Recommendations!, page, pageSize, search);
+        if (row.Source.Kind == "recommendations") return await discovery.DailyPageAsync(userId, row.Source.Recommendations!, row.PreviewCount, page, pageSize, search);
         return null;
     }
 

@@ -358,7 +358,8 @@ public class GameImportExportService : IGameImportExportService
                 SteamPlaytime2Weeks = g.SteamPlaytime2Weeks?.ToString() ?? "", SteamLastSynced = g.SteamLastSynced?.ToString("O") ?? "",
                 ManualPlaytimeMinutes = g.ManualPlaytimeMinutes?.ToString() ?? "",
                 ManualPlaytimeIsAdditive = g.ManualPlaytimeIsAdditive.ToString(),
-                IsManuallyCompleted = g.IsManuallyCompleted.ToString(), SteamCompletionPreserved = g.SteamCompletionPreserved.ToString()
+                IsManuallyCompleted = g.IsManuallyCompleted.ToString(), ManualCompletion = g.ManualCompletion,
+                SteamCompletionPreserved = g.SteamCompletionPreserved.ToString()
             });
         }
 
@@ -613,7 +614,7 @@ public class GameImportExportService : IGameImportExportService
                     existing.SteamLastSynced = ParseNullableDateTime(record.SteamLastSynced);
                     existing.ManualPlaytimeMinutes = manualMinutes;
                     if (additiveMode.HasValue) existing.ManualPlaytimeIsAdditive = additiveMode.Value;
-                    if (bool.TryParse(record.IsManuallyCompleted, out var manualCompletion)) existing.IsManuallyCompleted = manualCompletion;
+                    ApplyManualCompletion(existing, record);
                     // History is monotonic. Old/missing/false CSV values cannot erase it.
                     existing.SteamCompletionPreserved |= bool.TryParse(record.SteamCompletionPreserved, out var preservedCompletion) && preservedCompletion;
                     existing.CalculateScore();
@@ -664,9 +665,9 @@ public class GameImportExportService : IGameImportExportService
                         SteamLastSynced = ParseNullableDateTime(record.SteamLastSynced),
                         ManualPlaytimeMinutes = manualMinutes,
                         ManualPlaytimeIsAdditive = additiveMode ?? false,
-                        IsManuallyCompleted = bool.TryParse(record.IsManuallyCompleted, out var manualCompletion) && manualCompletion,
                         SteamCompletionPreserved = bool.TryParse(record.SteamCompletionPreserved, out var preservedCompletion) && preservedCompletion
                     };
+                    ApplyManualCompletion(newGame, record);
                     newGame.CalculateScore();
                     _context.Games.Add(newGame);
                     await _context.SaveChangesAsync();
@@ -1037,6 +1038,7 @@ public class GameImportExportService : IGameImportExportService
                 ManualPlaytimeIsAdditive = ApplyExportString(g.ManualPlaytimeIsAdditive.ToString(), "manualPlaytimeIsAdditive", effectiveConfig),
                 // Completion declarations/history are portable metadata, not cached Steam definitions.
                 IsManuallyCompleted = g.IsManuallyCompleted.ToString(),
+                ManualCompletion = g.ManualCompletion,
                 SteamCompletionPreserved = g.SteamCompletionPreserved.ToString(),
             });
         }
@@ -1258,7 +1260,7 @@ public class GameImportExportService : IGameImportExportService
                     existing.SteamLastSynced = ParseNullableDateTime(resolvedSteamLastSynced);
                     existing.ManualPlaytimeMinutes = manualMinutes;
                     if (additiveMode.HasValue) existing.ManualPlaytimeIsAdditive = additiveMode.Value;
-                    if (bool.TryParse(record.IsManuallyCompleted, out var manualCompletion)) existing.IsManuallyCompleted = manualCompletion;
+                    ApplyManualCompletion(existing, record);
                     existing.SteamCompletionPreserved |= bool.TryParse(record.SteamCompletionPreserved, out var preservedCompletion) && preservedCompletion;
                     existing.CalculateScore();
 
@@ -1301,9 +1303,9 @@ public class GameImportExportService : IGameImportExportService
                         SteamLastSynced = ParseNullableDateTime(resolvedSteamLastSynced),
                         ManualPlaytimeMinutes = manualMinutes,
                         ManualPlaytimeIsAdditive = additiveMode ?? false,
-                        IsManuallyCompleted = bool.TryParse(record.IsManuallyCompleted, out var manualCompletion) && manualCompletion,
                         SteamCompletionPreserved = bool.TryParse(record.SteamCompletionPreserved, out var preservedCompletion) && preservedCompletion,
                     };
+                    ApplyManualCompletion(newGame, record);
                     newGame.CalculateScore();
                     _context.Games.Add(newGame);
                     await _context.SaveChangesAsync();
@@ -1340,6 +1342,9 @@ public class GameImportExportService : IGameImportExportService
             catch { /* ignore locked files */ }
         }
     }
+
+    private static void ApplyManualCompletion(Game game, FullExportModel record) =>
+        ManualGameCompletion.Apply(game, record.ManualCompletion?.Trim(), bool.TryParse(record.IsManuallyCompleted, out var marked) ? marked : null);
 
     private static string? ReadDeveloper(string? value)
     {

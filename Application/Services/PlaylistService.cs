@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
 using GamesDatabase.Api.Application.Services.Steam;
 using GamesDatabase.Api.Common;
+using System.Text.RegularExpressions;
 
 namespace GamesDatabase.Api.Application.Services;
 
@@ -14,12 +15,14 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
 {
     public async Task<IEnumerable<PlaylistGroupDto>> GetGroupsAsync(int userId) => await context.Set<PlaylistGroup>()
         .Where(group => group.UserId == userId).OrderBy(group => group.SortOrder).ThenBy(group => group.Id)
-        .Select(group => new PlaylistGroupDto(group.Id, group.Name, group.SortOrder)).ToListAsync();
+        .Select(group => new PlaylistGroupDto(group.Id, group.Name, group.SortOrder, group.Color)).ToListAsync();
 
     public async Task<CatalogServiceResult<PlaylistGroupDto>> SaveGroupAsync(int? id, PlaylistGroupSaveDto dto, int userId)
     {
         var name = dto.Name.Trim();
         if (name.Length == 0 || name.Length > 150) return CatalogServiceResult<PlaylistGroupDto>.BadRequest("El nombre del grupo debe tener entre 1 y 150 caracteres.");
+        if (dto.Color is { } color && !Regex.IsMatch(color, "\\A#[0-9a-fA-F]{6}\\z"))
+            return CatalogServiceResult<PlaylistGroupDto>.BadRequest("El color debe estar en formato #RRGGBB.");
         if (await context.Set<PlaylistGroup>().AnyAsync(group => group.UserId == userId && group.Id != id && group.Name.ToLower() == name.ToLower()))
             return CatalogServiceResult<PlaylistGroupDto>.ConflictResult("Ya existe un grupo con ese nombre.");
         var group = id.HasValue ? await context.Set<PlaylistGroup>().FirstOrDefaultAsync(group => group.Id == id && group.UserId == userId) : null;
@@ -30,8 +33,9 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
             context.Add(group);
         }
         group.Name = name;
+        if (dto.ColorSpecified) group.Color = dto.Color?.ToUpperInvariant();
         await context.SaveChangesAsync();
-        return CatalogServiceResult<PlaylistGroupDto>.Ok(new(group.Id, group.Name, group.SortOrder));
+        return CatalogServiceResult<PlaylistGroupDto>.Ok(new(group.Id, group.Name, group.SortOrder, group.Color));
     }
 
     public async Task<CatalogServiceResult> DeleteGroupAsync(int id, int userId)
@@ -120,6 +124,36 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
         context.Playlists.Add(playlist);
         await context.SaveChangesAsync();
         return CatalogServiceResult<PlaylistDto>.Ok((await GetPlaylistByIdAsync(playlist.Id, userId))!);
+    }
+
+    public async Task<CatalogServiceResult<PlaylistDto>> DuplicatePlaylistAsync(int id, PlaylistDuplicateDto dto, int userId)
+    {
+        var name = dto.Name.Trim();
+        if (name.Length is 0 or > 150) return CatalogServiceResult<PlaylistDto>.BadRequest("El nombre de la playlist debe tener entre 1 y 150 caracteres.");
+
+        await using var transaction = await context.Database.BeginTransactionAsync();
+        var source = await context.Playlists.AsNoTracking()
+            .Include(list => list.Items.Where(item => item.Game.UserId == userId))
+            .SingleOrDefaultAsync(list => list.Id == id && list.UserId == userId);
+        if (source is null) return CatalogServiceResult<PlaylistDto>.NotFoundResult("Playlist no encontrada.");
+        if (await context.Playlists.AnyAsync(list => list.UserId == userId && list.Name == name))
+            return CatalogServiceResult<PlaylistDto>.ConflictResult("Ya existe una playlist con ese nombre.");
+
+        var groupId = source.GroupId;
+        if (groupId.HasValue && !await context.Set<PlaylistGroup>().AnyAsync(group => group.Id == groupId && group.UserId == userId)) groupId = null;
+        var sortOrder = await context.Playlists.Where(list => list.UserId == userId).MaxAsync(list => (int?)list.SortOrder) ?? 0;
+        var copy = new Playlist
+        {
+            Name = name, UserId = userId, GroupId = groupId, SortOrder = sortOrder + 1,
+            Description = source.Description, MaxLength = source.MaxLength, IsAutomatic = source.IsAutomatic,
+            RulesJson = source.RulesJson, HeroUrl = source.HeroUrl, CoverUrl = source.CoverUrl, LogoUrl = source.LogoUrl,
+            Items = source.IsAutomatic ? [] : source.Items.OrderBy(item => item.Position).ThenBy(item => item.Id)
+                .Select((item, position) => new PlaylistItem { GameId = item.GameId, Position = position }).ToList()
+        };
+        context.Playlists.Add(copy);
+        await context.SaveChangesAsync();
+        await transaction.CommitAsync();
+        return CatalogServiceResult<PlaylistDto>.Ok((await GetPlaylistByIdAsync(copy.Id, userId))!);
     }
 
     public async Task<CatalogServiceResult<PlaylistDto>> UpdatePlaylistAsync(int id, PlaylistUpdateDto dto, int userId)
@@ -351,7 +385,8 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
             .Where(game => game.UserId == userId && (ids.Contains(game.Id) || names.Contains(game.Name)))
             .ToListAsync();
         var gamesById = games.ToDictionary(game => game.Id);
-        var gamesByName = games.GroupBy(game => game.Name).ToDictionary(group => group.Key, group => group.Single());
+        // A shared title is not a unique identifier; explicit owned IDs still work.
+        var gamesByName = games.GroupBy(game => game.Name).Where(group => group.Count() == 1).ToDictionary(group => group.Key, group => group.Single());
         var resolvedGames = new List<Game>();
         var missing = new List<string>();
         foreach (var reference in dto.Games)

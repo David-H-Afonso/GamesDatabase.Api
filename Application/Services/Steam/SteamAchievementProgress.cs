@@ -1,4 +1,5 @@
 using GamesDatabase.Api.Contracts;
+using GamesDatabase.Api.Common;
 using GamesDatabase.Api.Domain.Entities;
 using GamesDatabase.Api.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -36,11 +37,11 @@ public static class SteamAchievementProgress
         }
         if (allAchievements.HasValue)
         {
-            // Strict means ALL currently available published achievements, including
-            // DLC the player cannot access. Archived/unobtainable content is excluded.
-            query = allAchievements.Value
-                ? query.Where(game => (game.IsManuallyCompleted && !game.SteamAppId.HasValue) || (game.SteamAppId.HasValue && fullIds.Contains(game.Id)))
-                : query.Where(game => !(game.IsManuallyCompleted && !game.SteamAppId.HasValue) && !(game.SteamAppId.HasValue && fullIds.Contains(game.Id)));
+            // Current 100% can be explicitly declared or verified by all current Steam achievements.
+            var requireFull = allAchievements.Value;
+            query = query.Where(game => (
+                (game.IsManuallyCompleted && (game.ManualCompletion == ManualGameCompletion.Full || (game.ManualCompletion == null && !game.SteamAppId.HasValue))) ||
+                (game.SteamAppId.HasValue && fullIds.Contains(game.Id))) == requireFull);
         }
         return query;
     }
@@ -79,10 +80,12 @@ public static class SteamAchievementProgress
                 game.SteamSetsTotal = setStats.Total;
                 game.SteamSetsCompleted = setStats.Completed;
             }
-            game.IsFullyCompleted = (game.IsManuallyCompleted && !game.SteamAppId.HasValue) ||
-                (game.SteamAppId.HasValue && game.SteamAchievementsTotal > 0 && game.SteamAchievementsUnlocked == game.SteamAchievementsTotal);
+            game.IsFullyCompleted = ManualGameCompletion.Level(game.IsManuallyCompleted, game.ManualCompletion, game.SteamAppId) == ManualGameCompletion.Full || HasAllSteamAchievements(game);
             game.IsCompleted = game.IsManuallyCompleted || game.SteamCompletionPreserved || game.IsFullyCompleted ||
                 game.SteamSetsCompleted > 0 || (game.SteamAchievementsTotal > 0 && game.SteamAchievementsUnlocked == game.SteamAchievementsTotal);
         }
     }
+
+    public static bool HasAllSteamAchievements(GameDto game) => game.SteamAppId.HasValue &&
+        game.SteamAchievementsTotal > 0 && game.SteamAchievementsUnlocked == game.SteamAchievementsTotal;
 }

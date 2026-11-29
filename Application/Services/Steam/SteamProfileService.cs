@@ -180,7 +180,7 @@ public class SteamProfileService : ISteamProfileService
             LastError = SteamSyncClassification.IsNotice(game.SteamAchievementsLastError) ? null : game.SteamAchievementsLastError,
             Notice = SteamSyncClassification.IsNotice(game.SteamAchievementsLastError) ? game.SteamAchievementsLastError : null,
             IsCompleted = dto.IsCompleted,
-            IsFullyCompleted = dto.IsFullyCompleted,
+            IsFullyCompleted = SteamAchievementProgress.HasAllSteamAchievements(dto),
             CompletionPreserved = game.SteamCompletionPreserved,
             TotalAchievements = dto.SteamAchievementsTotal,
             UnlockedAchievements = dto.SteamAchievementsUnlocked,

@@ -132,6 +132,31 @@ namespace GamesDatabase.Api.Migrations
                     b.ToTable("collection_preferences", (string)null);
                 });
 
+            modelBuilder.Entity("GamesDatabase.Api.Domain.Entities.DailyGamePick", b =>
+                {
+                    b.Property<int>("UserId")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("user_id");
+
+                    b.Property<int>("DayNumber")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("day_number");
+
+                    b.Property<string>("FilterKey")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("filter_key");
+
+                    b.Property<string>("GameIdsJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("game_ids_json");
+
+                    b.HasKey("UserId", "DayNumber", "FilterKey");
+
+                    b.ToTable("daily_game_pick", (string)null);
+                });
+
             modelBuilder.Entity("GamesDatabase.Api.Domain.Entities.DuplicateGameDismissal", b =>
                 {
                     b.Property<int>("Id")
@@ -243,6 +268,11 @@ namespace GamesDatabase.Api.Migrations
                     b.Property<string>("Logo")
                         .HasColumnType("TEXT")
                         .HasColumnName("logo");
+
+                    b.Property<string>("ManualCompletion")
+                        .HasMaxLength(9)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("manual_completion_level");
 
                     b.Property<bool>("ManualPlaytimeIsAdditive")
                         .ValueGeneratedOnAdd()
@@ -1414,6 +1444,11 @@ namespace GamesDatabase.Api.Migrations
                         .HasColumnType("INTEGER")
                         .HasColumnName("id");
 
+                    b.Property<string>("Color")
+                        .HasMaxLength(7)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("color");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(150)
@@ -1913,6 +1948,15 @@ namespace GamesDatabase.Api.Migrations
                         .IsRequired();
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("GamesDatabase.Api.Domain.Entities.DailyGamePick", b =>
+                {
+                    b.HasOne("GamesDatabase.Api.Domain.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("GamesDatabase.Api.Domain.Entities.DuplicateGameDismissal", b =>

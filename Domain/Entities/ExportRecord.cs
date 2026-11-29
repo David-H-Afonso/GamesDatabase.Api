@@ -109,6 +109,9 @@ public class ExportRecord
     [Optional, Name("IsManuallyCompleted")]
     public string? IsManuallyCompleted { get; set; }
 
+    [Optional, Name("ManualCompletion")]
+    public string? ManualCompletion { get; set; }
+
     [Optional, Name("SteamCompletionPreserved")]
     public string? SteamCompletionPreserved { get; set; }
 

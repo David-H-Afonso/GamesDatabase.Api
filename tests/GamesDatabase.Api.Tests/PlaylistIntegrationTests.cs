@@ -296,6 +296,73 @@ public sealed class PlaylistIntegrationTests : IClassFixture<GamesDatabaseApiFac
         Assert.Null((await owner.GetFromJsonAsync<PlaylistDto>($"/api/playlists/{playlist.Id}"))!.GroupId);
     }
 
+    [Fact]
+    public async Task An_owned_folder_color_survives_rename_and_can_be_cleared()
+    {
+        var owner = await CreateClientAsync("HouseholdUserA"); var other = await CreateClientAsync("HouseholdUserB");
+        var created = await owner.PostAsJsonAsync("/api/playlists/groups", new { name = "Colors fixture", color = "#4575c4" }); created.EnsureSuccessStatusCode();
+        var group = (await created.Content.ReadFromJsonAsync<PlaylistGroupDto>())!;
+        Assert.Equal("#4575C4", group.Color);
+        var route = $"/api/playlists/groups/{group.Id}";
+        Assert.Equal(HttpStatusCode.NotFound, (await other.PutAsJsonAsync(route, new { name = "Foreign", color = "#FFFFFF" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await owner.PutAsJsonAsync(route, new { name = "Invalid", color = "red" })).StatusCode);
+        var renamed = await owner.PutAsJsonAsync(route, new { name = "Renamed color fixture" }); renamed.EnsureSuccessStatusCode();
+        Assert.Equal(group.Color, (await renamed.Content.ReadFromJsonAsync<PlaylistGroupDto>())!.Color);
+        var cleared = await owner.PutAsJsonAsync(route, new { name = "Renamed color fixture", color = (string?)null }); cleared.EnsureSuccessStatusCode();
+        Assert.Null((await cleared.Content.ReadFromJsonAsync<PlaylistGroupDto>())!.Color);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Duplicating_a_playlist_copies_its_folder_and_definition_once(bool automatic)
+    {
+        var owner = await CreateClientAsync("HouseholdUserA"); var other = await CreateClientAsync("HouseholdUserB");
+        var existing = await CreateGameAsync(owner, $"Duplicate fixture game {automatic}");
+        var second = await CreateGameAsync(owner, $"Duplicate fixture next {automatic}");
+        var groupRequest = await owner.PostAsJsonAsync("/api/playlists/groups", new { name = $"Duplicate fixture folder {automatic}" }); groupRequest.EnsureSuccessStatusCode();
+        var group = (await groupRequest.Content.ReadFromJsonAsync<PlaylistGroupDto>())!;
+        var create = await owner.PostAsJsonAsync("/api/playlists", new PlaylistCreateDto
+        {
+            Name = $"Duplicate fixture original {automatic}", Description = "Keep the description", IsAutomatic = automatic,
+            HeroUrl = "https://images.test/playlist.jpg", MaxLength = 3,
+            Rules = new() { Search = $"fixture game {automatic}", OrderedGameIds = [existing.Id], ExcludedGameIds = [second.Id] }
+        });
+        create.EnsureSuccessStatusCode(); var source = (await create.Content.ReadFromJsonAsync<PlaylistDto>())!;
+        (await owner.PostAsJsonAsync($"/api/playlists/{source.Id}/move", new { groupId = group.Id })).EnsureSuccessStatusCode();
+        if (!automatic)
+            foreach (var id in new[] { second.Id, existing.Id }) (await owner.PostAsJsonAsync($"/api/playlists/{source.Id}/items", new { gameId = id })).EnsureSuccessStatusCode();
+        source = (await owner.GetFromJsonAsync<PlaylistDto>($"/api/playlists/{source.Id}"))!;
+        var route = $"/api/playlists/{source.Id}/duplicate"; var name = $"Duplicate fixture new {automatic}";
+        Assert.Equal(HttpStatusCode.NotFound, (await other.PostAsJsonAsync(route, new { name })).StatusCode);
+        var copied = await owner.PostAsJsonAsync(route, new { name = $" {name} " }); Assert.Equal(HttpStatusCode.Created, copied.StatusCode);
+        var copy = (await copied.Content.ReadFromJsonAsync<PlaylistDto>())!;
+        Assert.NotEqual(source.Id, copy.Id); Assert.Equal(name, copy.Name); Assert.Equal(group.Id, copy.GroupId);
+        Assert.Equal(source.Description, copy.Description); Assert.Equal(source.HeroUrlOverride, copy.HeroUrlOverride); Assert.Equal(3, copy.MaxLength);
+        Assert.Equal(source.Items.Select(item => item.GameId), copy.Items.Select(item => item.GameId));
+        Assert.Equal(automatic, copy.IsAutomatic);
+        if (automatic)
+        {
+            Assert.Equal(source.Rules!.OrderedGameIds, copy.Rules!.OrderedGameIds); Assert.Equal(source.Rules.ExcludedGameIds, copy.Rules.ExcludedGameIds);
+            await using var scope = factory.Services.CreateAsyncScope();
+            Assert.False(await scope.ServiceProvider.GetRequiredService<GamesDbContext>().PlaylistItems.AnyAsync(item => item.PlaylistId == copy.Id));
+        }
+        else Assert.Empty(copy.Items.Select(item => item.Id).Intersect(source.Items.Select(item => item.Id)));
+        Assert.Equal(HttpStatusCode.Conflict, (await owner.PostAsJsonAsync(route, new { name })).StatusCode);
+        Assert.Equal(source.Name, (await owner.GetFromJsonAsync<PlaylistDto>($"/api/playlists/{source.Id}"))!.Name);
+    }
+
+    [Fact]
+    public async Task Playlist_import_requires_IDs_for_ambiguous_titles_instead_of_throwing()
+    {
+        var client = await CreateClientAsync("HouseholdUserA");
+        var first = await CreateGameAsync(client, "Ambiguous backup title"); var second = await CreateGameAsync(client, first.Name);
+        var invalid = await client.PostAsJsonAsync("/api/playlists/import", new PlaylistTransferDto { Name = "Ambiguous name fixture", Games = [new() { Name = first.Name }] });
+        Assert.Equal(HttpStatusCode.NotFound, invalid.StatusCode);
+        var valid = await client.PostAsJsonAsync("/api/playlists/import", new PlaylistTransferDto { Name = "Explicit edition fixture", Games = [new() { GameId = second.Id, Name = second.Name }] });
+        valid.EnsureSuccessStatusCode(); Assert.Equal(second.Id, Assert.Single((await valid.Content.ReadFromJsonAsync<PlaylistDto>())!.Items).GameId);
+    }
+
     private async Task<HttpClient> CreateClientAsync(string username)
     {
         var client = factory.CreateClient();

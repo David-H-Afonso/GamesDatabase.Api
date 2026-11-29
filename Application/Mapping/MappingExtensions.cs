@@ -1,5 +1,6 @@
 using GamesDatabase.Api.Domain.Entities;
 using GamesDatabase.Api.Contracts;
+using GamesDatabase.Api.Common;
 
 namespace GamesDatabase.Api.Application.Mapping;
 
@@ -7,6 +8,7 @@ public static class MappingExtensions
 {
     public static GameDto ToDto(this Game game)
     {
+        var manualCompletion = ManualGameCompletion.Level(game.IsManuallyCompleted, game.ManualCompletion, game.SteamAppId);
         return new GameDto
         {
             Id = game.Id,
@@ -40,7 +42,7 @@ public static class MappingExtensions
             SteamLastSynced = game.SteamLastSynced.HasValue ? DateTime.SpecifyKind(game.SteamLastSynced.Value, DateTimeKind.Utc) : null,
             SteamCompletionPreserved = game.SteamCompletionPreserved,
             IsCompleted = game.IsManuallyCompleted || game.SteamCompletionPreserved,
-            IsFullyCompleted = game.IsManuallyCompleted && !game.SteamAppId.HasValue,
+            IsFullyCompleted = manualCompletion == ManualGameCompletion.Full,
             SteamFinishedSource = game.SteamFinishedSource,
             SteamFinishedLastValue = game.SteamFinishedLastValue,
             SteamFinishedSyncedAt = game.SteamFinishedSyncedAt.HasValue ? DateTime.SpecifyKind(game.SteamFinishedSyncedAt.Value, DateTimeKind.Utc) : null,
@@ -49,6 +51,7 @@ public static class MappingExtensions
             ManualPlaytimeMinutes = game.ManualPlaytimeMinutes,
             ManualPlaytimeIsAdditive = game.ManualPlaytimeIsAdditive,
             IsManuallyCompleted = game.IsManuallyCompleted,
+            ManualCompletion = manualCompletion,
             CreatedAt = DateTime.SpecifyKind(game.CreatedAt, DateTimeKind.Utc),
             UpdatedAt = DateTime.SpecifyKind(game.UpdatedAt, DateTimeKind.Utc),
             StatusName = game.Status?.Name,
@@ -92,9 +95,9 @@ public static class MappingExtensions
             Favorite = dto.Favorite ?? false,
             SteamAppId = dto.SteamAppId,
             ManualPlaytimeMinutes = GamesDatabase.Api.Common.GamePlaytime.NormalizeManual(dto.ManualPlaytimeMinutes),
-            ManualPlaytimeIsAdditive = dto.ManualPlaytimeIsAdditive,
-            IsManuallyCompleted = dto.IsManuallyCompleted ?? false
+            ManualPlaytimeIsAdditive = dto.ManualPlaytimeIsAdditive
         };
+        ManualGameCompletion.Apply(game, dto.ManualCompletion, dto.IsManuallyCompleted);
 
         // Calcular el score automáticamente
         game.CalculateScore();
@@ -129,7 +132,7 @@ public static class MappingExtensions
         if (dto.SteamAppId.HasValue) entity.SteamAppId = dto.SteamAppId.Value;
         if (dto.ManualPlaytimeMinutes.HasValue) entity.ManualPlaytimeMinutes = GamesDatabase.Api.Common.GamePlaytime.NormalizeManual(dto.ManualPlaytimeMinutes.Value);
         if (dto.ManualPlaytimeIsAdditive.HasValue) entity.ManualPlaytimeIsAdditive = dto.ManualPlaytimeIsAdditive.Value;
-        if (dto.IsManuallyCompleted.HasValue) entity.IsManuallyCompleted = dto.IsManuallyCompleted.Value;
+        ManualGameCompletion.Apply(entity, dto.ManualCompletion, dto.IsManuallyCompleted);
 
         entity.CalculateScore();
     }

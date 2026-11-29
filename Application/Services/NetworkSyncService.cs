@@ -580,6 +580,7 @@ public class NetworkSyncService : INetworkSyncService
                 ManualPlaytimeMinutes = game.ManualPlaytimeMinutes ?? "",
                 ManualPlaytimeIsAdditive = game.ManualPlaytimeIsAdditive ?? "",
                 IsManuallyCompleted = game.IsManuallyCompleted ?? "",
+                ManualCompletion = game.ManualCompletion ?? "",
                 SteamCompletionPreserved = game.SteamCompletionPreserved ?? ""
             };
             var metadataWritten = await WriteJsonToFileIfChangedAsync(Path.Combine(gamePath, "info.json"), gameInfo);

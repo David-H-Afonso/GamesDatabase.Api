@@ -101,14 +101,20 @@ to use `POST /api/playlists/{id}/move`; group organization is not an invented
 create/update property. Existing playlist JSON transfers remain version 1 and do
 not acquire folder organization implicitly.
 
+`POST /api/playlists/{id}/duplicate` with `{ "name": "New playlist name" }`
+creates an independent copy, in the same owned folder, with the original's artwork,
+capacity, description, manual membership/order or automatic rules. Virtual members
+are never persisted. A name already used by the owner returns 409. Folder create and
+update accept `color: "#RRGGBB"`; omit it to preserve the color or send `null` to reset.
+
 ## Configurable Home
 
 | Route | Contract |
 | --- | --- |
 | `GET /api/home/config` | Own saved configuration or derived defaults; reading creates no preference record |
 | `PUT /api/home/config` | Version 1, current revision and ordered rows; 409 on a stale concurrent revision |
-| `POST /api/home/rows/resolve` | Read-only batch `{ rows }`; results indexed by stable row ID |
-| `GET /api/home/rows/{id}/games` | Full saved source, independent of preview count; `page`, `pageSize`, optional literal `search` |
+| `POST /api/home/rows/resolve` | Batch `{ rows }`; results indexed by stable row ID; the first daily read may persist a recommendation snapshot only |
+| `GET /api/home/rows/{id}/games` | Full saved source, except recommendations return the saved row's bounded picks; `page`, `pageSize`, optional literal `search` |
 
 ```json
 {
@@ -137,8 +143,17 @@ Resolved rows expose `rowId`, `state`, optional `sourceName`/`errorCode`, `items
 have `recommendationDay`, UTC `refreshAt` and `serverTime`. States are
 `ready`, `empty`, `unavailable` or `error`. Empty/unavailable rows remain in the
 configuration so the owner can repair them; they never become the whole library.
+An existing unavailable playlist/view reference does not block saving other rows.
+Adding or changing such a reference still requires a source owned by the account.
 Removing/hiding a Home row does not delete its playlist, view or games. Playing
 membership uses `SpecialStatusType.Playing`, not translated names or Focus.
+
+Recommendations select at most six owned games per filter set and UTC day, using
+the smaller preview count when configured. The first selection is stored so an
+API restart or library change does not replace those titles before 00:00 UTC.
+Deleted games are omitted without refilling. Search and paging only narrow that
+selection. Migration `AddCollectionFeedbackPreferences` also adds optional folder
+colors and the manual completion level; existing rows are not rewritten.
 
 Preferences share a per-user concurrency revision with personal GOTY. A 409 must
 be shown and recovered by reloading, not silently retried as an overwrite.

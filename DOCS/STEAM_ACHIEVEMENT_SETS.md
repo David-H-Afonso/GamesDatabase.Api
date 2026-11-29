@@ -7,9 +7,8 @@
 | Surface | Meaning |
 | --- | --- |
 | `fullCompletion=true` / Completed | Manual completion, a previously completed game, any completed public Steam set, or every current achievement unlocked. |
-| `allAchievements=true` / 100% total | Every **current, public, obtainable** achievement from the base game **and all DLC**, including DLC the player cannot access. Archived achievements/sets, developer-only sets and deleted definitions do not block completion. |
-| Manual non-Steam game | The manual 100% declaration qualifies for both filters. |
-| Manual Steam game | Qualifies for Completed, but cannot override missing Steam achievements in 100% total. |
+| `allAchievements=true` / Current 100% | An explicit manual 100% declaration, or every **current, public, obtainable** Steam achievement from the base game **and all DLC**, including DLC the player cannot access. Archived achievements/sets, developer-only sets and deleted definitions do not block verification. |
+| `manualCompletion` | `none`, `completed` or `full`. Available for linked and non-linked games. `full` qualifies for both collection filters and leaves Steam totals unchanged. |
 
 Both query parameters also support `false`, and automatic playlist rules use the
 same names and policy. Completion filters can additionally narrow a saved view.
@@ -19,6 +18,11 @@ exclusive controls to avoid accidental stacking. No achievements is **not** 100%
 `game.completion` and `game.story` are estimated **hours**, not percentages.
 Achievement completion never automatically changes the user's gameplay status,
 finish date or manual declaration.
+
+Existing `isManuallyCompleted=true` values with no explicit level keep their old
+meaning: Completed for linked games, 100% for unlinked games. Setting the manual
+level on a linked game does not claim Steam-verified 100% in `/progress`. CSV
+backups retain the optional `ManualCompletion` column and the older flag.
 
 ### Historical preservation
 

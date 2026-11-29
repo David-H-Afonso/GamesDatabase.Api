@@ -347,6 +347,7 @@ public class ZipExportService : IZipExportService
                     ManualPlaytimeMinutes = game.ManualPlaytimeMinutes ?? "",
                     ManualPlaytimeIsAdditive = game.ManualPlaytimeIsAdditive ?? "",
                     IsManuallyCompleted = game.IsManuallyCompleted ?? "",
+                    ManualCompletion = game.ManualCompletion ?? "",
                     SteamCompletionPreserved = game.SteamCompletionPreserved ?? ""
                 };
                 await AddJsonToZip(archive, $"{basePath}/info.json", gameInfo);

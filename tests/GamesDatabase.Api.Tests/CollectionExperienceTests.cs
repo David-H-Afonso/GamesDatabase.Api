@@ -5,6 +5,7 @@ using System.Text.Json;
 using GamesDatabase.Api.Application.Services;
 using GamesDatabase.Api.Common;
 using GamesDatabase.Api.Contracts;
+using GamesDatabase.Api.Contracts.Steam;
 using GamesDatabase.Api.Domain.Entities;
 using GamesDatabase.Api.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -119,6 +120,45 @@ public sealed class CollectionExperienceTests(GamesDatabaseApiFactory factory) :
     }
 
     [Fact]
+    public async Task Deleting_a_playlist_does_not_block_editing_the_rest_of_Home()
+    {
+        var owner = await Client();
+        var response = await owner.PostAsJsonAsync("/api/playlists", new PlaylistCreateDto { Name = "Temporary Home source" });
+        response.EnsureSuccessStatusCode();
+        var list = (await response.Content.ReadFromJsonAsync<PlaylistDto>())!;
+        var home = (await owner.GetFromJsonAsync<HomeConfigDto>("/api/home/config"))!;
+        home.Rows = [new() { Id = "saved-list", Source = new() { Kind = "playlist", PlaylistId = list.Id } }, new() { Id = "edit-summary", Source = new() { Kind = "summary" } }];
+        var first = await owner.PutAsJsonAsync("/api/home/config", home); first.EnsureSuccessStatusCode();
+        home = (await first.Content.ReadFromJsonAsync<HomeConfigDto>())!;
+        (await owner.DeleteAsync($"/api/playlists/{list.Id}")).EnsureSuccessStatusCode();
+        home.Rows[1].Title = "Updated summary";
+        var saved = await owner.PutAsJsonAsync("/api/home/config", home); saved.EnsureSuccessStatusCode();
+        home = (await saved.Content.ReadFromJsonAsync<HomeConfigDto>())!;
+        var resolved = await owner.PostAsJsonAsync("/api/home/rows/resolve", new HomeResolveRequest { Rows = home.Rows }); resolved.EnsureSuccessStatusCode();
+        Assert.Equal("unavailable", (await resolved.Content.ReadFromJsonAsync<List<HomeRowResultDto>>())![0].State);
+        Assert.Equal("Updated summary", home.Rows[1].Title);
+        home.Rows[0].Id = "new-missing-source";
+        Assert.Equal(HttpStatusCode.BadRequest, (await owner.PutAsJsonAsync("/api/home/config", home)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Home_view_all_for_Todays_picks_returns_the_same_capped_selection()
+    {
+        var client = await Client();
+        for (var index = 0; index < 8; index++) await CreateGame(client, "Bounded daily fixture");
+        var saved = (await client.GetFromJsonAsync<HomeConfigDto>("/api/home/config"))!;
+        saved.Rows = [new HomeRowDto { Id = "bounded-daily", PreviewCount = 24, Source = new() { Kind = "recommendations", Recommendations = new() { IncludedStatusIds = [factory.UserAInitialStatusId] } } }];
+        var response = await client.PutAsJsonAsync("/api/home/config", saved); response.EnsureSuccessStatusCode();
+        var config = (await response.Content.ReadFromJsonAsync<HomeConfigDto>())!;
+        Assert.Equal(6, Assert.Single(config.Rows).PreviewCount);
+        using var resolve = await client.PostAsJsonAsync("/api/home/rows/resolve", new HomeResolveRequest { Rows = config.Rows }); resolve.EnsureSuccessStatusCode();
+        var preview = Assert.Single((await resolve.Content.ReadFromJsonAsync<List<HomeRowResultDto>>())!);
+        var page = (await client.GetFromJsonAsync<PagedResult<GameDto>>("/api/home/rows/bounded-daily/games?pageSize=100"))!;
+        Assert.Equal(6, page.TotalCount); Assert.False(preview.HasMore);
+        Assert.Equal(preview.Items.Select(game => game.Id), page.Data.Select(game => game.Id));
+    }
+
+    [Fact]
     public async Task Row_resolution_is_read_only_keeps_sources_independent_and_does_not_change_capacity()
     {
         var client = await Client(); var first = await CreateGame(client, "First row game"); var second = await CreateGame(client, "Second row game");
@@ -182,7 +222,7 @@ public sealed class CollectionExperienceTests(GamesDatabaseApiFactory factory) :
     {
         var client = await Client(); var other = await Client("HouseholdUserB");
         var game = await CreateGame(client, "Archive game");
-        (await client.PutAsJsonAsync($"/api/games/{game.Id}", new { finished = "2026-03-01", developer = "Explicit studio" })).EnsureSuccessStatusCode();
+        (await client.PutAsJsonAsync($"/api/games/{game.Id}", new { finished = "2026-03-01", developer = "Explicit studio", steamAppId = 1234567, manualCompletion = "full" })).EnsureSuccessStatusCode();
         var before = (await client.GetFromJsonAsync<HomeConfigDto>("/api/home/config"))!;
         var saved = await client.PutAsJsonAsync("/api/home/config", new HomeConfigDto { Revision = before.Revision, Rows = [new HomeRowDto { Id = "archived-filter", Title = "Archived home row", Source = new() { Kind = "filter", Rules = new() { OrderedGameIds = [game.Id], StatusIds = [factory.UserAInitialStatusId] } } }] }); saved.EnsureSuccessStatusCode();
         var goty = (await client.GetFromJsonAsync<GotySelectionsDto>("/api/collection/goty"))!;
@@ -198,7 +238,34 @@ public sealed class CollectionExperienceTests(GamesDatabaseApiFactory factory) :
         Assert.Equal(game.Name, (await other.GetFromJsonAsync<GameDto>($"/api/games/{newId}"))!.Name);
         Assert.Equal(newId, (await other.GetFromJsonAsync<GotySelectionsDto>("/api/collection/goty"))!.Selections[2026]);
         Assert.Equal(game.Id, (await client.GetFromJsonAsync<GotySelectionsDto>("/api/collection/goty"))!.Selections[2026]);
-        Assert.Equal("Explicit studio", (await other.GetFromJsonAsync<GameDto>($"/api/games/{newId}"))!.Developer);
+        var importedGame = (await other.GetFromJsonAsync<GameDto>($"/api/games/{newId}"))!;
+        Assert.Equal("Explicit studio", importedGame.Developer);
+        Assert.Equal("full", importedGame.ManualCompletion); Assert.True(importedGame.IsFullyCompleted);
+        Assert.Equal(0, importedGame.SteamAchievementsUnlocked);
+    }
+
+    [Fact]
+    public async Task Manual_100_percent_is_distinct_from_completed_and_does_not_claim_Steam_achievements()
+    {
+        var owner = await Client(); var game = await CreateGame(owner, "Manual completion fixture");
+        var route = $"/api/games/{game.Id}";
+        (await owner.PutAsJsonAsync(route, new { isManuallyCompleted = true })).EnsureSuccessStatusCode();
+        Assert.True((await owner.GetFromJsonAsync<GameDto>(route))!.IsFullyCompleted); // Existing non-Steam flags retain their meaning.
+        (await owner.PutAsJsonAsync(route, new { manualCompletion = "completed" })).EnsureSuccessStatusCode();
+        var completed = (await owner.GetFromJsonAsync<GameDto>(route))!;
+        Assert.True(completed.IsCompleted); Assert.False(completed.IsFullyCompleted);
+        (await owner.PutAsJsonAsync(route, new { steamAppId = 12345678, manualCompletion = "full" })).EnsureSuccessStatusCode();
+        var full = (await owner.GetFromJsonAsync<GameDto>(route))!;
+        Assert.Equal("full", full.ManualCompletion); Assert.True(full.IsCompleted); Assert.True(full.IsFullyCompleted);
+        Assert.Equal(0, full.SteamAchievementsTotal);
+        var progress = (await owner.GetFromJsonAsync<SteamAchievementProgressDto>($"/api/steam/achievements/{game.Id}/progress"))!;
+        Assert.False(progress.IsFullyCompleted); Assert.Empty(progress.Achievements);
+        var filtered = (await owner.GetFromJsonAsync<PagedResult<GameDto>>($"/api/games?allAchievements=true&search={Uri.EscapeDataString(game.Name)}"))!;
+        Assert.Equal(game.Id, Assert.Single(filtered.Data).Id);
+        Assert.Equal(HttpStatusCode.BadRequest, (await owner.PutAsJsonAsync(route, new { manualCompletion = "invalid", comment = "Never written" })).StatusCode);
+        Assert.Null((await owner.GetFromJsonAsync<GameDto>(route))!.Comment);
+        (await owner.PutAsJsonAsync(route, new { manualCompletion = "none" })).EnsureSuccessStatusCode();
+        Assert.False((await owner.GetFromJsonAsync<GameDto>(route))!.IsCompleted);
     }
 
     [Fact]
