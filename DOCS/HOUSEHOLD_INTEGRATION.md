@@ -32,7 +32,7 @@ state. Denial returns the registered callback with `error=access_denied` and the
 | Endpoint | Authentication | Purpose |
 |---|---|---|
 | `POST /api/integrations/household/v1/authorize` | Games Database web JWT | Approve/deny and issue a five-minute code |
-| `POST /api/integrations/household/v1/token` | Public, rate limited | Exchange PKCE code or rotate refresh token |
+| `POST /api/integrations/household/v1/token` | Public, rate limited | Exchange PKCE code or renew a refresh grant |
 | `POST /api/integrations/household/v1/revoke` | Token in body, rate limited | Idempotently revoke the identified connection |
 | `GET /api/integrations/household/v1/me` | Integration access token | Read connection/account identity and scopes |
 | `GET /api/games` | Web JWT or integration access token | Integration requires `games.read`; results and filters are source-user scoped |
@@ -54,9 +54,15 @@ backend exchange. The database stores SHA-256 hashes.
 - Authorization codes are random, expire after five minutes, bind client, redirect URI,
   scopes and S256 challenge, and set `consumed_at` on first successful exchange.
 - Access tokens expire after 15 minutes by default.
-- Refresh tokens expire after 30 days and rotate atomically in a token family.
+- By default, refresh tokens expire after 30 days and rotate atomically in a token family.
 - Reusing a replaced refresh token revokes that family and its access tokens, not web
   sessions or another user's connection.
+- Household can request `persistentRefreshGrant: true` during code exchange or when
+  renewing a valid refresh token. A response with `persistentRefreshGrant: true` means
+  the refresh credential has no time-based expiry and is returned unchanged on renewal.
+  The flag takes precedence over `refreshExpiresIn`, which still reports the configured
+  legacy lifetime for compatibility. Short-lived access tokens and granted scopes keep
+  their existing rules. An expired or revoked grant cannot be promoted.
 - Revocation is idempotent and revokes only the connection identified by the supplied
   integration access or refresh token.
 

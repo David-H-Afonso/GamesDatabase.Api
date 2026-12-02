@@ -49,6 +49,7 @@ public sealed class HouseholdTokenRequest
 
     [MaxLength(512)]
     public string? RefreshToken { get; set; }
+    public bool PersistentRefreshGrant { get; set; }
 }
 
 public sealed class HouseholdTokenResponse
@@ -58,6 +59,7 @@ public sealed class HouseholdTokenResponse
     public int ExpiresIn { get; set; }
     public string RefreshToken { get; set; } = string.Empty;
     public int RefreshExpiresIn { get; set; }
+    public bool PersistentRefreshGrant { get; set; }
     public string Scope { get; set; } = string.Empty;
     public Guid ConnectionId { get; set; }
     public HouseholdAccountDto Account { get; set; } = new();

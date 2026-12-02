@@ -1,5 +1,9 @@
 # Security Review
 
+## 2 December 2026 — Household persistent refresh grants
+
+Household can explicitly request a revocable persistent refresh grant on a valid PKCE exchange or an active legacy refresh grant. `HouseholdIntegrationService` binds credentials to the linked account and approved scopes. Persistent refresh credentials are reusable by design until revoked, and are hashed at rest. Access tokens retain their configured short lifetime; ordinary refresh grants retain rotation and family reuse detection. `HouseholdIntegrationTests` exercises real API/SQLite issuance, promotion, retries, revocation and legacy rotation using isolated fixtures. This change uses the existing SQLite schema.
+
 ## Non-Steam metadata artwork — local source verification, 27 November 2026
 
 Unpublished metadata changes add optional backend-only SteamGridDB credentials,

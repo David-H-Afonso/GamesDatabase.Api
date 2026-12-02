@@ -125,6 +125,59 @@ public sealed class HouseholdIntegrationTests : IClassFixture<GamesDatabaseApiFa
     }
 
     [Fact]
+    public async Task Code_exchange_can_issue_a_persistent_grant_with_short_lived_access()
+    {
+        var code = await AuthorizeAsync("HouseholdUserA", new[] { "profile.read" });
+        using var client = CreateClient();
+        using var exchange = await client.PostAsJsonAsync("/api/integrations/household/v1/token", new HouseholdTokenRequest
+        {
+            GrantType = "authorization_code", ClientId = "household", Code = code,
+            CodeVerifier = Verifier, RedirectUri = GamesDatabaseApiFactory.RedirectUri, PersistentRefreshGrant = true,
+        });
+        exchange.EnsureSuccessStatusCode();
+        var pair = (await exchange.Content.ReadFromJsonAsync<HouseholdTokenResponse>())!;
+        Assert.True(pair.PersistentRefreshGrant);
+        Assert.Equal(900, pair.ExpiresIn);
+        Assert.Equal(30 * 24 * 60 * 60, pair.RefreshExpiresIn);
+
+        using var next = await RefreshAsync(pair.RefreshToken);
+        next.EnsureSuccessStatusCode();
+        var renewed = (await next.Content.ReadFromJsonAsync<HouseholdTokenResponse>())!;
+        Assert.True(renewed.PersistentRefreshGrant);
+        Assert.Equal(pair.RefreshToken, renewed.RefreshToken);
+        Assert.NotEqual(pair.AccessToken, renewed.AccessToken);
+    }
+
+    [Fact]
+    public async Task A_valid_refresh_grant_can_become_persistent_and_still_be_revoked()
+    {
+        var pair = await AuthorizeAndExchangeAsync("HouseholdUserA", new[] { "profile.read" });
+        using var client = CreateClient();
+        var promotionRequest = new HouseholdTokenRequest
+        {
+            GrantType = "refresh_token", ClientId = "household", RefreshToken = pair.RefreshToken, PersistentRefreshGrant = true,
+        };
+        using var promotion = await client.PostAsJsonAsync("/api/integrations/household/v1/token", promotionRequest);
+        promotion.EnsureSuccessStatusCode();
+        var repeated = await RefreshAsync(pair.RefreshToken);
+        repeated.EnsureSuccessStatusCode();
+        var durable = (await repeated.Content.ReadFromJsonAsync<HouseholdTokenResponse>())!;
+        Assert.True(durable.PersistentRefreshGrant);
+        Assert.Equal(pair.RefreshToken, durable.RefreshToken);
+        Assert.NotEqual(pair.AccessToken, durable.AccessToken);
+        await using (var scope = _factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<GamesDbContext>();
+            var active = await db.HouseholdRefreshTokens.SingleAsync(token => token.ConnectionId == durable.ConnectionId && token.RevokedAt == null);
+            Assert.Equal(DateTime.MaxValue, active.ExpiresAt);
+        }
+        var revoked = await client.PostAsJsonAsync("/api/integrations/household/v1/revoke", new { token = durable.RefreshToken, tokenTypeHint = "refresh_token" });
+        Assert.Equal(HttpStatusCode.NoContent, revoked.StatusCode);
+        using var rejected = await client.PostAsJsonAsync("/api/integrations/household/v1/token", promotionRequest);
+        Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+    }
+
+    [Fact]
     public async Task Integration_access_is_limited_by_scope_and_endpoint_allowlist()
     {
         var readOnly = await AuthorizeAndExchangeAsync("HouseholdUserA", new[] { "games.read" });

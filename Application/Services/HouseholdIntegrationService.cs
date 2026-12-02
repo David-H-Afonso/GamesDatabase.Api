@@ -210,7 +210,7 @@ public sealed partial class HouseholdIntegrationService : IHouseholdIntegrationS
         code.Connection.UpdatedAt = now;
 
         var familyId = Guid.NewGuid();
-        var pair = AddTokenPair(code.Connection, familyId, now);
+        var pair = AddTokenPair(code.Connection, familyId, now, request.PersistentRefreshGrant);
         await _context.SaveChangesAsync();
         await transaction.CommitAsync();
 
@@ -253,11 +253,15 @@ public sealed partial class HouseholdIntegrationService : IHouseholdIntegrationS
             return TokenError("invalid_grant", "The refresh token is expired or revoked.");
         }
 
-        var pair = AddTokenPair(current.Connection, current.FamilyId, now);
-        await _context.SaveChangesAsync();
-
-        current.RevokedAt = now;
-        current.ReplacedByTokenId = pair.RefreshEntity.Id;
+        var persistent = request.PersistentRefreshGrant || current.ExpiresAt == DateTime.MaxValue;
+        if (persistent) current.ExpiresAt = DateTime.MaxValue;
+        var pair = AddTokenPair(current.Connection, current.FamilyId, now, persistent,
+            persistent ? current : null, persistent ? request.RefreshToken : null);
+        if (!persistent)
+        {
+            current.RevokedAt = now;
+            current.ReplacedByTokenId = pair.RefreshEntity.Id;
+        }
         current.Connection.LastUsedAt = now;
         current.Connection.UpdatedAt = now;
         await _context.SaveChangesAsync();
@@ -266,18 +270,19 @@ public sealed partial class HouseholdIntegrationService : IHouseholdIntegrationS
         return new HouseholdTokenResult(true, BuildTokenResponse(current.Connection, pair));
     }
 
-    private TokenPair AddTokenPair(HouseholdConnection connection, Guid familyId, DateTime now)
+    private TokenPair AddTokenPair(HouseholdConnection connection, Guid familyId, DateTime now, bool persistent,
+        HouseholdRefreshToken? existing = null, string? existingToken = null)
     {
         var rawAccessToken = GenerateToken("gdi_");
-        var rawRefreshToken = GenerateToken("gdr_");
-        var refreshEntity = new HouseholdRefreshToken
+        var rawRefreshToken = existingToken ?? GenerateToken("gdr_");
+        var refreshEntity = existing ?? new HouseholdRefreshToken
         {
             Id = Guid.NewGuid(),
             Connection = connection,
             FamilyId = familyId,
             TokenHash = HashToken(rawRefreshToken),
             CreatedAt = now,
-            ExpiresAt = now.AddDays(_options.RefreshTokenDays)
+            ExpiresAt = persistent ? DateTime.MaxValue : now.AddDays(_options.RefreshTokenDays)
         };
 
         _context.HouseholdAccessTokens.Add(new HouseholdAccessToken
@@ -289,7 +294,7 @@ public sealed partial class HouseholdIntegrationService : IHouseholdIntegrationS
             CreatedAt = now,
             ExpiresAt = now.AddMinutes(_options.AccessTokenMinutes)
         });
-        _context.HouseholdRefreshTokens.Add(refreshEntity);
+        if (existing is null) _context.HouseholdRefreshTokens.Add(refreshEntity);
 
         return new TokenPair(rawAccessToken, rawRefreshToken, refreshEntity);
     }
@@ -300,6 +305,7 @@ public sealed partial class HouseholdIntegrationService : IHouseholdIntegrationS
         ExpiresIn = checked(_options.AccessTokenMinutes * 60),
         RefreshToken = pair.RefreshToken,
         RefreshExpiresIn = checked(_options.RefreshTokenDays * 24 * 60 * 60),
+        PersistentRefreshGrant = pair.RefreshEntity.ExpiresAt == DateTime.MaxValue,
         Scope = connection.GrantedScopes,
         ConnectionId = connection.Id,
         Account = new HouseholdAccountDto
