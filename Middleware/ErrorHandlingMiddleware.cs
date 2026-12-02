@@ -1,5 +1,8 @@
+using System.Collections.Concurrent;
+using GamesDatabase.Api.Common;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
 
@@ -7,6 +10,8 @@ namespace GamesDatabase.Api.Middleware;
 
 public class ErrorHandlingMiddleware
 {
+    private const string RequestIdHeader = "X-Request-Id";
+    private readonly ConcurrentDictionary<(string Route, string Outcome), DiagnosticLogThrottle> _requestLogs = new();
     private readonly RequestDelegate _next;
     private readonly ILogger<ErrorHandlingMiddleware> _logger;
 
@@ -18,15 +23,61 @@ public class ErrorHandlingMiddleware
 
     public async Task InvokeAsync(HttpContext context)
     {
+        var forwarded = context.Request.Headers[RequestIdHeader];
+        var requestId = forwarded.Count == 1 && forwarded[0] is { Length: 32 } id && id.All(Uri.IsHexDigit)
+            ? id : ActivityTraceId.CreateRandom().ToHexString();
+        context.TraceIdentifier = requestId;
+        context.Response.Headers[RequestIdHeader] = requestId;
+        var started = Stopwatch.GetTimestamp();
+        Exception? failure = null;
         try
         {
             await _next(context);
         }
+        catch (OperationCanceledException ex) when (context.RequestAborted.IsCancellationRequested)
+        {
+            failure = ex;
+            // A superseded search or closed tab no longer needs a response.
+            if (!context.Response.HasStarted) context.Response.StatusCode = StatusCodes.Status499ClientClosedRequest;
+        }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "An unhandled exception occurred");
+            failure = ex;
+            if (context.Response.HasStarted || context.RequestAborted.IsCancellationRequested)
+            {
+                context.Abort();
+                return;
+            }
             await HandleExceptionAsync(context, ex);
         }
+        finally
+        {
+            LogAnomaly(context, started, failure);
+        }
+    }
+
+    private void LogAnomaly(HttpContext context, long started, Exception? failure)
+    {
+        var duration = Stopwatch.GetElapsedTime(started);
+        var route = (context.GetEndpoint() as RouteEndpoint)?.RoutePattern.RawText ?? "(unmatched)";
+        var isLibrary = HttpMethods.IsGet(context.Request.Method) && route.Equals("api/games", StringComparison.OrdinalIgnoreCase);
+        var aborted = context.RequestAborted.IsCancellationRequested;
+        var cancelled = aborted && (failure is null || failure is OperationCanceledException);
+        var status = cancelled ? StatusCodes.Status499ClientClosedRequest : context.Response.StatusCode;
+        var failed = failure is not null && !cancelled || status >= 500;
+        var slow = duration >= TimeSpan.FromSeconds(2);
+        if (!failed && !slow && !(isLibrary && aborted)) return;
+
+        var outcome = failed ? status == StatusCodes.Status503ServiceUnavailable ? "unavailable" : "failed" : aborted ? "cancelled" : "slow";
+        // Route templates are finite; raw URLs or client-supplied values never become keys.
+        if (!_requestLogs.GetOrAdd((route, outcome), static _ => new()).TryLog(out var suppressed)) return;
+        var sqlite = failure as SqliteException ?? failure?.InnerException as SqliteException;
+        var activity = Activity.Current;
+        _logger.Log(failed && status != StatusCodes.Status503ServiceUnavailable ? LogLevel.Error : aborted ? LogLevel.Information : LogLevel.Warning,
+            "HTTP {Outcome} on {Route}: {StatusCode} in {DurationMs} ms; request {RequestId}, library read {LibraryQuery}, stage {LibraryStage}, page size {PageSize}, count {CountMs} ms, page {PageMs} ms, error {FailureType}, SQLite code {SqliteErrorCode}, suppressed {SuppressedCount}",
+            outcome, route, status, (long)duration.TotalMilliseconds, context.TraceIdentifier,
+            activity?.GetTagItem("gdb.library.query"), activity?.GetTagItem("gdb.library.stage"), activity?.GetTagItem("gdb.library.page_size"), activity?.GetTagItem("gdb.library.count_ms"),
+            activity?.GetTagItem("gdb.library.page_ms"), failure?.GetType().Name, sqlite?.SqliteErrorCode, suppressed);
     }
 
     private static async Task HandleExceptionAsync(HttpContext context, Exception exception)

@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.RateLimiting;
 using System.Threading.RateLimiting;
@@ -103,7 +104,7 @@ public static class ServiceCollectionExtensions
         return services;
     }
 
-    public static IServiceCollection AddGamesDatabasePersistence(this IServiceCollection services, IConfiguration configuration)
+    public static IServiceCollection AddGamesDatabasePersistence(this IServiceCollection services, IConfiguration configuration, IWebHostEnvironment environment)
     {
         var databaseSettings = configuration.GetSection(DatabaseSettings.SectionName).Get<DatabaseSettings>() ?? new DatabaseSettings();
 
@@ -118,13 +119,11 @@ public static class ServiceCollectionExtensions
         services.AddDbContext<GamesDbContext>(options =>
         {
             options.UseSqlite(connectionString);
-            if (databaseSettings.EnableSensitiveDataLogging)
-            {
-                // EnableSensitiveDataLogging and SQL console logging are only safe in development.
-                // In production they can expose query parameters (including user data) in logs.
-                options.EnableSensitiveDataLogging();
-                options.LogTo(Console.WriteLine, Microsoft.Extensions.Logging.LogLevel.Information);
-            }
+            // SQLite reports native cancellation as a command error; request diagnostics
+            // classify it once the cancelled statement has unwound.
+            options.ConfigureWarnings(warnings => warnings.Log(
+                (RelationalEventId.CommandError, LogLevel.Debug), (CoreEventId.QueryIterationFailed, LogLevel.Debug)));
+            if (environment.IsDevelopment() && databaseSettings.EnableSensitiveDataLogging) options.EnableSensitiveDataLogging();
         });
 
         return services;
@@ -171,24 +170,8 @@ public static class ServiceCollectionExtensions
                     {
                         var logger = context.HttpContext.RequestServices.GetRequiredService<ILogger<Program>>();
 
-                        if (context.Exception.Message.Contains("expired") || context.Exception.Message.Contains("IDX10223"))
-                        {
-                            logger.LogWarning("Token has expired - client needs to re-authenticate");
-                        }
-                        else
-                        {
-                            logger.LogError($"Authentication failed: {context.Exception.Message}");
-                        }
-                        return Task.CompletedTask;
-                    },
-                    OnTokenValidated = context =>
-                    {
-                        if (environment.IsDevelopment())
-                        {
-                            var logger = context.HttpContext.RequestServices.GetRequiredService<ILogger<Program>>();
-                            var userId = context.Principal?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
-                            logger.LogDebug($"Token validated successfully for UserId: {userId}");
-                        }
+                        logger.LogDebug("Authentication rejected ({FailureType}); request {RequestId}",
+                            context.Exception.GetType().Name, context.HttpContext.TraceIdentifier);
                         return Task.CompletedTask;
                     }
                 };

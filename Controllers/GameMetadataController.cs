@@ -24,6 +24,7 @@ public sealed class GameMetadataController(IGameMetadataService metadata) : Base
         if (!CurrentUserId.HasValue) return Unauthorized();
         Response.Headers.CacheControl = "no-store";
         var result = await metadata.ApplyAsync(gameId, CurrentUserId.Value, request, cancellationToken);
-        return result.Success ? Ok(result.Data) : result.StatusCode == 403 ? Forbid() : result.Conflict ? Conflict(new { code = "metadataConflict" }) : result.NotFound ? NotFound(new { code = "gameUnavailable" }) : BadRequest(new { code = "invalidMetadataSelection" });
+        if (result.Conflict) return Conflict(new { code = result.Error == GameMetadataErrors.ReviewExpired ? GameMetadataErrors.ReviewExpired : "metadataConflict" });
+        return result.Success ? Ok(result.Data) : result.StatusCode == 403 ? Forbid() : result.NotFound ? NotFound(new { code = "gameUnavailable" }) : BadRequest(new { code = "invalidMetadataSelection" });
     }
 }

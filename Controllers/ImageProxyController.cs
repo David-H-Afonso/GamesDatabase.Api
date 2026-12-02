@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using GamesDatabase.Api.Common;
@@ -10,6 +11,14 @@ namespace GamesDatabase.Api.Controllers;
 public class ImageProxyController : ControllerBase
 {
     private static readonly string[] _supportedImageExtensions = [".jpg", ".jpeg", ".png", ".webp", ".gif", ".ico", ".bmp"];
+    private const int MaximumSourceBytes = 64 * 1024 * 1024;
+    private const int MaximumCachedSizes = 8;
+    // A cold viewport can request many images, each with a large native decode.
+    private static readonly SemaphoreSlim ResizeSlots = new(2, 2);
+    private static readonly DiagnosticLogThrottle ResizePressureLogs = new();
+    private static readonly DiagnosticLogThrottle ResizeFailureLogs = new();
+    private static readonly DiagnosticLogThrottle CacheFailureLogs = new();
+    private static readonly DiagnosticLogThrottle NasFailureLogs = new();
 
     // Used when the UNC network path is inaccessible — falls back to fetching
     // the raw image from the NAS HTTP server configured in ImageSettings:BaseUrl.
@@ -35,6 +44,7 @@ public class ImageProxyController : ControllerBase
         [FromQuery] int h = 0,
         CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         var networkSyncPath = _configuration["NetworkSync:NetworkPath"];
         // Prevent infinite proxy loop: if this request came from our own NAS fallback,
         // don't attempt another fallback — just 404 immediately.
@@ -68,7 +78,8 @@ public class ImageProxyController : ControllerBase
         // false 304 for a thumbnail produced by the previous encoder.
         var sourceInfo = new System.IO.FileInfo(requestedFull);
         var sourceLastModified = sourceInfo.LastWriteTimeUtc;
-        var eTag = $"\"{ImageThumbnailEncoder.CacheVersion}-{sourceLastModified.Ticks}-{sourceInfo.Length}-{w}-{h}\"";
+        var sourceLength = sourceInfo.Length;
+        var eTag = $"\"{ImageThumbnailEncoder.CacheVersion}-{sourceLastModified.Ticks}-{sourceLength}-{w}-{h}\"";
 
         // Respond with 304 if the browser already has the current version.
         var ifNoneMatch = Request.Headers["If-None-Match"].FirstOrDefault();
@@ -90,59 +101,100 @@ public class ImageProxyController : ControllerBase
         var cacheDir = cacheRoot is null ? null : Path.Combine(cacheRoot, Path.GetDirectoryName(resolvedRelativePath) ?? "");
         // Include ticks + file size in the cache filename so a replaced file (even with
         // preserved timestamp) always gets a fresh cache entry without timestamp comparisons.
-        var cacheFile = $"{Path.GetFileNameWithoutExtension(resolvedRelativePath)}_{ImageThumbnailEncoder.CacheVersion}_{sourceLastModified.Ticks}_{sourceInfo.Length}_{w}x{h}.webp";
+        var cachePrefix = $"{Path.GetFileNameWithoutExtension(resolvedRelativePath)}_{ImageThumbnailEncoder.CacheVersion}_";
+        var cacheFile = $"{cachePrefix}{sourceLastModified.Ticks}_{sourceLength}_{w}x{h}.webp";
         var cachePath = cacheDir is null ? null : Path.Combine(cacheDir, cacheFile);
 
-        if (cachePath is not null && System.IO.File.Exists(cachePath))
+        FileStreamResult? Cached()
+        {
+            if (cachePath is null || !System.IO.File.Exists(cachePath)) return null;
+            try
+            {
+                var stream = new FileStream(cachePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 4096, useAsync: true);
+                SetCacheHeaders(eTag, sourceLastModified);
+                return File(stream, "image/webp");
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return null; }
+        }
+
+        PhysicalFileResult Original()
         {
             SetCacheHeaders(eTag, sourceLastModified);
-            return File(System.IO.File.OpenRead(cachePath), "image/webp");
+            return PhysicalFile(requestedFull, GetMimeType(requestedFull));
         }
 
-        // Delete any stale cache entries for this image (different ticks/size).
-        if (cacheDir is not null && Directory.Exists(cacheDir))
+        if (Cached() is { } cached) return cached;
+        if (sourceLength > MaximumSourceBytes)
         {
-            var baseName = Path.GetFileNameWithoutExtension(resolvedRelativePath) + "_";
-            foreach (var stale in Directory.EnumerateFiles(cacheDir, $"{baseName}*.webp"))
-                try { System.IO.File.Delete(stale); } catch { }
+            if (ResizeFailureLogs.TryLog(out var suppressed))
+                _logger.LogWarning("Image resize skipped: input {SourceBytes} bytes exceeds budget {MaximumBytes}; request {RequestId}, suppressed {SuppressedCount}",
+                    sourceLength, MaximumSourceBytes, HttpContext.TraceIdentifier, suppressed);
+            return Original();
         }
-
-        // Prefer the largest embedded ICO frame, including Vista+ PNG frames.
-        byte[]? rawBytes = null;
-        if (Path.GetExtension(requestedFull).Equals(".ico", StringComparison.OrdinalIgnoreCase))
-            rawBytes = await ExtractLargestIcoFrameAsync(requestedFull, ct);
+        if (!await ResizeSlots.WaitAsync(TimeSpan.FromSeconds(2), ct))
+        {
+            // Avoid making a temporary overload cache an unresized response as a thumbnail.
+            if (ResizePressureLogs.TryLog(out var suppressed))
+                _logger.LogWarning("Image resize queue saturated: serving original after 2 seconds; input {SourceBytes} bytes, target {Width}x{Height}, request {RequestId}, suppressed {SuppressedCount}",
+                    sourceLength, w, h, HttpContext.TraceIdentifier, suppressed);
+            Response.Headers.CacheControl = "no-store";
+            return PhysicalFile(requestedFull, GetMimeType(requestedFull));
+        }
 
         try
         {
-            if (sourceInfo.Length > 64L * 1024 * 1024) throw new InvalidDataException("Image exceeds the input byte budget.");
-            rawBytes ??= await System.IO.File.ReadAllBytesAsync(requestedFull, ct);
+            if (Cached() is { } filled) return filled;
+            await using var input = new FileStream(requestedFull, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 4096, useAsync: true);
+            var length = input.Length;
+            if (length > MaximumSourceBytes) return Original();
+            var rawBytes = new byte[(int)length];
+            await input.ReadExactlyAsync(rawBytes, ct);
             ct.ThrowIfCancellationRequested();
-            var bytes = ImageThumbnailEncoder.EncodeWebp(rawBytes, w, h);
-            var ms = new MemoryStream(bytes, writable: false);
+            var source = Path.GetExtension(requestedFull).Equals(".ico", StringComparison.OrdinalIgnoreCase)
+                ? LargestIcoFrameOrOriginal(rawBytes) : rawBytes.AsSpan();
+            var bytes = ImageThumbnailEncoder.EncodeWebp(source, w, h);
+            ct.ThrowIfCancellationRequested();
 
             if (cacheDir is not null && cachePath is not null)
             {
+                var temporary = $"{cachePath}.{Guid.NewGuid():N}.tmp";
                 try
                 {
                     Directory.CreateDirectory(cacheDir);
-                    await System.IO.File.WriteAllBytesAsync(cachePath, bytes, ct);
+                    await System.IO.File.WriteAllBytesAsync(temporary, bytes, ct);
+                    System.IO.File.Move(temporary, cachePath, overwrite: true);
+                    // Retain distinct sizes without allowing unbounded variants on disk.
+                    var older = new DirectoryInfo(cacheDir).EnumerateFiles($"{cachePrefix}*.webp")
+                        .Where(entry => entry.Name != cacheFile)
+                        .OrderByDescending(entry => entry.LastWriteTimeUtc).ThenBy(entry => entry.Name, StringComparer.Ordinal)
+                        .Skip(MaximumCachedSizes - 1);
+                    foreach (var entry in older) entry.Delete();
                 }
-                catch (Exception cacheEx)
+                catch (Exception cacheEx) when (cacheEx is IOException or UnauthorizedAccessException)
                 {
-                    _logger.LogWarning(cacheEx, "Could not write image cache for {Path}", cachePath);
+                    if (CacheFailureLogs.TryLog(out var suppressed))
+                        _logger.LogWarning("Image disk cache unavailable ({FailureType}); request {RequestId}, suppressed {SuppressedCount}",
+                            cacheEx.GetType().Name, HttpContext.TraceIdentifier, suppressed);
                 }
+                finally
+                {
+                    try { System.IO.File.Delete(temporary); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                }
+                if (Cached() is { } stored) return stored;
             }
             SetCacheHeaders(eTag, sourceLastModified);
-            return File(ms, "image/webp");
+            return File(new MemoryStream(bytes, writable: false), "image/webp");
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch (Exception ex)
+        catch (NotSupportedException) { return Original(); } // Preserve animation.
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
         {
-            _logger.LogWarning(ex, "Image optimisation failed for {Path}; falling back to original", resolvedRelativePath);
-            SetCacheHeaders(eTag, sourceLastModified);
-            var mimeType = GetMimeType(requestedFull);
-            return PhysicalFile(requestedFull, mimeType);
+            if (ResizeFailureLogs.TryLog(out var suppressed))
+                _logger.LogWarning("Image resize failed ({FailureType}); serving original, input {SourceBytes} bytes, target {Width}x{Height}, request {RequestId}, suppressed {SuppressedCount}",
+                    ex.GetType().Name, sourceLength, w, h, HttpContext.TraceIdentifier, suppressed);
+            return Original();
         }
+        finally { ResizeSlots.Release(); }
     }
 
     // Falls back to the configured NAS HTTP server when the UNC path is inaccessible
@@ -157,6 +209,8 @@ public class ImageProxyController : ControllerBase
             return BadRequest("Invalid image path.");
 
         var candidatePaths = GetImagePathCandidates(imagePath);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(_nasHttpFallback.Timeout);
         try
         {
             var addLoopPreventionHeader = IsSameRequestHost(nasHttpBase);
@@ -166,20 +220,31 @@ public class ImageProxyController : ControllerBase
                 using var request = new HttpRequestMessage(HttpMethod.Get, url);
                 if (addLoopPreventionHeader)
                     request.Headers.TryAddWithoutValidation("X-Image-Proxy", "true");
-                using var resp = await _nasHttpFallback.SendAsync(request, ct);
-                if (!resp.IsSuccessStatusCode)
-                    continue;
+                using var resp = await _nasHttpFallback.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+                if (!resp.IsSuccessStatusCode) continue;
 
-                var bytes = await resp.Content.ReadAsByteArrayAsync(ct);
-                var contentType = resp.Content.Headers.ContentType?.MediaType ?? "application/octet-stream";
-                return File(bytes, contentType);
+                await using var stream = await resp.Content.ReadAsStreamAsync(deadline.Token);
+                Response.ContentType = resp.Content.Headers.ContentType?.MediaType ?? "application/octet-stream";
+                Response.ContentLength = resp.Content.Headers.ContentLength;
+                await stream.CopyToAsync(Response.Body, deadline.Token);
+                return new EmptyResult();
             }
 
             return NotFound();
         }
-        catch (Exception ex)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException or UriFormatException)
         {
-            _logger.LogWarning("NAS HTTP fallback failed for {Path}: {Message}", imagePath, ex.Message);
+            if (NasFailureLogs.TryLog(out var suppressed))
+                _logger.LogWarning("Image HTTP fallback failed ({FailureType}, upstream status {UpstreamStatus}, deadline reached {TimedOut}); request {RequestId}, suppressed {SuppressedCount}",
+                    ex.GetType().Name, (int?)(ex as HttpRequestException)?.StatusCode, deadline.IsCancellationRequested, HttpContext.TraceIdentifier, suppressed);
+            if (Response.HasStarted)
+            {
+                HttpContext.Abort();
+                return new EmptyResult();
+            }
+            Response.ContentLength = null;
+            Response.ContentType = null;
             return NotFound();
         }
     }
@@ -244,45 +309,24 @@ public class ImageProxyController : ControllerBase
             .Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries)
             .Select(Uri.EscapeDataString));
 
-    private static async Task<byte[]?> ExtractLargestIcoFrameAsync(string path, CancellationToken ct)
+    private static ReadOnlySpan<byte> LargestIcoFrameOrOriginal(ReadOnlySpan<byte> bytes)
     {
-        try
+        if (bytes.Length < 22 || bytes[0] != 0 || bytes[1] != 0 || bytes[2] != 1 || bytes[3] != 0) return bytes;
+        int count = bytes[4] | (bytes[5] << 8);
+        if (count <= 0 || count > 256) return bytes;
+
+        int bestOffset = 0, bestSize = 0;
+        for (int i = 0; i < count; i++)
         {
-            var bytes = await System.IO.File.ReadAllBytesAsync(path, ct);
-            if (bytes.Length < 22) return null;
-
-            if (bytes[0] != 0 || bytes[1] != 0 || bytes[2] != 1 || bytes[3] != 0)
-                return null;
-
-            int count = bytes[4] | (bytes[5] << 8);
-            if (count <= 0 || count > 256) return null;
-
-            byte[]? bestFrame = null;
-            int bestSize = 0;
-
-            for (int i = 0; i < count; i++)
-            {
-                int entry = 6 + i * 16;
-                if (entry + 16 > bytes.Length) break;
-
-                int size = BitConverter.ToInt32(bytes, entry + 8);
-                int offset = BitConverter.ToInt32(bytes, entry + 12);
-
-                if (size <= 0 || offset < 0 || offset + size > bytes.Length) continue;
-
-                if (size > bestSize)
-                {
-                    bestSize = size;
-                    bestFrame = bytes[offset..(offset + size)];
-                }
-            }
-
-            return bestFrame;
+            int entry = 6 + i * 16;
+            if (entry + 16 > bytes.Length) break;
+            int size = BinaryPrimitives.ReadInt32LittleEndian(bytes[(entry + 8)..]);
+            int offset = BinaryPrimitives.ReadInt32LittleEndian(bytes[(entry + 12)..]);
+            if (size <= bestSize || offset < 0 || offset > bytes.Length || size > bytes.Length - offset) continue;
+            bestOffset = offset;
+            bestSize = size;
         }
-        catch
-        {
-            return null;
-        }
+        return bestSize > 0 ? bytes.Slice(bestOffset, bestSize) : bytes;
     }
 
     private void SetCacheHeaders(string eTag, DateTime lastModified)

@@ -115,11 +115,23 @@ public sealed class GameMetadataTests(GamesDatabaseApiFactory factory) : IClassF
     {
         var clock = new Clock(); using var host = factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services => { services.RemoveAll<IPublicGameMetadataProvider>(); services.AddSingleton<IPublicGameMetadataProvider>(new PublicSources()); services.RemoveAll<TimeProvider>(); services.AddSingleton<TimeProvider>(clock); }));
         var owner = await Owner(host.Services, host.CreateClient()); var other = await Owner(host.Services, host.CreateClient()); var preview = await Preview(owner.Client, owner.GameId, true);
+        Assert.Equal(600, preview.ReviewExpiresInSeconds);
         Assert.Equal(HttpStatusCode.NotFound, (await other.Client.PostAsJsonAsync($"/api/games/{owner.GameId}/metadata/preview", new GameMetadataLookupRequest())).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await Apply(other.Client, owner.GameId, preview, "developer")).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await Apply(owner.Client, owner.GameId, preview, "favorite")).StatusCode);
         var tampered = new GameMetadataPreviewDto { Token = "invalid-fixture-token" }; Assert.Equal(HttpStatusCode.BadRequest, (await Apply(owner.Client, owner.GameId, tampered, "developer")).StatusCode);
-        clock.Now += TimeSpan.FromMinutes(11); Assert.Equal(HttpStatusCode.BadRequest, (await Apply(owner.Client, owner.GameId, preview, "developer")).StatusCode);
+        clock.Now += TimeSpan.FromMinutes(32);
+        using var expired = await Apply(owner.Client, owner.GameId, preview, "developer");
+        Assert.Equal(HttpStatusCode.Conflict, expired.StatusCode);
+        Assert.Equal("metadataReviewExpired", (await expired.Content.ReadFromJsonAsync<Dictionary<string, string>>())!["code"]);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Apply(other.Client, owner.GameId, preview, "developer")).StatusCode);
+        var afterExpiry = (await owner.Client.GetFromJsonAsync<GameDto>($"/api/games/{owner.GameId}"))!;
+        Assert.Null(afterExpiry.Developer);
+        var fresh = await Preview(owner.Client, owner.GameId, true);
+        Assert.NotEqual(preview.Token, fresh.Token);
+        using var saved = await Apply(owner.Client, owner.GameId, fresh, "developer");
+        saved.EnsureSuccessStatusCode();
+        Assert.Equal("Verified studio", (await saved.Content.ReadFromJsonAsync<GameMetadataApplyDto>())!.Game.Developer);
         var anonymous = host.CreateClient(); Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.PostAsJsonAsync($"/api/games/{owner.GameId}/metadata/preview", new GameMetadataLookupRequest())).StatusCode);
     }
 

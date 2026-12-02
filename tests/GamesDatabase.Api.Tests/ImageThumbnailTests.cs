@@ -82,10 +82,50 @@ public sealed class ImageThumbnailTests : IDisposable
         Assert.Equal(gif, await File.ReadAllBytesAsync(file));
     }
 
-    private ImageProxyController Controller() => new(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+    [Fact]
+    public async Task Distinct_sizes_are_reused_and_cache_publish_keeps_a_bounded_set_of_complete_files()
+    {
+        Directory.CreateDirectory(root);
+        await File.WriteAllBytesAsync(Path.Combine(root, "cover.png"), Png(200, 100));
+        var cache = Path.Combine(root, "thumbs");
+        foreach (var width in Enumerable.Range(20, 10))
+        {
+            var result = Assert.IsType<FileStreamResult>(await Controller(cache).GetOptimizedImage("cover.png", width));
+            await using var stream = Assert.IsType<FileStream>(result.FileStream);
+            using var image = SKBitmap.Decode(stream);
+            Assert.Equal(width, image.Width);
+        }
+
+        var stored = Directory.GetFiles(cache);
+        Assert.Equal(8, stored.Length);
+        Assert.All(stored, file => Assert.EndsWith(".webp", file));
+        var expected = Assert.Single(stored, file => file.EndsWith("_29x0.webp", StringComparison.Ordinal));
+        var writtenAt = File.GetLastWriteTimeUtc(expected);
+        var cached = Assert.IsType<FileStreamResult>(await Controller(cache).GetOptimizedImage("cover", 29));
+        await using var cachedStream = Assert.IsType<FileStream>(cached.FileStream);
+        Assert.Equal(expected, cachedStream.Name);
+        Assert.Equal(writtenAt, File.GetLastWriteTimeUtc(expected));
+    }
+
+    [Fact]
+    public async Task Oversized_ICO_is_streamed_without_materializing_or_caching_it()
+    {
+        Directory.CreateDirectory(root);
+        var original = Path.Combine(root, "logo.ico");
+        // Set the file length without allocating a large managed fixture.
+        using (var file = File.Create(original)) file.SetLength(64L * 1024 * 1024 + 1);
+        var cache = Path.Combine(root, "thumbs");
+        var result = Assert.IsType<PhysicalFileResult>(await Controller(cache).GetOptimizedImage("logo.ico", 100));
+        Assert.Equal(original, result.FileName);
+        Assert.Equal("image/x-icon", result.ContentType);
+        Assert.False(Directory.Exists(cache));
+    }
+
+    private ImageProxyController Controller(string? cache = null) => new(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
     {
         ["NetworkSync:NetworkPath"] = root,
         ["LocalDevelopment:DisableScheduledBackups"] = "true",
+        ["ImageSettings:ProxyCachePath"] = cache,
     }).Build(), NullLogger<ImageProxyController>.Instance)
     {
         ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() },

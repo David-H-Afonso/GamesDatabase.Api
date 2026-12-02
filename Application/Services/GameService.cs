@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
 using GamesDatabase.Api.Application.Interfaces;
 using GamesDatabase.Api.Application.Mapping;
@@ -27,8 +28,16 @@ public class GameService : IGameService
         _historyService = historyService;
     }
 
-    public async Task<GameServiceResult<PagedResult<GameDto>>> GetGamesAsync(GameQueryParameters parameters, int userId)
+    public Task<GameServiceResult<PagedResult<GameDto>>> GetGamesAsync(GameQueryParameters parameters, int userId, CancellationToken cancellationToken = default) =>
+        SqliteReadCancellation.RunAsync(_context, () => ReadGamesAsync(parameters, userId, cancellationToken), cancellationToken);
+
+    private async Task<GameServiceResult<PagedResult<GameDto>>> ReadGamesAsync(GameQueryParameters parameters, int userId, CancellationToken cancellationToken)
     {
+        var page = Math.Clamp(parameters.Page, 1, 1_000_000);
+        var pageSize = Math.Clamp(parameters.PageSize, 1, 200);
+        var activity = Activity.Current;
+        activity?.SetTag("gdb.library.page_size", pageSize);
+        activity?.SetTag("gdb.library.stage", "prepareQuery");
         try
         {
             if (!string.IsNullOrWhiteSpace(parameters.NameSearchJson)) parameters.NameSearch = NameSearchMatching.Read(parameters.NameSearchJson);
@@ -44,8 +53,12 @@ public class GameService : IGameService
         requestedViewName = string.Equals(requestedViewName, "default", StringComparison.OrdinalIgnoreCase)
             ? null
             : requestedViewName;
+        var usesSavedView = parameters.ViewId.HasValue || !string.IsNullOrEmpty(requestedViewName);
+        var usesTextSearch = parameters.NameSearch is not null || !string.IsNullOrWhiteSpace(parameters.Search);
+        activity?.SetTag("gdb.library.query", usesSavedView ? "savedView" : usesTextSearch ? "textSearch" : "list");
 
         var query = _context.Games
+            .AsNoTracking()
             .Where(g => g.UserId == userId)
             .Include(g => g.Status)
             .Include(g => g.Platform)
@@ -56,19 +69,20 @@ public class GameService : IGameService
 
         // Verificar si se debe aplicar una vista
         ViewConfiguration? viewConfiguration = null;
-        if (parameters.ViewId.HasValue || !string.IsNullOrEmpty(requestedViewName))
+        if (usesSavedView)
         {
+            activity?.SetTag("gdb.library.stage", "loadSavedView");
             GameView? gameView = null;
 
             if (parameters.ViewId.HasValue)
             {
-                gameView = await _context.GameViews.AsNoTracking().FirstOrDefaultAsync(v => v.Id == parameters.ViewId.Value && v.UserId == userId);
+                gameView = await _context.GameViews.AsNoTracking().FirstOrDefaultAsync(v => v.Id == parameters.ViewId.Value && v.UserId == userId, cancellationToken);
             }
             else if (!string.IsNullOrEmpty(requestedViewName))
             {
                 gameView = await _context.GameViews
                     .AsNoTracking()
-                    .FirstOrDefaultAsync(v => v.Name == requestedViewName && v.UserId == userId);
+                    .FirstOrDefaultAsync(v => v.Name == requestedViewName && v.UserId == userId, cancellationToken);
             }
 
             if (gameView == null)
@@ -139,26 +153,38 @@ public class GameService : IGameService
         }
 
         query = SteamAchievementProgress.ApplyFilters(query, _context, userId, parameters.FullCompletion, parameters.AllAchievements);
-        var totalCount = await query.CountAsync();
+        activity?.SetTag("gdb.library.stage", "countMatches");
+        var phaseStarted = Stopwatch.GetTimestamp();
+        var totalCount = await query.CountAsync(cancellationToken);
+        activity?.SetTag("gdb.library.count_ms", (long)Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds);
 
+        activity?.SetTag("gdb.library.stage", "loadPage");
+        phaseStarted = Stopwatch.GetTimestamp();
         var games = await query
-            .Skip(parameters.Skip)
-            .Take(parameters.Take)
-            .ToListAsync();
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .ToListAsync(cancellationToken);
+        activity?.SetTag("gdb.library.page_ms", (long)Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds);
 
+        cancellationToken.ThrowIfCancellationRequested();
         var gameDtos = games.Select(g => g.ToDto()).ToList();
-        await FillSteamAchievementStatsAsync(gameDtos, userId);
+        activity?.SetTag("gdb.library.stage", "loadAchievementProgress");
+        await SteamAchievementProgress.FillGamesAsync(_context, gameDtos, userId, cancellationToken);
 
+        activity?.SetTag("gdb.library.stage", "writeResponse");
         return GameServiceResult<PagedResult<GameDto>>.Ok(new PagedResult<GameDto>
         {
             Data = gameDtos,
             TotalCount = totalCount,
-            Page = parameters.Page,
-            PageSize = parameters.PageSize
+            Page = page,
+            PageSize = pageSize
         });
     }
 
-    public async Task<GameSummaryDto> GetSummaryAsync(int userId)
+    public Task<GameSummaryDto> GetSummaryAsync(int userId, CancellationToken cancellationToken = default) =>
+        SqliteReadCancellation.RunAsync(_context, () => ReadSummaryAsync(userId, cancellationToken), cancellationToken);
+
+    private async Task<GameSummaryDto> ReadSummaryAsync(int userId, CancellationToken cancellationToken)
     {
         var games = _context.Games
             .AsNoTracking()
@@ -167,17 +193,17 @@ public class GameService : IGameService
         var counts = await games
             .GroupBy(g => g.StatusId)
             .Select(group => new { StatusId = group.Key, Count = group.Count() })
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
 
         var statusNames = await _context.GameStatuses
             .AsNoTracking()
             .Where(status => status.UserId == userId && counts.Select(item => item.StatusId).Contains(status.Id))
-            .ToDictionaryAsync(status => status.Id, status => status.Name);
+            .ToDictionaryAsync(status => status.Id, status => status.Name, cancellationToken);
 
         return new GameSummaryDto
         {
             TotalGames = counts.Sum(item => item.Count),
-            LastUpdatedAt = await games.Select(game => (DateTime?)game.UpdatedAt).MaxAsync(),
+            LastUpdatedAt = await games.Select(game => (DateTime?)game.UpdatedAt).MaxAsync(cancellationToken),
             ByStatus = counts
                 .OrderBy(item => statusNames.TryGetValue(item.StatusId, out var name) ? name : string.Empty)
                 .Select(item => new GameSummaryStatusDto
@@ -205,7 +231,7 @@ public class GameService : IGameService
             return null;
 
         var gameDto = game.ToDto();
-        await FillSteamAchievementStatsAsync(new[] { gameDto }, userId);
+        await SteamAchievementProgress.FillGamesAsync(_context, [gameDto], userId);
 
         return gameDto;
     }
@@ -1105,11 +1131,6 @@ public class GameService : IGameService
                     .Select(gpw => EF.Functions.Collate(gpw.PlayWith.Name, "NOCASE"))
                     .FirstOrDefault() ?? string.Empty)
                 .ThenBy(g => EF.Functions.Collate(g.Name, "NOCASE"));
-    }
-
-    private async Task FillSteamAchievementStatsAsync(IEnumerable<GameDto> gameDtos, int userId)
-    {
-        await SteamAchievementProgress.FillGamesAsync(_context, gameDtos, userId);
     }
 
     private bool GameExists(int id, int userId)

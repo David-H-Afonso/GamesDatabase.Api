@@ -10,7 +10,7 @@ public static class ImageThumbnailEncoder
     private const long MaximumDecodedPixels = 40_000_000;
     private const long MaximumOutputPixels = 16_000_000;
 
-    public static byte[] EncodeWebp(byte[] source, int requestedWidth, int requestedHeight)
+    public static byte[] EncodeWebp(ReadOnlySpan<byte> source, int requestedWidth, int requestedHeight)
     {
         using var encoded = SKData.CreateCopy(source);
         using var codec = SKCodec.Create(encoded) ?? throw new InvalidDataException("Unsupported image.");

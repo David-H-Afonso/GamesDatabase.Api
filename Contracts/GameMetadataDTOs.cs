@@ -47,10 +47,15 @@ public sealed class GameMetadataPreviewDto
     public bool Overwrite { get; set; }
     public int ReviewVersion { get; set; } = 1;
     public string? Token { get; set; }
+    public int? ReviewExpiresInSeconds { get; set; }
     public List<GameMetadataIdentityDto> Matches { get; set; } = [];
     public List<GameMetadataFieldDto> Fields { get; set; } = [];
     public List<string> Notices { get; set; } = [];
     public int? RetryAfterSeconds { get; set; }
+}
+internal static class GameMetadataErrors
+{
+    public const string ReviewExpired = "metadataReviewExpired";
 }
 public sealed class GameMetadataApplyRequest
 {

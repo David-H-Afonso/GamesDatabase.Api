@@ -23,7 +23,7 @@ public class GamesController : BaseApiController
 
     [HttpGet]
     [Authorize(AuthenticationSchemes = JwtBearerDefaults.AuthenticationScheme + "," + HouseholdAccessTokenDefaults.AuthenticationScheme)]
-    public async Task<ActionResult<PagedResult<GameDto>>> GetGames([FromQuery] GameQueryParameters parameters)
+    public async Task<ActionResult<PagedResult<GameDto>>> GetGames([FromQuery] GameQueryParameters parameters, CancellationToken cancellationToken)
     {
         if (!CurrentUserId.HasValue)
             return Unauthorized(new { message = "User authentication required." });
@@ -32,7 +32,7 @@ public class GamesController : BaseApiController
             return Forbid();
 
         var userId = CurrentUserId.Value;
-        var result = await _gameService.GetGamesAsync(parameters, userId);
+        var result = await _gameService.GetGamesAsync(parameters, userId, cancellationToken);
 
         if (!result.Success)
             return BadRequest(result.Error);
@@ -45,7 +45,7 @@ public class GamesController : BaseApiController
     /// </summary>
     [HttpGet("summary")]
     [Authorize(AuthenticationSchemes = JwtBearerDefaults.AuthenticationScheme + "," + HouseholdAccessTokenDefaults.AuthenticationScheme)]
-    public async Task<ActionResult<GameSummaryDto>> GetSummary()
+    public async Task<ActionResult<GameSummaryDto>> GetSummary(CancellationToken cancellationToken)
     {
         if (!CurrentUserId.HasValue)
             return Unauthorized(new { message = "User authentication required." });
@@ -54,7 +54,7 @@ public class GamesController : BaseApiController
             return Forbid();
 
         var userId = CurrentUserId.Value;
-        return Ok(await _gameService.GetSummaryAsync(userId));
+        return Ok(await _gameService.GetSummaryAsync(userId, cancellationToken));
     }
 
     [HttpGet("{id}")]

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text.Json;
 using GamesDatabase.Api.Application.Interfaces;
@@ -11,12 +12,15 @@ using Microsoft.EntityFrameworkCore;
 namespace GamesDatabase.Api.Application.Services;
 
 /// <summary>Explicit metadata preview/apply. Signed plans bind owner, game, fields and the reviewed timestamp.</summary>
-public sealed class GameMetadataService(GamesDbContext context, IGameService games, IPublicGameMetadataProvider sources, IGameDurationProvider durations, IGameArtworkProvider artwork, IDataProtectionProvider protection, TimeProvider clock, ILogger<GameMetadataService> logger) : IGameMetadataService
+public sealed class GameMetadataService(GamesDbContext context, IGameService games, IPublicGameMetadataProvider sources, IGameDurationProvider durations, IGameArtworkProvider artwork, IDataProtectionProvider protection, TimeProvider clock, ILogger<GameMetadataService> logger, IHttpContextAccessor httpContext) : IGameMetadataService
 {
     private readonly IDataProtector protector = protection.CreateProtector("GamesDatabase.Metadata.v1");
     private readonly IDataProtector criticProtector = protection.CreateProtector("GamesDatabase.Metadata.v2");
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly HashSet<string> Allowed = ["name", "released", "developer", "critic", "logo", "hero", "cover", "story", "completion"];
+    private static readonly ConcurrentDictionary<string, DiagnosticLogThrottle> UnavailableSourceLogs = new(StringComparer.Ordinal);
+    private static readonly DiagnosticLogThrottle ExpiredReviewLogs = new();
+    private const int ReviewLifetimeSeconds = 600;
     private sealed class Plan
     {
         public int UserId { get; set; }
@@ -65,11 +69,14 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
         var result = new GameMetadataPreviewDto { Overwrite = request.Overwrite, ReviewVersion = request.ReviewVersion };
         var library = new GameMetadataIdentityDto { Name = game.Name, ReleaseYear = MetadataEditionMatching.Year(game.Released), Platforms = game.Platform?.UserId == userId ? [game.Platform.Name] : [] };
         var refresh = request.ReviewVersion == 2 && request.Overwrite;
-        void Unavailable(string notice, Exception error)
+        void Unavailable(string notice, Exception? error = null)
         {
             result.Notices.Add(notice);
             if (error is MetadataSourceUnavailableException { RetryAfterSeconds: { } delay }) result.RetryAfterSeconds = Math.Max(result.RetryAfterSeconds ?? 0, delay);
-            logger.LogWarning("Metadata lookup for game {GameId}: {Source} ({FailureType})", gameId, notice, error.GetType().Name);
+            // Notice codes come from the lookup stages below, never the request.
+            if (UnavailableSourceLogs.GetOrAdd(notice, static _ => new()).TryLog(out var suppressed))
+                logger.LogWarning("Metadata lookup source unavailable: {NoticeCode}; error {FailureType}, retry after {RetryAfterSeconds}s, request {RequestId}, suppressed {SuppressedCount}",
+                    notice, error?.GetType().Name, result.RetryAfterSeconds, httpContext.HttpContext?.TraceIdentifier, suppressed);
         }
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(25));
@@ -127,8 +134,14 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
                 }
                 result.Matches.AddRange(duration.Matches);
                 if (duration.RetryAfterSeconds.HasValue) result.RetryAfterSeconds = Math.Max(result.RetryAfterSeconds ?? 0, duration.RetryAfterSeconds.Value);
-                if (duration.Metadata is null && (needsDurations || needsCritic)) result.Notices.Add(duration.Unavailable ? needsDurations ? "durationSourceUnavailable" : "criticSourceUnavailable" : !duration.IdentityConfirmed && duration.Matches.Count > 0 ? "chooseDurationIdentity" : needsDurations ? "durationUnavailable" : "criticUnavailable");
-                else if (duration.Unavailable) result.Notices.Add("catalogSourceUnavailable");
+                if (duration.Unavailable)
+                {
+                    var notice = "catalogSourceUnavailable";
+                    if (duration.Metadata is null && needsDurations) notice = "durationSourceUnavailable";
+                    else if (duration.Metadata is null && needsCritic) notice = "criticSourceUnavailable";
+                    Unavailable(notice);
+                }
+                else if (duration.Metadata is null && (needsDurations || needsCritic)) result.Notices.Add(!duration.IdentityConfirmed && duration.Matches.Count > 0 ? "chooseDurationIdentity" : needsDurations ? "durationUnavailable" : "criticUnavailable");
                 if (duration.Metadata is not null)
                 {
                     if (needsDurations && !duration.Metadata.SourceHours.Keys.Any(field => field is "story" or "completion")) result.Notices.Add("durationUnavailable");
@@ -177,7 +190,7 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
                         .Select(source => new PublicGameMetadata { Identity = source.Identity, Fields = source.Fields.Where(pair => pair.Key is "logo" or "hero" or "cover").ToDictionary() }));
                     result.Matches.AddRange(images.Matches);
                     if (images.RetryAfterSeconds.HasValue) result.RetryAfterSeconds = Math.Max(result.RetryAfterSeconds ?? 0, images.RetryAfterSeconds.Value);
-                    if (images.Unavailable) result.Notices.Add("artworkSourceUnavailable");
+                    if (images.Unavailable) Unavailable("artworkSourceUnavailable");
                     if (missing.Any(field => !facts.Any(source => source.Fields.ContainsKey(field))))
                         result.Notices.Add(images.Matches.Count > 1 ? "chooseArtworkIdentity" : "artworkUnavailable");
                 }
@@ -208,7 +221,17 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
         }
         result.Fields = fields.Values.ToList();
         result.Matches = result.Matches.DistinctBy(match => match.Url).Take(12).ToList();
-        if (result.Fields.Count > 0) result.Token = (request.ReviewVersion == 2 ? criticProtector : protector).Protect(JsonSerializer.Serialize(new Plan { UserId = userId, GameId = gameId, UpdatedAt = game.UpdatedAt, ExpiresAt = clock.GetUtcNow().AddMinutes(10), Overwrite = request.Overwrite, ReviewVersion = request.ReviewVersion, Fields = result.Fields }, Json));
+        if (result.Fields.Count > 0)
+        {
+            var plan = new Plan
+            {
+                UserId = userId, GameId = gameId, UpdatedAt = game.UpdatedAt,
+                ExpiresAt = clock.GetUtcNow().AddSeconds(ReviewLifetimeSeconds),
+                Overwrite = request.Overwrite, ReviewVersion = request.ReviewVersion, Fields = result.Fields
+            };
+            result.Token = (request.ReviewVersion == 2 ? criticProtector : protector).Protect(JsonSerializer.Serialize(plan, Json));
+            result.ReviewExpiresInSeconds = ReviewLifetimeSeconds;
+        }
         else if (!result.Notices.Any(notice => notice.StartsWith("choose", StringComparison.Ordinal) || notice.EndsWith("SourceUnavailable", StringComparison.Ordinal) || notice is "steamUnavailable" or "wikidataUnavailable")) result.Notices.Add(result.Matches.Count > 0 && facts.Count == 0 ? "chooseIdentity" : "noChanges");
         result.Notices = result.Notices.Distinct().ToList();
         return CatalogServiceResult<GameMetadataPreviewDto>.Ok(result);
@@ -225,9 +248,17 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
             catch (CryptographicException) { reviewVersion = 1; payload = protector.Unprotect(request.Token); }
             plan = JsonSerializer.Deserialize<Plan>(payload, Json);
         }
-        catch (Exception error) when (error is CryptographicException or JsonException or FormatException) { return CatalogServiceResult<GameMetadataApplyDto>.BadRequest("Metadata review is invalid or expired."); }
-        if (plan is null || plan.ReviewVersion != reviewVersion || plan.GameId != gameId || plan.ExpiresAt <= clock.GetUtcNow()) return CatalogServiceResult<GameMetadataApplyDto>.BadRequest("Metadata review is invalid or expired.");
+        catch (Exception error) when (error is CryptographicException or JsonException or FormatException) { return CatalogServiceResult<GameMetadataApplyDto>.BadRequest("Metadata review is invalid."); }
+        if (plan is null || plan.ReviewVersion != reviewVersion || plan.GameId != gameId) return CatalogServiceResult<GameMetadataApplyDto>.BadRequest("Metadata review is invalid.");
         if (plan.UserId != userId) return new() { StatusCode = 403, Error = "Metadata review belongs to another account." };
+        var now = clock.GetUtcNow();
+        if (plan.ExpiresAt <= now)
+        {
+            if (ExpiredReviewLogs.TryLog(out var suppressed))
+                logger.LogInformation("Metadata review expired {ExpiredSeconds}s ago; version {ReviewVersion}, request {RequestId}, suppressed {SuppressedCount}",
+                    (long)(now - plan.ExpiresAt).TotalSeconds, reviewVersion, httpContext.HttpContext?.TraceIdentifier, suppressed);
+            return CatalogServiceResult<GameMetadataApplyDto>.ConflictResult(GameMetadataErrors.ReviewExpired);
+        }
         // A persistent job owns the outer transaction so its exact receipt and
         // this mutation commit atomically. Direct API callers still own theirs.
         await using var transaction = context.Database.CurrentTransaction is null ? await context.Database.BeginTransactionAsync(cancellationToken) : null;

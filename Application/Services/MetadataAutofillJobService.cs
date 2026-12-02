@@ -296,7 +296,7 @@ public sealed class MetadataAutofillJobService(GamesDbContext db, IGameMetadataS
                 {
                     job.CurrentPhase = "saving";
                     var saved = await metadata.ApplyAsync(gameId, job.UserId, new() { Token = preview.Token ?? "", Fields = selected.Select(field => field.Field).ToList() }, token);
-                    if (!saved.Success || saved.Data is null) failure = saved.Conflict ? "gameChanged" : "saveFailed";
+                    if (!saved.Success || saved.Data is null) failure = saved.Conflict && saved.Error != GameMetadataErrors.ReviewExpired ? "gameChanged" : "saveFailed";
                     else
                     {
                         item.AppliedFields = item.AppliedFields.Concat(saved.Data.AppliedFields.Except(saved.Data.UnchangedFields)).Distinct().ToList();
@@ -316,7 +316,11 @@ public sealed class MetadataAutofillJobService(GamesDbContext db, IGameMetadataS
                     Store(job, items);
                     await db.SaveChangesAsync(token);
                     await transaction.CommitAsync(token);
-                    logger.LogInformation("Metadata job {JobId} checkpoint {Status}: {AppliedCount} fields changed; notices={NoticeCodes}", id, item.Status, item.AppliedFields.Count, string.Join(',', item.Notices));
+                    logger.LogDebug("Metadata job {JobId} checkpoint {Status}: {AppliedCount} fields changed; notices={NoticeCodes}", id, item.Status, item.AppliedFields.Count, string.Join(',', item.Notices));
+                    if (!job.ActiveUserId.HasValue)
+                        logger.LogInformation("Metadata job {JobId} completed: {TotalCount} games, {UpdatedCount} updated, {ReviewCount} need review, {IncompleteCount} partial or failed",
+                            id, items.Count, items.Count(value => value.Status == "updated"), items.Count(value => value.Status == "review"),
+                            items.Count(value => value.Status is "partial" or "failed"));
                     return;
                 }
             }

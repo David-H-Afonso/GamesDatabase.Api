@@ -6,8 +6,8 @@ namespace GamesDatabase.Api.Application.Interfaces;
 
 public interface IGameService
 {
-    Task<GameServiceResult<PagedResult<GameDto>>> GetGamesAsync(GameQueryParameters parameters, int userId);
-    Task<GameSummaryDto> GetSummaryAsync(int userId);
+    Task<GameServiceResult<PagedResult<GameDto>>> GetGamesAsync(GameQueryParameters parameters, int userId, CancellationToken cancellationToken = default);
+    Task<GameSummaryDto> GetSummaryAsync(int userId, CancellationToken cancellationToken = default);
     Task<GameDto?> GetGameByIdAsync(int id, int userId);
     Task<GameServiceResult<GameDto>> UpdateGameStatusAsync(int id, int statusId, int userId);
     Task<GameServiceResult<GameDto>> CreateGameAsync(GameCreateDto dto, int userId);

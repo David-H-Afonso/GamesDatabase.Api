@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using GamesDatabase.Api.Configuration;
+using GamesDatabase.Api.Infrastructure.Diagnostics;
 using GamesDatabase.Api.Infrastructure.Persistence;
 using GamesDatabase.Api.Middleware;
 
@@ -7,7 +8,11 @@ var builder = WebApplication.CreateBuilder(args);
 var isDesktopMode = string.Equals(Environment.GetEnvironmentVariable("GDB_DESKTOP"), "true", StringComparison.OrdinalIgnoreCase);
 
 builder.Logging.ClearProviders();
-builder.Logging.AddConsole();
+builder.Logging.AddJsonConsole(options =>
+{
+    options.UseUtcTimestamp = true;
+    options.TimestampFormat = "O";
+});
 builder.Logging.AddDebug();
 
 builder.LoadEnvironmentFile();
@@ -16,11 +21,12 @@ builder.ApplyEnvironmentOverrides();
 builder.Services.BindConfigurationSections(builder.Configuration);
 builder.Services.AddGamesDatabaseServices(builder.Environment, builder.Configuration);
 builder.Services.AddGamesDatabaseDataProtection(builder.Configuration, isDesktopMode, builder.Environment);
-builder.Services.AddGamesDatabasePersistence(builder.Configuration);
+builder.Services.AddGamesDatabasePersistence(builder.Configuration, builder.Environment);
 builder.Services.AddGamesDatabaseCors(builder.Configuration, builder.Environment);
 builder.Services.AddGamesDatabaseAuth(builder.Configuration, builder.Environment);
 builder.Services.AddGamesDatabaseSwagger();
 builder.Services.AddGamesDatabaseRateLimiting();
+if (!builder.Environment.IsEnvironment("Testing")) builder.Services.AddHostedService<ProcessMemoryDiagnostics>();
 
 var app = builder.Build();
 

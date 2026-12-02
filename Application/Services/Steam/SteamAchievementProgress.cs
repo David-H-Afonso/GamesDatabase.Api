@@ -46,8 +46,9 @@ public static class SteamAchievementProgress
         return query;
     }
 
-    public static async Task FillGamesAsync(GamesDbContext context, IEnumerable<GameDto> games, int userId)
+    public static async Task FillGamesAsync(GamesDbContext context, IEnumerable<GameDto> games, int userId, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var list = games.ToList();
         if (list.Count == 0) return;
         var ids = list.Select(game => game.Id).ToList();
@@ -55,14 +56,14 @@ public static class SteamAchievementProgress
             .Where(achievement => ids.Contains(achievement.GameId!.Value))
             .GroupBy(achievement => achievement.GameId!.Value)
             .Select(group => new { GameId = group.Key, Total = group.Count(), Unlocked = group.Count(achievement => achievement.Achieved) })
-            .ToDictionaryAsync(group => group.GameId);
+            .ToDictionaryAsync(group => group.GameId, cancellationToken);
         var sets = await context.SteamAchievementSets.AsNoTracking()
             .Where(set => set.UserId == userId && set.GameId.HasValue && ids.Contains(set.GameId.Value) &&
                 set.Game!.SteamAppId == set.SteamAppId && set.IsActive && set.IsPublic && !set.DeveloperOnly &&
                 set.TotalAchievements > 0 && (!set.Archived || set.IsCompleted))
             .GroupBy(set => set.GameId!.Value)
             .Select(group => new { GameId = group.Key, Total = group.Count(), Completed = group.Count(set => set.IsCompleted) })
-            .ToDictionaryAsync(group => group.GameId);
+            .ToDictionaryAsync(group => group.GameId, cancellationToken);
 
         foreach (var game in list)
         {

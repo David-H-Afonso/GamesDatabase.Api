@@ -326,7 +326,7 @@ public class DatabaseStartupHelper
         using var cmd = conn.CreateCommand();
         cmd.CommandText = sql;
         cmd.ExecuteNonQuery();
-        logger.LogInformation("Schema repair: {Description}.", description);
+        logger.LogDebug("Schema compatibility check: {Description}.", description);
     }
 
     private static string QuoteIdentifier(string value) => "\"" + value.Replace("\"", "\"\"") + "\"";
