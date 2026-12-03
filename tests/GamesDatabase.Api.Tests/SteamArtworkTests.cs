@@ -5,6 +5,7 @@ using System.Text.Json;
 using GamesDatabase.Api.Application.Interfaces;
 using GamesDatabase.Api.Application.Services.Steam;
 using GamesDatabase.Api.Configuration;
+using GamesDatabase.Api.Contracts;
 using GamesDatabase.Api.Contracts.Steam;
 using GamesDatabase.Api.Domain.Entities;
 using GamesDatabase.Api.Infrastructure.Persistence;
@@ -116,7 +117,11 @@ public sealed class SteamArtworkEndpointTests(GamesDatabaseApiFactory factory) :
         public Task<SteamAssetUrlsDto?> GetAsync(int appId, CancellationToken cancellationToken = default)
         {
             Calls++;
-            return Task.FromResult<SteamAssetUrlsDto?>(new() { HeroUrl = "https://cdn.test/content-hash/header.jpg" });
+            return Task.FromResult<SteamAssetUrlsDto?>(new()
+            {
+                HeroUrl = "https://cdn.test/content-hash/header.jpg",
+                HeroOptions = [new("store", "https://cdn.test/content-hash/header.jpg"), new("panorama", "https://cdn.test/content-hash/library_hero_2x.jpg")],
+            });
         }
     }
 
@@ -131,7 +136,9 @@ public sealed class SteamArtworkEndpointTests(GamesDatabaseApiFactory factory) :
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await factory.CreateWebTokenAsync("HouseholdUserA"));
         var response = await client.GetAsync("/api/steam/app/100/artwork");
         response.EnsureSuccessStatusCode();
-        Assert.Equal("https://cdn.test/content-hash/header.jpg", (await response.Content.ReadFromJsonAsync<SteamAssetUrlsDto>())!.HeroUrl);
+        var assets = (await response.Content.ReadFromJsonAsync<SteamAssetUrlsDto>())!;
+        Assert.Equal("https://cdn.test/content-hash/header.jpg", assets.HeroUrl);
+        Assert.Collection(assets.HeroOptions!, option => Assert.Equal("store", option.Kind), option => Assert.Equal("panorama", option.Kind));
         Assert.True(response.Headers.CacheControl!.NoStore);
         Assert.Equal(1, artwork.Calls);
         Assert.Equal(HttpStatusCode.MethodNotAllowed, (await client.PostAsJsonAsync("/api/steam/app/100/artwork", new { })).StatusCode);
@@ -160,6 +167,162 @@ public sealed class SteamArtworkProviderTests(GamesDatabaseApiFactory factory) :
     private sealed class Clients(HttpClient client) : IHttpClientFactory
     {
         public HttpClient CreateClient(string name) => client;
+    }
+
+    [Theory]
+    [InlineData("main_capsule_2x library_hero library_hero_2x header", "main_capsule_2x", "main_capsule_2x", "library_hero_2x")]
+    [InlineData("header_2x main_capsule_2x library_hero header", "header_2x", "header_2x", "library_hero")]
+    [InlineData("library_hero library_hero_2x header", "library_hero", "header", "library_hero_2x")]
+    [InlineData("library_hero_2x header", "library_hero_2x", "header", "library_hero_2x")]
+    [InlineData("library_hero", "library_hero", null, null)]
+    [InlineData("header_2x main_capsule header", "header_2x", null, null)]
+    [InlineData("main_capsule header", "main_capsule", null, null)]
+    [InlineData("header", "header", null, null)]
+    public async Task StoreBrowse_resolves_published_hero_options_and_keeps_other_roles_separate(
+        string advertised, string expectedHero, string? storeArt, string? panorama)
+    {
+        const int id = 100;
+        var assets = advertised.Split(' ').ToDictionary(role => role, role => $"content-hash/{role}.jpg");
+        assets["asset_url_format"] = "steam/apps/100/${FILENAME}?t=12345";
+        assets["library_capsule_2x"] = "cover-hash/library_600x900_2x.jpg";
+        assets["library_capsule"] = "cover-hash/library_600x900.jpg";
+        assets["community_icon"] = "icon-hash";
+
+        await using var scope = factory.Services.CreateAsyncScope();
+        using var http = new HttpClient(new Handler((request, _) =>
+        {
+            Assert.Equal("/IStoreBrowseService/GetItems/v1/", request.RequestUri!.AbsolutePath);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(new { response = new { store_items = new[] { new { appid = id, assets } } } })
+            });
+        }));
+        var store = new SteamStoreService(new Clients(http), Options.Create(new SteamSettings()), scope.ServiceProvider.GetRequiredService<GamesDbContext>(), NullLogger<SteamStoreService>.Instance);
+
+        var result = await new SteamArtworkService(store).GetAsync(id);
+
+        Assert.NotNull(result);
+        const string cdn = "https://shared.akamai.steamstatic.com";
+        string Hero(string name) => $"{cdn}/store_item_assets/steam/apps/{id}/content-hash/{name}.jpg?t=12345";
+        Assert.Equal(Hero(expectedHero), result.HeroUrl);
+        Assert.Equal($"{cdn}/store_item_assets/steam/apps/{id}/cover-hash/library_600x900_2x.jpg?t=12345", result.CoverUrl);
+        Assert.Equal($"{cdn}/community_assets/images/apps/{id}/icon-hash.jpg", result.LogoUrl);
+        if (storeArt is null || panorama is null) Assert.Null(result.HeroOptions);
+        else Assert.Equal([new SteamHeroOptionDto("store", Hero(storeArt)), new("panorama", Hero(panorama))], result.HeroOptions);
+    }
+
+    [Fact]
+    public async Task Editor_review_and_automatic_batch_use_the_same_2x_store_hero_for_a_linked_game()
+    {
+        const int appId = 1790600;
+        const string title = "DRAGON BALL: Sparking! ZERO";
+        const string root = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1790600/";
+        const string smallHeader = root + "header.jpg?t=12345";
+        const string storeHero = root + "fixture-hash/capsule_616x353_2x.jpg?t=12345";
+        const string panorama = root + "library_hero_2x.jpg?t=12345";
+        const string savedLogo = "https://cdn.test/selected-logo.png";
+        const string savedCover = "https://cdn.test/selected-cover.jpg";
+        using var upstream = new HttpClient(new Handler((request, _) =>
+        {
+            var content = request.RequestUri!.AbsolutePath switch
+            {
+                "/api/appdetails" => JsonContent.Create(new Dictionary<int, object>
+                {
+                    [appId] = new { success = true, data = new { name = title, developers = new[] { "Fixture studio" }, release_date = new { date = "10 Oct, 2024" }, metacritic = new { score = 93 }, header_image = smallHeader } }
+                }),
+                "/IStoreBrowseService/GetItems/v1/" => JsonContent.Create(new
+                {
+                    response = new { store_items = new[] { new { appid = appId, assets = new
+                    {
+                        asset_url_format = "steam/apps/1790600/${FILENAME}?t=12345", header = "header.jpg",
+                        main_capsule_2x = "fixture-hash/capsule_616x353_2x.jpg", library_hero = "library_hero.jpg",
+                        library_hero_2x = "library_hero_2x.jpg", library_capsule_2x = "library_600x900_2x.jpg", community_icon = "fixture-icon"
+                    } } } }
+                }),
+                _ => throw new InvalidOperationException("Unexpected request outside the synthetic Steam fixture.")
+            };
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+        }));
+        using var host = factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<IHttpClientFactory>();
+            services.AddSingleton<IHttpClientFactory>(new Clients(upstream));
+        }));
+        using var client = host.CreateClient();
+        using var batchClient = host.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await factory.CreateWebTokenAsync("HouseholdUserA"));
+        batchClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await factory.CreateWebTokenAsync("HouseholdUserB"));
+        var reviewId = factory.UserAGameId;
+        var batchId = factory.UserBGameId;
+        await using (var scope = host.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<GamesDbContext>();
+            foreach (var game in await db.Games.Where(game => game.Id == reviewId || game.Id == batchId).ToListAsync())
+            {
+                game.Name = title;
+                game.SteamAppId = appId;
+                game.Released = "2024-10-10";
+                game.Developer = "Fixture studio";
+                game.Logo = savedLogo;
+                game.Cover = savedCover;
+                game.Hero = game.Id == reviewId ? smallHeader : null;
+                game.Critic = 81;
+                game.CriticProvider = "OpenCritic";
+                game.Story = 20;
+                game.Completion = 43;
+                game.Comment = "Keep fixture notes";
+                game.ManualPlaytimeMinutes = 145;
+                game.Favorite = true;
+            }
+            await db.SaveChangesAsync();
+        }
+
+        var options = await client.GetFromJsonAsync<SteamAssetUrlsDto>($"/api/steam/app/{appId}/artwork");
+        Assert.Equal(storeHero, options!.HeroUrl);
+        Assert.Collection(options.HeroOptions!, option => Assert.Equal(storeHero, option.Url), option => Assert.Equal(panorama, option.Url));
+
+        var route = $"/api/games/{reviewId}/metadata";
+        using var fill = await client.PostAsJsonAsync($"{route}/preview", new GameMetadataLookupRequest { ReviewVersion = 2 });
+        fill.EnsureSuccessStatusCode();
+        Assert.DoesNotContain((await fill.Content.ReadFromJsonAsync<GameMetadataPreviewDto>())!.Fields, field => field.Field == "hero");
+
+        using var replace = await client.PostAsJsonAsync($"{route}/preview", new GameMetadataLookupRequest { ReviewVersion = 2, Overwrite = true });
+        replace.EnsureSuccessStatusCode();
+        var preview = (await replace.Content.ReadFromJsonAsync<GameMetadataPreviewDto>())!;
+        var proposed = Assert.Single(preview.Fields, field => field.Field == "hero");
+        Assert.Equal(smallHeader, proposed.Current.GetString());
+        Assert.Equal(storeHero, proposed.Value.GetString());
+        Assert.Equal("steam", proposed.Source);
+        Assert.Equal(smallHeader, (await client.GetFromJsonAsync<GameDto>($"/api/games/{reviewId}"))!.Hero);
+
+        using var apply = await client.PostAsJsonAsync($"{route}/apply", new GameMetadataApplyRequest { Token = preview.Token!, Fields = ["hero"] });
+        apply.EnsureSuccessStatusCode();
+        var receipt = (await apply.Content.ReadFromJsonAsync<GameMetadataApplyDto>())!;
+        Assert.Equal("hero", Assert.Single(receipt.AppliedFields));
+
+        const string jobsRoute = "/api/metadata-autofill/jobs";
+        using var start = await batchClient.PostAsJsonAsync(jobsRoute, new MetadataAutofillStartRequest { ClientRequestId = Guid.NewGuid(), GameIds = [batchId] });
+        Assert.Equal(HttpStatusCode.Accepted, start.StatusCode);
+        var job = (await start.Content.ReadFromJsonAsync<MetadataAutofillJobDto>())!;
+        await using (var worker = host.Services.CreateAsyncScope())
+            Assert.True(await worker.ServiceProvider.GetRequiredService<IMetadataAutofillJobService>().ProcessNextAsync("steam-artwork-fixture"));
+        var completed = (await batchClient.GetFromJsonAsync<MetadataAutofillJobDto>($"{jobsRoute}/{job.Id}"))!;
+        Assert.Equal("completed", completed.State);
+        Assert.Equal("hero", Assert.Single(Assert.Single(completed.Items).AppliedFields));
+        var batchGame = (await batchClient.GetFromJsonAsync<GameDto>($"/api/games/{batchId}"))!;
+
+        Assert.All(new[] { receipt.Game, batchGame }, game =>
+        {
+            Assert.Equal(storeHero, game.Hero);
+            Assert.Equal(savedLogo, game.Logo);
+            Assert.Equal(savedCover, game.Cover);
+            Assert.Equal(appId, game.SteamAppId);
+            Assert.Equal(81, game.Critic);
+            Assert.Equal("OpenCritic", game.CriticProvider);
+            Assert.Equal("Keep fixture notes", game.Comment);
+            Assert.Equal(145, game.ManualPlaytimeMinutes);
+            Assert.True(game.Favorite);
+        });
     }
 
     [Theory]

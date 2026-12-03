@@ -1,4 +1,5 @@
 using GamesDatabase.Api.Application.Interfaces;
+using GamesDatabase.Api.Common;
 using GamesDatabase.Api.Contracts.Steam;
 
 namespace GamesDatabase.Api.Application.Services.Steam;
@@ -18,6 +19,11 @@ public sealed class SteamArtworkService(ISteamStoreService store) : ISteamArtwor
             HeroUrl = Candidate(assets?.HeroUrl),
             CoverUrl = Candidate(assets?.CoverUrl)
         };
+        if (assets?.HeroOptions is [var storeHero, var panorama] &&
+            PublicArtworkUrl.Valid(storeHero.Url) && PublicArtworkUrl.Valid(panorama.Url))
+        {
+            result.HeroOptions = [storeHero, panorama];
+        }
         if (result.LogoUrl is null)
         {
             result.LogoUrl = Candidate(await store.GetCommunityIconUrlAsync(appId, cancellationToken));

@@ -74,6 +74,8 @@ public sealed class PublicGameMetadataProvider(IHttpClientFactory clients, IStea
             {
                 var assets = await artwork.GetAsync(appId, cancellationToken);
                 if (SteamImage(assets?.LogoUrl)) result.Fields["logo"] = assets!.LogoUrl!;
+                // Single-game reviews and durable batches use the same recommended
+                // Hero as the editor. Its optional layouts are for manual choice.
                 if (SteamImage(assets?.HeroUrl)) result.Fields["hero"] = assets!.HeroUrl!;
                 if (SteamImage(assets?.CoverUrl)) result.Fields["cover"] = assets!.CoverUrl!;
             }

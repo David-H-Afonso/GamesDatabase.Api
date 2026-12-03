@@ -63,8 +63,12 @@ session. `appId` is a positive 32-bit integer. This explicit editor read returns
 ```json
 {
   "logoUrl": "https://shared.akamai.steamstatic.com/community_assets/images/apps/100/resolved-hash.jpg",
-  "heroUrl": "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/100/resolved-content-hash/header.jpg",
-  "coverUrl": null
+  "heroUrl": "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/100/resolved-content-hash/capsule_616x353_2x.jpg",
+  "coverUrl": null,
+  "heroOptions": [
+    { "kind": "store", "url": "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/100/resolved-content-hash/capsule_616x353_2x.jpg" },
+    { "kind": "panorama", "url": "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/100/resolved-content-hash/library_hero_2x.jpg" }
+  ]
 }
 ```
 
@@ -76,14 +80,21 @@ candidates are returned. Statuses: 200 for at least one candidate, 400 with
 `code: "steamArtworkUnavailable"` when none is usable, and 401 without a web session.
 Responses are non-cacheable (`Cache-Control: no-store`).
 
-`SteamArtworkService` reuses public asset/icon resolution; missing Hero can fall
-back to fresh appdetails metadata without reading/writing the persistent app cache.
+`SteamArtworkService` reuses public asset/icon resolution. Hero prefers the published
+high-resolution store header or main capsule, then Steam Library landscape artwork,
+ahead of the small store header. `heroOptions` is optional and present when both
+store art and a distinct Library panorama are published. The 2× panorama may be
+offered for explicit selection even when the standard Library banner is the default.
+Single-game and batch metadata lookups use that same recommended `heroUrl`.
+An absent Hero can still fall back to fresh appdetails metadata without reading or
+writing the persistent app cache.
 Request cancellation reaches those HTTP calls. This endpoint does **not** update a
 game, delete stored images, query/sync a player's data, alter dates/time/completion,
 or require a schema migration.
 
-The Front validates a candidate image before replacing the requested draft role
-and shows its live preview. Requests are single-flight; Logo permits at most three
+The Front shows multiple Hero options with their decoded dimensions before changing
+the draft, and validates the chosen image before setting it. The single-candidate
+flow is still supported. Requests are single-flight; Logo permits at most three
 attempts and Hero/Cover one. Closing/changing App ID cancels and ignores late results.
 Only the ordinary owned `PUT /api/games/{id}` on explicit Save persists dirty fields.
 An unchanged saved App ID leaves Steam cache intact; a different saved ID uses the
