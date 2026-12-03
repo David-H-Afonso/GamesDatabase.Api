@@ -14,6 +14,8 @@ playlists, statistics, Steam integration, metadata and data transfers.
 - Steam import and achievement tracking, with reviewed date suggestions.
 - Metadata from Steam and Wikidata, attributed critic ratings and HLTB estimates
   via Deku Deals. Background autofill jobs persist in SQLite and can be resumed.
+- Artwork review ranks platform-matched logos and covers and prefers verified
+  originals when a provider makes them available. See [metadata review](DOCS/METADATA_REVIEW.md).
 - CSV, JSON and ZIP tools, backup configuration and optional Household integration.
 
 <details>

@@ -14,6 +14,9 @@ web: playlists, estadísticas, integración con Steam, metadatos y transferencia
 - Importación desde Steam, seguimiento de logros y sugerencias de fechas para revisar.
 - Datos de Steam y Wikidata, críticas con su fuente y estimaciones de HLTB a través
   de Deku Deals. Los lotes de autorrellenado se guardan en SQLite y pueden reanudarse.
+- La revisión de imágenes prioriza logotipos y carátulas de la plataforma correcta
+  y originales verificados cuando la fuente los ofrece. Consulta la
+  [revisión de información](DOCS/METADATA_REVIEW.es.md).
 - Herramientas CSV, JSON y ZIP, configuración de copias de seguridad e integración opcional con Household.
 
 <details>
