@@ -86,6 +86,9 @@ ahead of the small store header. `heroOptions` is optional and present when both
 store art and a distinct Library panorama are published. The 2× panorama may be
 offered for explicit selection even when the standard Library banner is the default.
 Single-game and batch metadata lookups use that same recommended `heroUrl`.
+The optional `?role=logo` or `?role=cover` query compares verified larger artwork
+for that role and exact game. The endpoint still returns the independent roles;
+an unavailable upgrade keeps the published Steam result as a fallback.
 An absent Hero can still fall back to fresh appdetails metadata without reading or
 writing the persistent app cache.
 Request cancellation reaches those HTTP calls. This endpoint does **not** update a

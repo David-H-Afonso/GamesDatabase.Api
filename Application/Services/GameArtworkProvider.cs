@@ -8,7 +8,6 @@ using GamesDatabase.Api.Configuration;
 using GamesDatabase.Api.Contracts;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
-using SkiaSharp;
 
 namespace GamesDatabase.Api.Application.Services;
 
@@ -17,6 +16,17 @@ public sealed partial class GameArtworkProvider(IHttpClientFactory clients, IMem
 {
     private readonly HttpClient client = clients.CreateClient("game-artwork");
     private static readonly string[] Roles = ["logo", "hero", "cover"];
+    private static readonly SemaphoreSlim DecodeSlots = new(2, 2);
+
+    private sealed class ArtworkSearch(bool refresh, CancellationToken callerToken)
+    {
+        public GameArtworkLookup Result { get; } = new();
+        public bool Refresh { get; } = refresh;
+        public CancellationToken CallerToken { get; } = callerToken;
+        public Dictionary<(string Role, string Url), ArtworkQuality?> Measured { get; } = [];
+        public Dictionary<string, ArtworkQuality> References { get; } = new(StringComparer.Ordinal);
+    }
+
     private static string? Text(JsonElement value, string key) => value.ValueKind == JsonValueKind.Object && value.TryGetProperty(key, out var item) && item.ValueKind == JsonValueKind.String ? item.GetString() : null;
 
     private async Task<byte[]?> ReadAsync(string url, int limit, string kind, CancellationToken token, string? apiKey = null)
@@ -78,22 +88,35 @@ public sealed partial class GameArtworkProvider(IHttpClientFactory clients, IMem
         data.Dispose(); throw new JsonException("Invalid artwork source response.");
     }
 
-    private async Task<bool> ImageAsync(string url, string role, CancellationToken token, bool refresh)
+    private async Task<ArtworkQuality?> MeasureAsync(string url, string role, ArtworkSearch search, CancellationToken token)
     {
-        if (!PublicArtworkUrl.Valid(url)) return false;
-        var key = "artwork-verified-v1:" + role + ":" + url;
-        if (!refresh && cache.TryGetValue<bool>(key, out var valid)) return valid;
-        var bytes = await ReadAsync(url, 8_000_000, "image", token);
-        valid = false;
-        if (bytes is not null && VerifiedImageContent.TryReadRaster(bytes, out var image, maximumPixels: 20_000_000) && image!.MediaType is "image/png" or "image/jpeg" or "image/webp")
+        if (!PublicArtworkUrl.Valid(url)) return null;
+        var imageKey = (role, url);
+        if (search.Measured.TryGetValue(imageKey, out var measured)) return measured;
+        var key = "artwork-quality-v1:" + role + ":" + url;
+        if (!search.Refresh && cache.TryGetValue<ArtworkQuality?>(key, out measured))
+            return search.Measured[imageKey] = measured;
+        try
         {
-            using var data = SKData.CreateCopy(bytes); using var codec = SKCodec.Create(data);
-            var info = codec.Info; var ratio = (double)info.Width / info.Height;
-            valid = role switch { "hero" => info.Width >= 600 && ratio >= 1.4, "cover" => info.Width >= 200 && ratio is >= 0.45 and <= 0.95, "logo" => info.Width >= 200 && info.Height >= 60, _ => false };
+            await DecodeSlots.WaitAsync(token);
+            try
+            {
+                var bytes = await ReadAsync(url, 8_000_000, "image", token);
+                ArtworkQuality? quality = null;
+                if (bytes is not null && VerifiedImageContent.TryReadRaster(bytes, out var image, 20_000_000,
+                        bitmap => quality = ArtworkQuality.Measure(role, bitmap)) && image!.MediaType is not ("image/png" or "image/jpeg" or "image/webp"))
+                    quality = null;
+                token.ThrowIfCancellationRequested();
+                cache.Set(key, quality, quality is null ? TimeSpan.FromMinutes(5) : TimeSpan.FromHours(24));
+                return search.Measured[imageKey] = quality;
+            }
+            finally { DecodeSlots.Release(); }
         }
-        token.ThrowIfCancellationRequested();
-        cache.Set(key, valid, valid ? TimeSpan.FromHours(24) : TimeSpan.FromMinutes(5));
-        return valid;
+        catch (Exception error) when (error is HttpRequestException or JsonException or OperationCanceledException && !search.CallerToken.IsCancellationRequested)
+        {
+            Failed(search.Result, error);
+            return search.Measured[imageKey] = null;
+        }
     }
 
     private static void Failed(GameArtworkLookup result, Exception error)
@@ -102,30 +125,66 @@ public sealed partial class GameArtworkProvider(IHttpClientFactory clients, IMem
         if (error is MetadataSourceUnavailableException { RetryAfterSeconds: { } delay }) result.RetryAfterSeconds = Math.Max(result.RetryAfterSeconds ?? 0, delay);
     }
 
-    private async Task<bool> VerifyAsync(string url, string role, GameArtworkLookup result, CancellationToken token, bool refresh)
+    private async Task<string?> BestImageAsync(IEnumerable<string> urls, string role, ArtworkSearch search, CancellationToken token)
     {
-        try { return await ImageAsync(url, role, token, refresh); }
-        catch (Exception error) when (error is HttpRequestException or JsonException or OperationCanceledException && !token.IsCancellationRequested) { Failed(result, error); return false; }
+        string? bestUrl = null;
+        ArtworkQuality? best = null;
+        search.References.TryGetValue(role, out var reference);
+        foreach (var url in urls.Distinct(StringComparer.Ordinal).Take(5))
+        {
+            if (token.IsCancellationRequested) break;
+            var quality = await MeasureAsync(url, role, search, token);
+            if (quality is null || best is not null && !quality.BetterThan(best)) continue;
+            if (reference is not null && (!quality.BetterThan(reference) || role == "cover" && !quality.MatchesCover(reference))) continue;
+            bestUrl = url;
+            best = quality;
+            if (role == "hero") break;
+        }
+        return bestUrl;
     }
 
     public async Task<GameArtworkLookup> LookupAsync(IReadOnlyList<PublicGameMetadata> editionSources, IReadOnlyCollection<string> fields, CancellationToken cancellationToken, bool forceRefresh = false, int? selectedLaunchBoxId = null)
     {
-        var result = new GameArtworkLookup();
-        var missing = fields.Where(Roles.Contains).ToHashSet(StringComparer.Ordinal);
-        if (editionSources.Count == 0 || missing.Count == 0) return result;
+        var search = new ArtworkSearch(forceRefresh, cancellationToken);
+        var result = search.Result;
+        var requested = fields.Where(Roles.Contains).ToHashSet(StringComparer.Ordinal);
+        if (editionSources.Count == 0 || requested.Count == 0) return result;
         var identity = editionSources[0].Identity;
         var edition = new GameMetadataIdentityDto { Name = identity.Name, SteamAppId = identity.SteamAppId,
             ReleaseYear = editionSources.Select(source => source.Identity.ReleaseYear).FirstOrDefault(year => year.HasValue),
             Platforms = editionSources.Select(source => source.Identity.Platforms).FirstOrDefault(platforms => platforms.Count > 0) ?? [] };
-        async Task Attempt(Func<Task<PublicGameMetadata?>> lookup)
+        var remaining = requested.ToHashSet(StringComparer.Ordinal);
+        var available = requested.Where(role => editionSources.Any(source => source.Fields.GetValueOrDefault(role) is string url && PublicArtworkUrl.Valid(url))).ToHashSet(StringComparer.Ordinal);
+        var steam = editionSources.FirstOrDefault(source => source.Identity.Source == "steam");
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(8));
+        var token = deadline.Token;
+        if (requested.Contains("cover") && steam?.Fields.GetValueOrDefault("cover") is string steamCover && PublicArtworkUrl.Valid(steamCover))
         {
-            if (missing.Count == 0) return;
+            var reference = await MeasureAsync(steamCover, "cover", search, token);
+            if (reference is not null) search.References["cover"] = reference;
+            else remaining.Remove("cover"); // Keep the published cover when we cannot verify an upgrade.
+        }
+        if (requested.Contains("logo") && steam?.Fields.GetValueOrDefault("logo") is string steamLogo
+            && PublicArtworkUrl.Valid(steamLogo) && !PublicArtworkUrl.IsSteamCommunityIcon(steamLogo)
+            && await MeasureAsync(steamLogo, "logo", search, token) is { } referenceLogo)
+            search.References["logo"] = referenceLogo;
+
+        var winners = new Dictionary<string, (GameMetadataIdentityDto Identity, string Url, ArtworkQuality Quality)>(StringComparer.Ordinal);
+        async Task Attempt(Func<Task<PublicGameMetadata?>> lookup, bool explicitSelection = false)
+        {
+            if (remaining.Count == 0 || token.IsCancellationRequested) return;
             try
             {
                 var source = await lookup();
                 if (source is null) return;
-                foreach (var role in source.Fields.Keys.Where(missing.Contains).ToList()) missing.Remove(role);
-                if (source.Fields.Count > 0) result.Sources.Add(source);
+                foreach (var (role, value) in source.Fields.Where(pair => remaining.Contains(pair.Key)))
+                {
+                    if (value is not string url || search.Measured.GetValueOrDefault((role, url)) is not { } quality) continue;
+                    if (winners.TryGetValue(role, out var current) && !quality.BetterThan(current.Quality)) continue;
+                    winners[role] = (source.Identity, url, quality);
+                    if (role == "hero" || explicitSelection) remaining.Remove(role);
+                }
             }
             catch (Exception error) when (error is HttpRequestException or JsonException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
             {
@@ -134,28 +193,30 @@ public sealed partial class GameArtworkProvider(IHttpClientFactory clients, IMem
         }
         // A selected public LaunchBox edition is an explicit choice, not a request
         // to prefer a similarly named SteamGridDB result over that choice.
-        if (selectedLaunchBoxId is null) await Attempt(() => SteamGridDbAsync(edition, missing, result, cancellationToken, forceRefresh));
-        await Attempt(() => LaunchBoxAsync(edition, missing, result, selectedLaunchBoxId, cancellationToken, forceRefresh));
-        await Attempt(() => NintendoAsync(editionSources, edition, missing, result, cancellationToken, forceRefresh));
+        if (selectedLaunchBoxId is null) await Attempt(() => SteamGridDbAsync(edition, remaining, search, token));
+        await Attempt(() => LaunchBoxAsync(edition, remaining, search, selectedLaunchBoxId, token), selectedLaunchBoxId.HasValue);
+        await Attempt(() => NintendoAsync(editionSources, edition, remaining, search, token));
         foreach (var source in editionSources)
         {
-            if (source.CommonsLogo is { } file && missing.Contains("logo"))
-                await Attempt(() => CommonsAsync(source, file, cancellationToken, forceRefresh));
+            if (source.CommonsLogo is { } file && remaining.Contains("logo"))
+                await Attempt(() => CommonsAsync(source, file, search, token));
             if (source.ArtworkCandidates.Count == 0) continue;
             await Attempt(async () =>
             {
                 var verified = new PublicGameMetadata { Identity = source.Identity };
-                foreach (var (role, url) in source.ArtworkCandidates.Where(pair => missing.Contains(pair.Key)))
-                    if (await VerifyAsync(url, role, result, cancellationToken, forceRefresh)) verified.Fields[role] = url;
+                foreach (var (role, url) in source.ArtworkCandidates.Where(pair => remaining.Contains(pair.Key)))
+                    if (await BestImageAsync([url], role, search, token) is { } best) verified.Fields[role] = best;
                 return verified;
             });
         }
-        result.Unavailable &= missing.Count > 0;
+        foreach (var group in winners.GroupBy(pair => pair.Value.Identity))
+            result.Sources.Add(new() { Identity = group.Key, Fields = group.ToDictionary(pair => pair.Key, pair => (object)pair.Value.Url) });
+        result.Unavailable = (result.Unavailable || token.IsCancellationRequested) && requested.Any(role => !available.Contains(role) && !winners.ContainsKey(role));
         cancellationToken.ThrowIfCancellationRequested();
         return result;
     }
 
-    private async Task<PublicGameMetadata?> CommonsAsync(PublicGameMetadata source, string file, CancellationToken token, bool refresh)
+    private async Task<PublicGameMetadata?> CommonsAsync(PublicGameMetadata source, string file, ArtworkSearch search, CancellationToken token)
     {
         using var data = await JsonAsync("https://commons.wikimedia.org/w/api.php?action=query&format=json&prop=imageinfo&iiprop=url&iiurlwidth=1000&titles=" + Uri.EscapeDataString("File:" + file), token);
         if (data is null || !data.RootElement.TryGetProperty("query", out var query) || query.ValueKind != JsonValueKind.Object || !query.TryGetProperty("pages", out var pages) || pages.ValueKind != JsonValueKind.Object) return null;
@@ -164,9 +225,9 @@ public sealed partial class GameArtworkProvider(IHttpClientFactory clients, IMem
             if (page.Value.ValueKind != JsonValueKind.Object || !page.Value.TryGetProperty("imageinfo", out var infos) || infos.ValueKind != JsonValueKind.Array) continue;
             foreach (var info in infos.EnumerateArray().Take(1))
             {
-                var url = Text(info, "thumburl") ?? Text(info, "url");
-                if (url is not null && await ImageAsync(url, "logo", token, refresh))
-                    return new() { Identity = source.Identity, Fields = new() { ["logo"] = url } };
+                var urls = new[] { Text(info, "url"), Text(info, "thumburl") }.OfType<string>();
+                if (await BestImageAsync(urls, "logo", search, token) is { } best)
+                    return new() { Identity = source.Identity, Fields = new() { ["logo"] = best } };
             }
         }
         return null;

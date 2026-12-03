@@ -18,13 +18,13 @@ public sealed partial class GameArtworkProvider
         return "https://assets.nintendo.com/image/upload/" + transform + "/" + string.Join('/', path.Split('/').Select(Uri.EscapeDataString));
     }
 
-    private async Task<PublicGameMetadata?> NintendoAsync(IReadOnlyList<PublicGameMetadata> evidence, GameMetadataIdentityDto edition, HashSet<string> missing, GameArtworkLookup lookup, CancellationToken token, bool refresh)
+    private async Task<PublicGameMetadata?> NintendoAsync(IReadOnlyList<PublicGameMetadata> evidence, GameMetadataIdentityDto edition, HashSet<string> roles, ArtworkSearch search, CancellationToken token)
     {
         // Only a published official link from the confirmed edition is followed.
         // A 1998 title must never be turned into a guessed Switch 2 store slug.
         var url = evidence.SelectMany(source => source.OfficialUrls).FirstOrDefault(NintendoPage);
         if (url is null) return null;
-        var html = await HtmlAsync(url, token, refresh);
+        var html = await HtmlAsync(url, token, search.Refresh);
         if (html is null) return null;
         var document = Document(html).DocumentNode;
         if (document.SelectSingleNode("//link[@rel='canonical']")?.GetAttributeValue("href", "") != url) return null;
@@ -42,27 +42,29 @@ public sealed partial class GameArtworkProvider
             ReleaseYear = MetadataEditionMatching.Year(Text(product, "releaseDate")), Platforms = platform is null ? [] : [platform] };
         if (MetadataEditionMatching.Conflicts(identity, edition) || edition.ReleaseYear.HasValue && !identity.ReleaseYear.HasValue) return null;
         var result = new PublicGameMetadata { Identity = identity };
-        if (missing.Contains("hero") && product.TryGetProperty("productImage", out var hero) && (Text(hero, "url") ?? NintendoAsset(hero, "f_png,c_limit,w_1600")) is { } heroUrl && await VerifyAsync(heroUrl, "hero", lookup, token, refresh)) result.Fields["hero"] = heroUrl;
-        if (missing.Contains("logo"))
+        if (roles.Contains("hero") && product.TryGetProperty("productImage", out var hero) && (Text(hero, "url") ?? NintendoAsset(hero, "f_png,c_limit,w_1600")) is { } heroUrl
+            && await BestImageAsync([heroUrl], "hero", search, token) is { } bestHero) result.Fields["hero"] = bestHero;
+        if (roles.Contains("logo"))
         {
             var logos = document.SelectNodes("//img[@src and @alt]")?.Where(node =>
                 HtmlEntity.DeEntitize(node.GetAttributeValue("alt", "")).Contains(edition.Name, StringComparison.OrdinalIgnoreCase)
                 && HtmlEntity.DeEntitize(node.GetAttributeValue("alt", "")).Contains("logo", StringComparison.OrdinalIgnoreCase)).Take(2) ?? [];
-            foreach (var logo in logos)
-            {
-                var logoUrl = HtmlEntity.DeEntitize(logo.GetAttributeValue("src", ""));
-                if (!PublicArtworkUrl.Valid(logoUrl) || !await VerifyAsync(logoUrl, "logo", lookup, token, refresh)) continue;
-                result.Fields["logo"] = logoUrl; break;
-            }
+            var urls = logos.Select(logo => HtmlEntity.DeEntitize(logo.GetAttributeValue("src", "")));
+            if (await BestImageAsync(urls, "logo", search, token) is { } bestLogo) result.Fields["logo"] = bestLogo;
         }
-        if (missing.Contains("cover") && product.TryGetProperty("variations", out var variants) && variants.ValueKind == JsonValueKind.Array)
+        if (roles.Contains("cover") && product.TryGetProperty("variations", out var variants) && variants.ValueKind == JsonValueKind.Array)
+        {
+            var covers = new List<string>();
             foreach (var variant in variants.EnumerateArray().Where(item => Text(item, "label")?.StartsWith("Physical Edition", StringComparison.Ordinal) == true).Take(2))
             {
                 if (!variant.TryGetProperty("product", out var reference) || Text(reference, "__ref") is not { } key || !state.TryGetProperty(key, out var physical)
                     || Text(physical, "name") is not { } physicalName || !MetadataEditionMatching.SameTitle(physicalName, edition.Name)
-                    || !physical.TryGetProperty("productImage", out var image) || NintendoAsset(image, "e_trim/f_png,c_limit,w_600") is not { } coverUrl || !await VerifyAsync(coverUrl, "cover", lookup, token, refresh)) continue;
-                result.Fields["cover"] = coverUrl; break;
+                    || !physical.TryGetProperty("productImage", out var image)) continue;
+                if (NintendoAsset(image, "e_trim/f_png,c_limit,w_1600") is { } full) covers.Add(full);
+                if (NintendoAsset(image, "e_trim/f_png,c_limit,w_600") is { } fallback) covers.Add(fallback);
             }
+            if (await BestImageAsync(covers, "cover", search, token) is { } bestCover) result.Fields["cover"] = bestCover;
+        }
         return result;
     }
 }

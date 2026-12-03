@@ -114,7 +114,7 @@ public sealed class SteamArtworkEndpointTests(GamesDatabaseApiFactory factory) :
     private sealed class Artwork : ISteamArtworkService
     {
         public int Calls { get; private set; }
-        public Task<SteamAssetUrlsDto?> GetAsync(int appId, CancellationToken cancellationToken = default)
+        public Task<SteamAssetUrlsDto?> GetAsync(int appId, CancellationToken cancellationToken = default, string? preferredRole = null)
         {
             Calls++;
             return Task.FromResult<SteamAssetUrlsDto?>(new()
@@ -169,6 +169,23 @@ public sealed class SteamArtworkProviderTests(GamesDatabaseApiFactory factory) :
         public HttpClient CreateClient(string name) => client;
     }
 
+    private sealed class PreferredArtwork(string logo, string cover) : IGameArtworkProvider
+    {
+        public List<string[]> Requests { get; } = [];
+
+        public Task<GameArtworkLookup> LookupAsync(IReadOnlyList<PublicGameMetadata> editionSources, IReadOnlyCollection<string> fields,
+            CancellationToken token, bool forceRefresh = false, int? selectedLaunchBoxId = null)
+        {
+            Requests.Add(fields.Order().ToArray());
+            var source = new PublicGameMetadata { Identity = new() { Source = "launchbox", Name = editionSources[0].Identity.Name,
+                LaunchBoxId = 409727, Platforms = ["Windows"], ReleaseYear = 2024,
+                Url = "https://gamesdb.launchbox-app.com/games/details/409727-dragon-ball-sparking-zero" } };
+            if (fields.Contains("logo")) source.Fields["logo"] = logo;
+            if (fields.Contains("cover")) source.Fields["cover"] = cover;
+            return Task.FromResult(new GameArtworkLookup { Sources = [source] });
+        }
+    }
+
     [Theory]
     [InlineData("main_capsule_2x library_hero library_hero_2x header", "main_capsule_2x", "main_capsule_2x", "library_hero_2x")]
     [InlineData("header_2x main_capsule_2x library_hero header", "header_2x", "header_2x", "library_hero")]
@@ -212,7 +229,7 @@ public sealed class SteamArtworkProviderTests(GamesDatabaseApiFactory factory) :
     }
 
     [Fact]
-    public async Task Editor_review_and_automatic_batch_use_the_same_2x_store_hero_for_a_linked_game()
+    public async Task Editor_review_and_automatic_batch_share_role_specific_high_quality_artwork()
     {
         const int appId = 1790600;
         const string title = "DRAGON BALL: Sparking! ZERO";
@@ -222,6 +239,9 @@ public sealed class SteamArtworkProviderTests(GamesDatabaseApiFactory factory) :
         const string panorama = root + "library_hero_2x.jpg?t=12345";
         const string savedLogo = "https://cdn.test/selected-logo.png";
         const string savedCover = "https://cdn.test/selected-cover.jpg";
+        const string detailedLogo = "https://images.launchbox-app.com/11111111-1111-4111-8111-111111111111.png";
+        const string detailedCover = "https://images.launchbox-app.com/22222222-2222-4222-8222-222222222222.jpg";
+        var artwork = new PreferredArtwork(detailedLogo, detailedCover);
         using var upstream = new HttpClient(new Handler((request, _) =>
         {
             var content = request.RequestUri!.AbsolutePath switch
@@ -247,6 +267,8 @@ public sealed class SteamArtworkProviderTests(GamesDatabaseApiFactory factory) :
         {
             services.RemoveAll<IHttpClientFactory>();
             services.AddSingleton<IHttpClientFactory>(new Clients(upstream));
+            services.RemoveAll<IGameArtworkProvider>();
+            services.AddSingleton<IGameArtworkProvider>(artwork);
         }));
         using var client = host.CreateClient();
         using var batchClient = host.CreateClient();
@@ -263,8 +285,8 @@ public sealed class SteamArtworkProviderTests(GamesDatabaseApiFactory factory) :
                 game.SteamAppId = appId;
                 game.Released = "2024-10-10";
                 game.Developer = "Fixture studio";
-                game.Logo = savedLogo;
-                game.Cover = savedCover;
+                game.Logo = game.Id == reviewId ? savedLogo : null;
+                game.Cover = game.Id == reviewId ? savedCover : null;
                 game.Hero = game.Id == reviewId ? smallHeader : null;
                 game.Critic = 81;
                 game.CriticProvider = "OpenCritic";
@@ -284,7 +306,16 @@ public sealed class SteamArtworkProviderTests(GamesDatabaseApiFactory factory) :
         var route = $"/api/games/{reviewId}/metadata";
         using var fill = await client.PostAsJsonAsync($"{route}/preview", new GameMetadataLookupRequest { ReviewVersion = 2 });
         fill.EnsureSuccessStatusCode();
-        Assert.DoesNotContain((await fill.Content.ReadFromJsonAsync<GameMetadataPreviewDto>())!.Fields, field => field.Field == "hero");
+        Assert.DoesNotContain((await fill.Content.ReadFromJsonAsync<GameMetadataPreviewDto>())!.Fields, field => field.Field is "logo" or "cover" or "hero");
+        Assert.Empty(artwork.Requests);
+
+        var logo = (await client.GetFromJsonAsync<SteamAssetUrlsDto>($"/api/steam/app/{appId}/artwork?role=logo"))!;
+        Assert.Equal(detailedLogo, logo.LogoUrl);
+        Assert.Equal(options.CoverUrl, logo.CoverUrl);
+        var cover = (await client.GetFromJsonAsync<SteamAssetUrlsDto>($"/api/steam/app/{appId}/artwork?role=cover"))!;
+        Assert.Equal(detailedCover, cover.CoverUrl);
+        Assert.Equal(options.LogoUrl, cover.LogoUrl);
+        Assert.Collection(artwork.Requests, request => Assert.Equal("logo", Assert.Single(request)), request => Assert.Equal("cover", Assert.Single(request)));
 
         using var replace = await client.PostAsJsonAsync($"{route}/preview", new GameMetadataLookupRequest { ReviewVersion = 2, Overwrite = true });
         replace.EnsureSuccessStatusCode();
@@ -293,6 +324,12 @@ public sealed class SteamArtworkProviderTests(GamesDatabaseApiFactory factory) :
         Assert.Equal(smallHeader, proposed.Current.GetString());
         Assert.Equal(storeHero, proposed.Value.GetString());
         Assert.Equal("steam", proposed.Source);
+        var suggestedLogo = Assert.Single(preview.Fields, field => field.Field == "logo");
+        Assert.Equal(detailedLogo, suggestedLogo.Value.GetString());
+        Assert.Equal("launchbox", suggestedLogo.Source);
+        var suggestedCover = Assert.Single(preview.Fields, field => field.Field == "cover");
+        Assert.Equal(detailedCover, suggestedCover.Value.GetString());
+        Assert.Equal("launchbox", suggestedCover.Source);
         Assert.Equal(smallHeader, (await client.GetFromJsonAsync<GameDto>($"/api/games/{reviewId}"))!.Hero);
 
         using var apply = await client.PostAsJsonAsync($"{route}/apply", new GameMetadataApplyRequest { Token = preview.Token!, Fields = ["hero"] });
@@ -308,14 +345,16 @@ public sealed class SteamArtworkProviderTests(GamesDatabaseApiFactory factory) :
             Assert.True(await worker.ServiceProvider.GetRequiredService<IMetadataAutofillJobService>().ProcessNextAsync("steam-artwork-fixture"));
         var completed = (await batchClient.GetFromJsonAsync<MetadataAutofillJobDto>($"{jobsRoute}/{job.Id}"))!;
         Assert.Equal("completed", completed.State);
-        Assert.Equal("hero", Assert.Single(Assert.Single(completed.Items).AppliedFields));
+        Assert.Equal(new[] { "cover", "hero", "logo" }, Assert.Single(completed.Items).AppliedFields.Order());
         var batchGame = (await batchClient.GetFromJsonAsync<GameDto>($"/api/games/{batchId}"))!;
+        Assert.Equal(savedLogo, receipt.Game.Logo);
+        Assert.Equal(savedCover, receipt.Game.Cover);
+        Assert.Equal(detailedLogo, batchGame.Logo);
+        Assert.Equal(detailedCover, batchGame.Cover);
 
         Assert.All(new[] { receipt.Game, batchGame }, game =>
         {
             Assert.Equal(storeHero, game.Hero);
-            Assert.Equal(savedLogo, game.Logo);
-            Assert.Equal(savedCover, game.Cover);
             Assert.Equal(appId, game.SteamAppId);
             Assert.Equal(81, game.Critic);
             Assert.Equal("OpenCritic", game.CriticProvider);

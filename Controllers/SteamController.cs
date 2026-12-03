@@ -196,11 +196,12 @@ public class SteamController : BaseApiController
     /// <summary>Read-only artwork candidates for an explicit editor action; never syncs/saves a game.</summary>
     [HttpGet("app/{appId:int}/artwork")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
-    public async Task<IActionResult> GetAppArtwork(int appId, CancellationToken cancellationToken)
+    public async Task<IActionResult> GetAppArtwork(int appId, [FromQuery] string? role, CancellationToken cancellationToken)
     {
         if (!CurrentUserId.HasValue) return Unauthorized();
         if (appId <= 0) return BadRequest(new { code = "invalidSteamAppId" });
-        var result = await _artwork.GetAsync(appId, cancellationToken);
+        if (role is not (null or "hero" or "logo" or "cover")) return BadRequest(new { code = "invalidArtworkRole" });
+        var result = await _artwork.GetAsync(appId, cancellationToken, role);
         return result is null ? NotFound(new { code = "steamArtworkUnavailable" }) : Ok(result);
     }
 

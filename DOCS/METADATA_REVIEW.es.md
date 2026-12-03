@@ -105,9 +105,14 @@ autoriza repetir una mutación a ciegas.
 
 ### Imágenes fuera de Steam y errores de proveedor
 
-Los roles logo/hero/cover ausentes usan SteamGridDB opcional y después páginas
-públicas de LaunchBox sin clave, recursos oficiales de Nintendo y recursos
-Wikidata/Wikimedia o capturas oficiales enlazadas por Deku. Las fuentes de imágenes
+Para logos y portadas se comparan originales de la edición confirmada. En logos
+se priorizan la transparencia y los píxeles visibles. Una portada de terceros
+solo mejora una sugerencia de Steam si tiene más píxeles y el arte coincide.
+El Hero mantiene la prioridad de Steam.
+
+Las fuentes incluyen SteamGridDB opcional, páginas públicas de LaunchBox sin
+clave, recursos oficiales de Nintendo y recursos Wikidata/Wikimedia o capturas
+oficiales enlazadas por Deku. Las fuentes de imágenes
 no aportan crítica ni datos de catálogo. `STEAMGRIDDB_API_KEY` /
 `ArtworkSources:SteamGridDbApiKey` es un secreto opcional del backend: solo se envía
 a la API documentada de SteamGridDB, nunca al CDN o al navegador. Sin él siguen

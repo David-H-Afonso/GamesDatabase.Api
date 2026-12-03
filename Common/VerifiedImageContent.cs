@@ -5,7 +5,10 @@ namespace GamesDatabase.Api.Common;
 /// <summary>Image type comes from a bounded decoder, never from a URL or a declared MIME type.</summary>
 public sealed record VerifiedImageContent(byte[] Bytes, string MediaType, string Extension)
 {
-    public static bool TryReadRaster(byte[] bytes, out VerifiedImageContent? image, long maximumPixels = 40_000_000)
+    public static bool TryReadRaster(byte[] bytes, out VerifiedImageContent? image, long maximumPixels = 40_000_000) =>
+        TryReadRaster(bytes, out image, maximumPixels, null);
+
+    internal static bool TryReadRaster(byte[] bytes, out VerifiedImageContent? image, long maximumPixels, Action<SKBitmap>? measure)
     {
         image = null;
         if (bytes.Length == 0) return false;
@@ -31,6 +34,7 @@ public sealed record VerifiedImageContent(byte[] Bytes, string MediaType, string
         // frame, while retaining original bytes/animation instead of recompressing artwork.
         using var bitmap = new SKBitmap(new SKImageInfo(info.Width, info.Height, SKColorType.Bgra8888, SKAlphaType.Premul));
         if (bitmap.GetPixels() == IntPtr.Zero || codec.GetPixels(bitmap.Info, bitmap.GetPixels()) != SKCodecResult.Success) return false;
+        measure?.Invoke(bitmap);
         image = new VerifiedImageContent(bytes, mediaType, extension!);
         return true;
     }

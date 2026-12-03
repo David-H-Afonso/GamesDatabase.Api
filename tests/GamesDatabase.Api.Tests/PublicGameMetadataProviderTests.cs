@@ -44,7 +44,7 @@ public sealed class PublicGameMetadataProviderTests
     {
         public int Reads { get; private set; }
         public Func<CancellationToken, Task<SteamAssetUrlsDto?>> Resolve { get; set; } = _ => Task.FromResult<SteamAssetUrlsDto?>(null);
-        public Task<SteamAssetUrlsDto?> GetAsync(int appId, CancellationToken token = default) { Reads++; return Resolve(token); }
+        public Task<SteamAssetUrlsDto?> GetAsync(int appId, CancellationToken token = default, string? preferredRole = null) { Reads++; return Resolve(token); }
     }
     private static HttpResponseMessage Json(object body) => new(HttpStatusCode.OK) { Content = JsonContent.Create(body) };
     private static PublicGameMetadataProvider Provider(HttpClient http, MemoryCache cache, Store? store = null, Artwork? artwork = null, Clock? clock = null) => new(new Clients(http), store ?? new(), artwork ?? new(), cache, clock ?? new());

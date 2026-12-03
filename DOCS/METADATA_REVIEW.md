@@ -106,10 +106,13 @@ uncertain transport result is not permission to blindly repeat a mutation.
 
 ### Non-Steam artwork and provider failures
 
-Missing logo/hero/cover roles use optional SteamGridDB, then keyless public
-LaunchBox pages, official Nintendo resources and verified Wikidata/Wikimedia or
-Deku-linked official screenshots. Artwork sources never supply critic/catalog
-fields. `STEAMGRIDDB_API_KEY` / `ArtworkSources:SteamGridDbApiKey` is an optional
+The lookup compares original logos and covers from the confirmed edition through
+optional SteamGridDB, public LaunchBox pages, official Nintendo resources and
+verified Wikidata/Wikimedia or Deku-linked artwork. Logo selection prefers actual
+transparency and visible pixels. A third-party cover replaces a published Steam
+candidate only when it has more pixels and matches the Steam art. Hero keeps its
+Steam-first selection and uses these sources when missing. Artwork sources never
+supply critic/catalog fields. `STEAMGRIDDB_API_KEY` / `ArtworkSources:SteamGridDbApiKey` is an optional
 backend secret, sent only to the documented SteamGridDB API, not CDNs or clients.
 Without it, the other sources remain available.
 

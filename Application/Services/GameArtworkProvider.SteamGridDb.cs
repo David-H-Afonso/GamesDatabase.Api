@@ -9,7 +9,7 @@ namespace GamesDatabase.Api.Application.Services;
 
 public sealed partial class GameArtworkProvider
 {
-    private async Task<PublicGameMetadata?> SteamGridDbAsync(GameMetadataIdentityDto edition, HashSet<string> missing, GameArtworkLookup lookup, CancellationToken token, bool refresh)
+    private async Task<PublicGameMetadata?> SteamGridDbAsync(GameMetadataIdentityDto edition, HashSet<string> roles, ArtworkSearch search, CancellationToken token)
     {
         var key = settings.Value.SteamGridDbApiKey;
         // The documented API requires an owner's key. Never scrape a session key
@@ -17,8 +17,8 @@ public sealed partial class GameArtworkProvider
         if (key is null || !Regex.IsMatch(key, "^[A-Za-z0-9_-]{16,128}$")) return null;
         const string origin = "https://www.steamgriddb.com/api/v2";
         var path = edition.SteamAppId.HasValue ? "/games/steam/" + edition.SteamAppId.Value.ToString(CultureInfo.InvariantCulture) : "/search/autocomplete/" + Uri.EscapeDataString(edition.Name);
-        using var search = await JsonAsync(origin + path, token, key);
-        if (search is null || search.RootElement.ValueKind != JsonValueKind.Object || !search.RootElement.TryGetProperty("success", out var success) || success.ValueKind != JsonValueKind.True || !search.RootElement.TryGetProperty("data", out var data)) throw new JsonException("Invalid SteamGridDB search response.");
+        using var response = await JsonAsync(origin + path, token, key);
+        if (response is null || response.RootElement.ValueKind != JsonValueKind.Object || !response.RootElement.TryGetProperty("success", out var success) || success.ValueKind != JsonValueKind.True || !response.RootElement.TryGetProperty("data", out var data)) throw new JsonException("Invalid SteamGridDB search response.");
         var rows = data.ValueKind == JsonValueKind.Array ? data.EnumerateArray().Take(15).ToList() : data.ValueKind == JsonValueKind.Object ? [data] : [];
         var candidates = new List<(int Id, GameMetadataIdentityDto Identity)>();
         foreach (var row in rows)
@@ -32,23 +32,21 @@ public sealed partial class GameArtworkProvider
         if (candidates.Count != 1) return null;
         var selected = candidates[0];
         var result = new PublicGameMetadata { Identity = selected.Identity };
-        foreach (var (role, resource) in new[] { ("logo", "logos"), ("hero", "heroes"), ("cover", "grids") }.Where(pair => missing.Contains(pair.Item1)))
+        foreach (var (role, resource) in new[] { ("logo", "logos"), ("hero", "heroes"), ("cover", "grids") }.Where(pair => roles.Contains(pair.Item1)))
         {
-            var filters = "?types=static&nsfw=false&humor=false&epilepsy=false&mimes=image%2Fpng,image%2Fjpeg,image%2Fwebp&limit=5" + (role == "cover" ? "&dimensions=600x900,342x482,660x930" : role == "logo" ? "&styles=official,white" : "");
+            if (token.IsCancellationRequested) break;
+            var filters = "?types=static&nsfw=false&humor=false&epilepsy=false&mimes=image%2Fpng,image%2Fjpeg,image%2Fwebp&limit=5" + (role == "logo" ? "&styles=official,white" : "");
             try
             {
                 using var assets = await JsonAsync(origin + "/" + resource + "/game/" + selected.Id.ToString(CultureInfo.InvariantCulture) + filters, token, key);
                 if (assets is null || assets.RootElement.ValueKind != JsonValueKind.Object || !assets.RootElement.TryGetProperty("success", out var ok) || ok.ValueKind != JsonValueKind.True || !assets.RootElement.TryGetProperty("data", out var items) || items.ValueKind != JsonValueKind.Array) throw new JsonException("Invalid SteamGridDB artwork response.");
-                foreach (var asset in items.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.Object).Take(5))
-                {
-                    if (new[] { "nsfw", "humor", "epilepsy" }.Any(flag => asset.TryGetProperty(flag, out var value) && value.ValueKind == JsonValueKind.True)) continue;
-                    var url = Text(asset, "url");
-                    if (url is null || !PublicArtworkUrl.Valid(url) || new Uri(url).Host is not ("cdn.steamgriddb.com" or "cdn2.steamgriddb.com") || !await VerifyAsync(url, role, lookup, token, refresh)) continue;
-                    result.Fields[role] = url;
-                    break;
-                }
+                var urls = items.EnumerateArray().Take(5).Where(item => item.ValueKind == JsonValueKind.Object)
+                    .Where(asset => !new[] { "nsfw", "humor", "epilepsy" }.Any(flag => asset.TryGetProperty(flag, out var value) && value.ValueKind == JsonValueKind.True))
+                    .Select(asset => Text(asset, "url")).OfType<string>()
+                    .Where(url => PublicArtworkUrl.Valid(url) && new Uri(url).Host is "cdn.steamgriddb.com" or "cdn2.steamgriddb.com");
+                if (await BestImageAsync(urls, role, search, token) is { } best) result.Fields[role] = best;
             }
-            catch (Exception error) when (error is HttpRequestException or JsonException or OperationCanceledException && !token.IsCancellationRequested) { Failed(lookup, error); }
+            catch (Exception error) when (error is HttpRequestException or JsonException or OperationCanceledException && !search.CallerToken.IsCancellationRequested) { Failed(search.Result, error); }
         }
         return result;
     }

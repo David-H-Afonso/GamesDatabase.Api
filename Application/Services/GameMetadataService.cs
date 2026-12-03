@@ -173,8 +173,9 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
         foreach (var source in facts) result.Notices.AddRange(source.Notices);
         if (request.IncludeArtwork && !ambiguousWiki && !unresolved)
         {
-            var missing = new[] { "logo", "hero", "cover" }.Where(field => (request.Overwrite || Empty(Current(game, field))) && !facts.Any(source => source.Fields.ContainsKey(field))).ToList();
-            if (missing.Count > 0)
+            var requestedArtwork = new[] { "logo", "hero", "cover" }.Where(field => (request.Overwrite || Empty(Current(game, field)))
+                && (field != "hero" || !facts.Any(source => source.Fields.ContainsKey(field)))).ToList();
+            if (requestedArtwork.Count > 0)
             {
                 try
                 {
@@ -185,13 +186,15 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
                         Platforms = library.Platforms.Count > 0 && !MetadataEditionMatching.Conflicts(new() { Platforms = library.Platforms }, root) ? library.Platforms : root.Platforms };
                     var evidence = new List<PublicGameMetadata> { new() { Identity = artworkEdition } };
                     evidence.AddRange(facts);
-                    var images = await artwork.LookupAsync(evidence, missing, token, refresh, request.LaunchBoxId);
-                    facts.AddRange(images.Sources.Where(source => source.Identity.Source is "steam" or "wikidata" or "dekudeals" or "steamgriddb" or "launchbox" or "nintendo")
+                    var images = await artwork.LookupAsync(evidence, requestedArtwork, token, refresh, request.LaunchBoxId);
+                    // This provider returns verified upgrades or missing artwork, with the
+                    // actual source attached. General metadata still uses the original order.
+                    facts.InsertRange(0, images.Sources.Where(source => source.Identity.Source is "steam" or "wikidata" or "dekudeals" or "steamgriddb" or "launchbox" or "nintendo")
                         .Select(source => new PublicGameMetadata { Identity = source.Identity, Fields = source.Fields.Where(pair => pair.Key is "logo" or "hero" or "cover").ToDictionary() }));
                     result.Matches.AddRange(images.Matches);
                     if (images.RetryAfterSeconds.HasValue) result.RetryAfterSeconds = Math.Max(result.RetryAfterSeconds ?? 0, images.RetryAfterSeconds.Value);
                     if (images.Unavailable) Unavailable("artworkSourceUnavailable");
-                    if (missing.Any(field => !facts.Any(source => source.Fields.ContainsKey(field))))
+                    if (requestedArtwork.Any(field => !facts.Any(source => source.Fields.ContainsKey(field))))
                         result.Notices.Add(images.Matches.Count > 1 ? "chooseArtworkIdentity" : "artworkUnavailable");
                 }
                 catch (Exception error) when (error is HttpRequestException or JsonException or OperationCanceledException && !cancellationToken.IsCancellationRequested) { Unavailable("artworkSourceUnavailable", error); }
@@ -199,6 +202,7 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
         }
         cancellationToken.ThrowIfCancellationRequested();
         var fields = new Dictionary<string, GameMetadataFieldDto>();
+        var resolvedArtwork = new HashSet<string>(StringComparer.Ordinal);
         foreach (var source in facts)
         {
             if (source.Identity.Source is "steam" or "wikidata" or "dekudeals" or "launchbox" && !result.Matches.Any(match => match.Url == source.Identity.Url)) result.Matches.Add(source.Identity);
@@ -212,6 +216,8 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
                 if (field == "critic" && criticProvider is null) continue;
                 var candidate = JsonSerializer.SerializeToElement(value, Json);
                 if (!ValidValue(field, candidate)) continue;
+                if (field == "logo" && !Empty(game.Logo) && PublicArtworkUrl.IsSteamCommunityIcon(candidate.GetString()!)) continue;
+                if (field is "logo" or "cover" && !resolvedArtwork.Add(field)) continue;
                 var unchanged = SameValue(Current(game, field), candidate) && (field != "critic" || game.CriticProvider == criticProvider);
                 if (SameValue(Current(game, field), candidate) && !(request.ReviewVersion == 2 && request.Overwrite)) continue;
                 fields[field] = new() { Field = field, Value = candidate, Current = JsonSerializer.SerializeToElement(Current(game, field), Json), Source = source.Identity.Source, Url = source.Identity.Url, SourceHours = source.SourceHours.TryGetValue(field, out var hours) ? hours : null,

@@ -7,6 +7,9 @@ public static partial class PublicArtworkUrl
     [GeneratedRegex(@"^/(?:thumb/)?[a-f0-9]/[a-f0-9]{2}/[^?#]+\.(?:png|jpe?g|webp)$", RegexOptions.IgnoreCase)]
     private static partial Regex WikimediaPath();
 
+    internal static bool IsSteamCommunityIcon(string url) => Application.Services.PublicGameMetadataProvider.SteamImage(url)
+        && new Uri(url).AbsolutePath.Contains("/images/apps/", StringComparison.OrdinalIgnoreCase);
+
     public static bool Valid(string? value)
     {
         if (value is not { Length: > 0 and <= 2000 } || !Uri.TryCreate(value, UriKind.Absolute, out var uri)

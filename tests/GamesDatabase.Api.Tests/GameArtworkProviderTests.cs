@@ -29,9 +29,12 @@ public sealed class GameArtworkProviderTests
         public HttpClient CreateClient(string name) { Assert.Equal("game-artwork", name); return client; }
     }
     private static HttpResponseMessage Html(string html) => new(HttpStatusCode.OK) { Content = new StringContent(html, System.Text.Encoding.UTF8, "text/html") };
-    private static HttpResponseMessage Image(int width, int height)
+    private static HttpResponseMessage Image(int width, int height, Action<SKBitmap>? draw = null)
     {
-        using var bitmap = new SKBitmap(width, height); bitmap.Erase(SKColors.CadetBlue); using var image = SKImage.FromBitmap(bitmap); using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+        using var bitmap = new SKBitmap(width, height);
+        if (draw is null) bitmap.Erase(SKColors.CadetBlue);
+        else draw(bitmap);
+        using var image = SKImage.FromBitmap(bitmap); using var data = image.Encode(SKEncodedImageFormat.Png, 100);
         return new(HttpStatusCode.OK) { Content = new ByteArrayContent(data.ToArray()) { Headers = { ContentType = new MediaTypeHeaderValue("image/png") } } };
     }
     private static GameArtworkProvider Provider(HttpClient client, MemoryCache cache, string? key = null) => new(new Clients(client), cache, TimeProvider.System, Options.Create(new GameArtworkSettings { SteamGridDbApiKey = key }));
@@ -135,11 +138,81 @@ public sealed class GameArtworkProviderTests
                 var resource = request.RequestUri.AbsolutePath.Split('/')[3]; var role = resource == "grids" ? "grid" : resource == "heroes" ? "hero" : "logo";
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { success = true, data = new[] { new { url = $"https://cdn2.steamgriddb.com/{role}/1234567890abcdef.png", nsfw = false, humor = false, epilepsy = false } } }) });
             }
+            if (request.RequestUri.Host == "gamesdb.launchbox-app.com")
+            {
+                Assert.Null(request.Headers.Authorization);
+                return Task.FromResult(Html(Search()));
+            }
             Assert.Equal("cdn2.steamgriddb.com", request.RequestUri.Host); Assert.Null(request.Headers.Authorization); imageReads++;
             return Task.FromResult(request.RequestUri.AbsolutePath.StartsWith("/logo/", StringComparison.Ordinal) ? Image(600, 180) : request.RequestUri.AbsolutePath.StartsWith("/hero/", StringComparison.Ordinal) ? Image(1280, 720) : Image(600, 900));
         })); using var cache = new MemoryCache(new MemoryCacheOptions());
         var result = await Provider(http, cache, key).LookupAsync([Edition(name)], ["logo", "hero", "cover"], default);
         var source = Assert.Single(result.Sources); Assert.Equal("steamgriddb", source.Identity.Source); Assert.Equal(3, source.Fields.Count); Assert.Equal(4, apiReads); Assert.Equal(3, imageReads); Assert.DoesNotContain(key, JsonSerializer.Serialize(result));
+    }
+
+    [Fact]
+    public async Task Steam_icon_and_cover_are_upgraded_by_actual_logo_pixels_and_matching_cover_art()
+    {
+        const string name = "Verified game";
+        const string steamCover = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/100/library_600x900_2x.jpg?t=12345";
+        const string icon = "https://shared.akamai.steamstatic.com/community_assets/images/apps/100/fixture.jpg";
+        const string deluxe = "https://images.launchbox-app.com/44444444-4444-4444-8444-444444444444.jpg";
+        const string paddedLogo = "https://images.launchbox-app.com/55555555-5555-4555-8555-555555555555.png";
+        var requests = new List<string>();
+        var body = Page(name, "Windows", cover: Cover)
+            + $"<img src='{deluxe}' alt='{name} - Box - Front (World) - 1600x2400'>"
+            + $"<img src='{paddedLogo}' alt='{name} - Clear Logo (World) - 1400x900'>";
+        static void BaseArtwork(SKBitmap bitmap)
+        {
+            bitmap.Erase(SKColors.SteelBlue);
+            using var canvas = new SKCanvas(bitmap);
+            using var paint = new SKPaint { Color = SKColors.Coral };
+            canvas.DrawRect(0, 0, bitmap.Width, bitmap.Height / 2f, paint);
+            paint.Color = SKColors.LimeGreen;
+            canvas.DrawRect(0, bitmap.Height / 2f, bitmap.Width / 2f, bitmap.Height / 2f, paint);
+        }
+        static void TransparentLogo(SKBitmap bitmap)
+        {
+            bitmap.Erase(SKColors.Transparent);
+            using var canvas = new SKCanvas(bitmap);
+            using var paint = new SKPaint { Color = SKColors.White };
+            canvas.DrawRect(20, 20, 400, 100, paint);
+        }
+        using var http = new HttpClient(new Handler((request, _) =>
+        {
+            var uri = request.RequestUri!;
+            requests.Add(uri.AbsoluteUri);
+            return Task.FromResult(uri.AbsoluteUri switch
+            {
+                steamCover => Image(600, 900, BaseArtwork),
+                Cover => Image(1440, 2160, BaseArtwork),
+                deluxe => Image(1600, 2400, bitmap => bitmap.Erase(SKColors.DarkRed)),
+                Logo => Image(800, 200, TransparentLogo),
+                paddedLogo => Image(1400, 900, bitmap =>
+                {
+                    bitmap.Erase(SKColors.Transparent);
+                    using var canvas = new SKCanvas(bitmap);
+                    using var paint = new SKPaint { Color = SKColors.White };
+                    canvas.DrawRect(20, 20, 220, 60, paint);
+                }),
+                _ when uri.AbsolutePath.StartsWith("/games/results/", StringComparison.Ordinal) => Html(Search(Card(name, 10, "Windows"))),
+                _ when uri.AbsolutePath.StartsWith("/games/details/", StringComparison.Ordinal) => Html(body),
+                _ => throw new InvalidOperationException("Unexpected artwork fixture request.")
+            });
+        }));
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var steam = Edition(name, 2026, "PC"); steam.Identity.Source = "steam"; steam.Identity.SteamAppId = 100;
+        steam.Fields["cover"] = steamCover; steam.Fields["logo"] = icon;
+
+        var result = await Provider(http, cache).LookupAsync([steam], ["logo", "cover"], default);
+
+        var selected = Assert.Single(result.Sources);
+        Assert.Equal("launchbox", selected.Identity.Source);
+        Assert.Equal(Logo, selected.Fields["logo"]);
+        Assert.Equal(Cover, selected.Fields["cover"]);
+        Assert.Contains(deluxe, requests);
+        Assert.Contains(paddedLogo, requests);
+        Assert.DoesNotContain(icon, requests);
     }
 
     [Fact]
