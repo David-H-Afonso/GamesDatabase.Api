@@ -201,7 +201,7 @@ public class SteamController : BaseApiController
         if (!CurrentUserId.HasValue) return Unauthorized();
         if (appId <= 0) return BadRequest(new { code = "invalidSteamAppId" });
         if (role is not (null or "hero" or "logo" or "cover")) return BadRequest(new { code = "invalidArtworkRole" });
-        var result = await _artwork.GetAsync(appId, cancellationToken, role);
+        var result = await _artwork.GetAsync(appId, cancellationToken, role, includeAlternatives: role == "logo");
         return result is null ? NotFound(new { code = "steamArtworkUnavailable" }) : Ok(result);
     }
 

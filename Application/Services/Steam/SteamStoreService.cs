@@ -298,7 +298,10 @@ public class SteamStoreService : ISteamStoreService
                 CoverUrl = BuildAsset("library_capsule_2x") ?? BuildAsset("library_capsule"),
                 LogoUrl = string.IsNullOrWhiteSpace(communityIcon)
                     ? null
-                    : $"https://shared.akamai.steamstatic.com/community_assets/images/apps/{appId}/{communityIcon}.jpg"
+                    : $"https://shared.akamai.steamstatic.com/community_assets/images/apps/{appId}/{communityIcon}.jpg",
+                LogoOptions = string.IsNullOrWhiteSpace(communityIcon)
+                    ? null
+                    : [new("community-icon", $"https://shared.akamai.steamstatic.com/community_assets/images/apps/{appId}/{communityIcon}.jpg")]
             };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }

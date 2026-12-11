@@ -9,7 +9,7 @@ namespace GamesDatabase.Api.Application.Services;
 
 public sealed partial class GameArtworkProvider
 {
-    private async Task<PublicGameMetadata?> SteamGridDbAsync(GameMetadataIdentityDto edition, HashSet<string> roles, ArtworkSearch search, CancellationToken token, int? selectedId = null)
+    private async Task<PublicGameMetadata?> SteamGridDbAsync(GameMetadataIdentityDto edition, HashSet<string> roles, ArtworkSearch search, CancellationToken token, int? selectedId = null, bool includeArtworkOptions = false)
     {
         var key = settings.Value.SteamGridDbApiKey;
         // The documented API requires an owner's key. Never scrape a session key
@@ -45,11 +45,47 @@ public sealed partial class GameArtworkProvider
             {
                 using var assets = await JsonAsync(origin + "/" + resource + "/game/" + selected.Id.ToString(CultureInfo.InvariantCulture) + filters, token, key);
                 if (assets is null || assets.RootElement.ValueKind != JsonValueKind.Object || !assets.RootElement.TryGetProperty("success", out var ok) || ok.ValueKind != JsonValueKind.True || !assets.RootElement.TryGetProperty("data", out var items) || items.ValueKind != JsonValueKind.Array) throw new JsonException("Invalid SteamGridDB artwork response.");
-                var urls = items.EnumerateArray().Take(5).Where(item => item.ValueKind == JsonValueKind.Object)
+                var assetCandidates = items.EnumerateArray().Take(5)
+                    .Where(item => item.ValueKind == JsonValueKind.Object)
                     .Where(asset => !new[] { "nsfw", "humor", "epilepsy" }.Any(flag => asset.TryGetProperty(flag, out var value) && value.ValueKind == JsonValueKind.True))
-                    .Select(asset => Text(asset, "url")).OfType<string>()
-                    .Where(url => PublicArtworkUrl.Valid(url) && new Uri(url).Host is "cdn.steamgriddb.com" or "cdn2.steamgriddb.com");
-                if (await BestImageAsync(urls, role, search, token) is { } best) result.Fields[role] = best;
+                    .Select(asset => (Asset: asset, Url: Text(asset, "url"), Id: asset.TryGetProperty("id", out var assetId) && assetId.ValueKind == JsonValueKind.Number && assetId.TryGetInt32(out var id) && id > 0 ? id : 0))
+                    .Where(candidate => (!includeArtworkOptions || candidate.Id > 0) && candidate.Url is { } url
+                        && PublicArtworkUrl.Valid(url) && new Uri(url).Host is "cdn.steamgriddb.com" or "cdn2.steamgriddb.com")
+                    .DistinctBy(candidate => includeArtworkOptions ? candidate.Id.ToString(CultureInfo.InvariantCulture) : candidate.Url!)
+                    .ToList();
+                if (includeArtworkOptions)
+                {
+                    var verified = new List<(int Id, string Url, ArtworkQuality Quality)>();
+                    foreach (var candidate in assetCandidates)
+                    {
+                        if (await MeasureAsync(candidate.Url!, role, search, token) is { } quality)
+                            verified.Add((candidate.Id, candidate.Url!, quality));
+                    }
+                    var ordered = verified
+                        .OrderByDescending(candidate => candidate.Quality.Transparent)
+                        .ThenByDescending(candidate => candidate.Quality.VisiblePixels)
+                        .ThenBy(candidate => candidate.Id)
+                        .Take(5)
+                        .ToList();
+                    var options = ordered.Select(candidate => new GameArtworkAsset
+                    {
+                        AssetId = candidate.Id.ToString(CultureInfo.InvariantCulture),
+                        Value = candidate.Url,
+                        Source = "steamgriddb",
+                        Url = selected.Identity.Url,
+                        SteamGridDbId = selected.Id,
+                        Width = candidate.Quality.Width,
+                        Height = candidate.Quality.Height
+                    }).ToList();
+                    if (options.Count > 0)
+                    {
+                        search.Result.ArtworkOptions[role] = options;
+                        result.ArtworkOptions[role] = options;
+                        result.Fields[role] = options[0].Value;
+                    }
+                }
+                else if (await BestImageAsync(assetCandidates.Select(candidate => candidate.Url!), role, search, token) is { } best)
+                    result.Fields[role] = best;
             }
             catch (Exception error) when (error is HttpRequestException or JsonException or OperationCanceledException && !search.CallerToken.IsCancellationRequested) { Failed(search.Result, error); }
         }

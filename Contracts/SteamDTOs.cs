@@ -291,12 +291,14 @@ public class SteamAppDetailsDto
 public class SteamAssetUrlsDto
 {
     public string? LogoUrl { get; set; }
+    public List<SteamLogoOptionDto>? LogoOptions { get; set; }
     public string? HeroUrl { get; set; }
     public string? CoverUrl { get; set; }
     public List<SteamHeroOptionDto>? HeroOptions { get; set; }
 }
 
 public sealed record SteamHeroOptionDto(string Kind, string Url);
+public sealed record SteamLogoOptionDto(string Kind, string Url);
 
 // ─── Sync/Import results ──────────────────────────────────────────────────────
 

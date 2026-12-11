@@ -18,6 +18,8 @@ public sealed class GameMetadataLookupRequest
     /// <summary>Explicit image source for a manual review; null preserves automatic batch selection.</summary>
     public string? ArtworkProvider { get; set; }
     public bool BestMatch { get; set; }
+    /// <summary>Optional role scope for explicit artwork lookups; omitted keeps the legacy all-role behavior.</summary>
+    public List<string>? ArtworkRoles { get; set; }
 }
 public sealed class GameMetadataIdentityDto
 {
@@ -54,8 +56,21 @@ public sealed class GameMetadataPreviewDto
     public int? ReviewExpiresInSeconds { get; set; }
     public List<GameMetadataIdentityDto> Matches { get; set; } = [];
     public List<GameMetadataFieldDto> Fields { get; set; } = [];
+    public Dictionary<string, List<GameMetadataArtworkOptionDto>> ArtworkOptions { get; set; } = [];
     public List<string> Notices { get; set; } = [];
     public int? RetryAfterSeconds { get; set; }
+}
+public sealed class GameMetadataArtworkOptionDto
+{
+    public string AssetId { get; set; } = string.Empty;
+    public string Role { get; set; } = string.Empty;
+    public int? SteamGridDbId { get; set; }
+    public string Value { get; set; } = string.Empty;
+    public string Source { get; set; } = string.Empty;
+    public string Url { get; set; } = string.Empty;
+    public int? Width { get; set; }
+    public int? Height { get; set; }
+    public string? SelectionToken { get; set; }
 }
 internal static class GameMetadataErrors
 {
@@ -65,6 +80,13 @@ public sealed class GameMetadataApplyRequest
 {
     public string Token { get; set; } = string.Empty;
     public List<string> Fields { get; set; } = [];
+    /// <summary>Server-issued asset IDs, by artwork role; URLs are always resolved from the signed review.</summary>
+    public Dictionary<string, string>? ArtworkChoices { get; set; }
+}
+public sealed class MetadataArtworkPreferenceRequest
+{
+    public string Token { get; set; } = string.Empty;
+    public bool Dismissed { get; set; }
 }
 public sealed class GameMetadataApplyDto
 {

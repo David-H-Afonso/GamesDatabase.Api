@@ -15,10 +15,12 @@ namespace GamesDatabase.Api.Controllers;
 public class GamesController : BaseApiController
 {
     private readonly IGameService _gameService;
+    private readonly IGameMetadataService _metadataService;
 
-    public GamesController(IGameService gameService)
+    public GamesController(IGameService gameService, IGameMetadataService metadataService)
     {
         _gameService = gameService;
+        _metadataService = metadataService;
     }
 
     [HttpGet]
@@ -80,6 +82,9 @@ public class GamesController : BaseApiController
     public async Task<IActionResult> PutGame(int id, [FromBody] JsonElement gameDto)
     {
         var userId = GetCurrentUserIdOrDefault(1);
+        if (gameDto.ValueKind == JsonValueKind.Object && gameDto.TryGetProperty("artworkChoiceTokens", out _)
+            && !await _metadataService.ValidateArtworkChoicesAsync(id, userId, gameDto, HttpContext.RequestAborted))
+            return Conflict(new { code = "metadataConflict" });
         var result = await _gameService.UpdateGameAsync(id, gameDto, userId);
 
         if (result.NotFound)

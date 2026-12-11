@@ -1845,6 +1845,38 @@ namespace GamesDatabase.Api.Migrations
                     b.ToTable("steam_match_dismissal", (string)null);
                 });
 
+            modelBuilder.Entity("GamesDatabase.Api.Domain.Entities.SteamGridDbArtworkDismissal", b =>
+                {
+                    b.Property<int>("UserId")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("user_id");
+
+                    b.Property<int>("SteamGridDbId")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("steamgriddb_id");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasMaxLength(8)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("role");
+
+                    b.Property<int>("AssetId")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("asset_id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("created_at");
+
+                    b.HasKey("UserId", "SteamGridDbId", "Role", "AssetId");
+
+                    b.ToTable("steamgriddb_artwork_dismissal", (string)null, t =>
+                        {
+                            t.HasCheckConstraint("CK_sgdb_artwork_dismissal_role", "role IN ('logo', 'hero', 'cover')");
+                        });
+                });
+
             modelBuilder.Entity("GamesDatabase.Api.Domain.Entities.User", b =>
                 {
                     b.Property<int>("Id")
@@ -2359,6 +2391,15 @@ namespace GamesDatabase.Api.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("GamesDatabase.Api.Domain.Entities.SteamGridDbArtworkDismissal", b =>
+                {
+                    b.HasOne("GamesDatabase.Api.Domain.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("GamesDatabase.Api.Domain.Entities.Game", b =>
                 {
                     b.Navigation("GamePlayWiths");
@@ -2429,5 +2470,8 @@ namespace GamesDatabase.Api.Migrations
                 });
 #pragma warning restore 612, 618
         }
+
+        internal static void BuildCurrentModel(ModelBuilder modelBuilder) =>
+            new GamesDbContextModelSnapshot().BuildModel(modelBuilder);
     }
 }

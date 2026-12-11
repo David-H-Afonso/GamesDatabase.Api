@@ -143,7 +143,7 @@ public sealed partial class GameArtworkProvider(IHttpClientFactory clients, IMem
         return bestUrl;
     }
 
-    public async Task<GameArtworkLookup> LookupAsync(IReadOnlyList<PublicGameMetadata> editionSources, IReadOnlyCollection<string> fields, CancellationToken cancellationToken, bool forceRefresh = false, int? selectedLaunchBoxId = null, int? selectedSteamGridDbId = null, string? selectedProvider = null)
+    public async Task<GameArtworkLookup> LookupAsync(IReadOnlyList<PublicGameMetadata> editionSources, IReadOnlyCollection<string> fields, CancellationToken cancellationToken, bool forceRefresh = false, int? selectedLaunchBoxId = null, int? selectedSteamGridDbId = null, string? selectedProvider = null, bool includeArtworkOptions = false)
     {
         var search = new ArtworkSearch(forceRefresh, cancellationToken);
         var result = search.Result;
@@ -197,7 +197,7 @@ public sealed partial class GameArtworkProvider(IHttpClientFactory clients, IMem
         var launchBoxOnly = selectedProvider == "launchbox";
         var officialOnly = selectedProvider == "official";
         if (!officialOnly && !launchBoxOnly && selectedLaunchBoxId is null)
-            await Attempt(() => SteamGridDbAsync(edition, remaining, search, token, selectedSteamGridDbId), selectedSteamGridDbId.HasValue);
+            await Attempt(() => SteamGridDbAsync(edition, remaining, search, token, selectedSteamGridDbId, includeArtworkOptions), selectedSteamGridDbId.HasValue);
         if ((selectedProvider is null || launchBoxOnly) && selectedSteamGridDbId is null)
             await Attempt(() => LaunchBoxAsync(edition, remaining, search, selectedLaunchBoxId, token), selectedLaunchBoxId.HasValue);
         if (!steamGridDbOnly && !launchBoxOnly)
@@ -218,7 +218,12 @@ public sealed partial class GameArtworkProvider(IHttpClientFactory clients, IMem
             }
         }
         foreach (var group in winners.GroupBy(pair => pair.Value.Identity))
-            result.Sources.Add(new() { Identity = group.Key, Fields = group.ToDictionary(pair => pair.Key, pair => (object)pair.Value.Url) });
+        {
+            var source = new PublicGameMetadata { Identity = group.Key, Fields = group.ToDictionary(pair => pair.Key, pair => (object)pair.Value.Url) };
+            foreach (var (role, _) in group)
+                if (result.ArtworkOptions.TryGetValue(role, out var options)) source.ArtworkOptions[role] = options;
+            result.Sources.Add(source);
+        }
         result.Unavailable = (result.Unavailable || token.IsCancellationRequested) && requested.Any(role => !available.Contains(role) && !winners.ContainsKey(role));
         cancellationToken.ThrowIfCancellationRequested();
         return result;

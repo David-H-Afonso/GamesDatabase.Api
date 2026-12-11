@@ -38,7 +38,7 @@ public sealed class MetadataAutofillJobTests(GamesDatabaseApiFactory factory) : 
         {
             new() { Source = "steam", Name = name, SteamAppId = 100, Url = "https://store.steampowered.com/app/100/" }
         });
-        public Task<PublicGameMetadata?> SteamAsync(int id, bool artwork, CancellationToken token) => Task.FromResult<PublicGameMetadata?>(new()
+        public Task<PublicGameMetadata?> SteamAsync(int id, bool artwork, CancellationToken token, bool includeArtworkAlternatives = false) => Task.FromResult<PublicGameMetadata?>(new()
         {
             Identity = new() { Source = "steam", Name = "Verified fixture", SteamAppId = id, Url = $"https://store.steampowered.com/app/{id}/" },
             Fields = new() { ["name"] = "Verified fixture", ["developer"] = "Verified studio", ["released"] = "2025-01-01" }

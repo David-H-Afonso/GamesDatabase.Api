@@ -59,25 +59,44 @@ public sealed class PublicGameMetadataProvider(IHttpClientFactory clients, IStea
     internal static bool SteamImage(string? value) => Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme == "https" && string.IsNullOrEmpty(uri.UserInfo)
         && (uri.Host.EndsWith(".steamstatic.com", StringComparison.OrdinalIgnoreCase) || uri.Host.EndsWith(".steamusercontent.com", StringComparison.OrdinalIgnoreCase) || uri.Host.EndsWith(".akamaihd.net", StringComparison.OrdinalIgnoreCase));
 
-    public async Task<PublicGameMetadata?> SteamAsync(int appId, bool includeArtwork, CancellationToken cancellationToken)
+    public async Task<PublicGameMetadata?> SteamAsync(int appId, bool includeArtwork, CancellationToken cancellationToken, bool includeArtworkAlternatives = false)
     {
         var details = await steam.GetAppDetailsAsync(appId, cancellationToken);
-        if (details is null || string.IsNullOrWhiteSpace(details.Name)) return null;
-        var result = new PublicGameMetadata { Identity = new() { Source = "steam", SteamAppId = appId, Name = details.Name, Platforms = ["PC"], Url = $"https://store.steampowered.com/app/{appId}/" } };
-        if (details.Name.Length <= 250) result.Fields["name"] = details.Name.Trim();
-        if (details.Developer?.Trim() is { Length: > 0 and <= 150 } developer) result.Fields["developer"] = developer;
-        if (GameDateNormalizer.NormalizeSteamReleaseDate(details.ReleaseDate) is { } date) { result.Fields["released"] = date; result.Identity.ReleaseYear = MetadataEditionMatching.Year(date); }
-        if (details.MetacriticScore is >= 0 and <= 100) { result.Fields["critic"] = details.MetacriticScore.Value; result.CriticProvider = "Metacritic"; result.CriticScope = "steam-edition"; }
+        if (details is null) { cancellationToken.ThrowIfCancellationRequested(); }
+        var result = new PublicGameMetadata { Identity = new() { Source = "steam", SteamAppId = appId, Name = details?.Name ?? string.Empty, Platforms = ["PC"], Url = $"https://store.steampowered.com/app/{appId}/" } };
+        if (details?.Name is { Length: > 0 and <= 250 } name) result.Fields["name"] = name.Trim();
+        if (details?.Developer?.Trim() is { Length: > 0 and <= 150 } developer) result.Fields["developer"] = developer;
+        if (details is not null && GameDateNormalizer.NormalizeSteamReleaseDate(details.ReleaseDate) is { } date) { result.Fields["released"] = date; result.Identity.ReleaseYear = MetadataEditionMatching.Year(date); }
+        if (details?.MetacriticScore is >= 0 and <= 100) { result.Fields["critic"] = details.MetacriticScore.Value; result.CriticProvider = "Metacritic"; result.CriticScope = "steam-edition"; }
         if (includeArtwork)
         {
             try
             {
-                var assets = await artwork.GetAsync(appId, cancellationToken);
+                var assets = await artwork.GetAsync(appId, cancellationToken, includeAlternatives: includeArtworkAlternatives);
                 if (SteamImage(assets?.LogoUrl)) result.Fields["logo"] = assets!.LogoUrl!;
                 // Single-game reviews and durable batches use the same recommended
                 // Hero as the editor. Its optional layouts are for manual choice.
                 if (SteamImage(assets?.HeroUrl)) result.Fields["hero"] = assets!.HeroUrl!;
                 if (SteamImage(assets?.CoverUrl)) result.Fields["cover"] = assets!.CoverUrl!;
+                if (includeArtworkAlternatives)
+                {
+                    if (assets?.LogoOptions is { Count: > 0 } logoOptions)
+                        result.ArtworkOptions["logo"] = logoOptions.Where(option => SteamImage(option.Url)).Select((option, index) => new GameArtworkAsset
+                        {
+                            AssetId = $"steam-logo-{index + 1}",
+                            Value = option.Url,
+                            Source = "steam",
+                            Url = result.Identity.Url
+                        }).ToList();
+                    if (assets?.HeroOptions is { Count: > 0 } heroOptions)
+                        result.ArtworkOptions["hero"] = heroOptions.Where(option => SteamImage(option.Url)).Select(option => new GameArtworkAsset
+                        {
+                            AssetId = $"steam-hero-{option.Kind}",
+                            Value = option.Url,
+                            Source = "steam",
+                            Url = result.Identity.Url
+                        }).ToList();
+                }
             }
             catch (Exception error) when (error is HttpRequestException or JsonException or OperationCanceledException)
             {

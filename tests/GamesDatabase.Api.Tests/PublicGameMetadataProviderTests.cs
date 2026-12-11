@@ -43,8 +43,9 @@ public sealed class PublicGameMetadataProviderTests
     private sealed class Artwork : ISteamArtworkService
     {
         public int Reads { get; private set; }
+        public bool RequestedAlternatives { get; private set; }
         public Func<CancellationToken, Task<SteamAssetUrlsDto?>> Resolve { get; set; } = _ => Task.FromResult<SteamAssetUrlsDto?>(null);
-        public Task<SteamAssetUrlsDto?> GetAsync(int appId, CancellationToken token = default, string? preferredRole = null) { Reads++; return Resolve(token); }
+        public Task<SteamAssetUrlsDto?> GetAsync(int appId, CancellationToken token = default, string? preferredRole = null, bool includeAlternatives = false) { Reads++; RequestedAlternatives = includeAlternatives; return Resolve(token); }
     }
     private static HttpResponseMessage Json(object body) => new(HttpStatusCode.OK) { Content = JsonContent.Create(body) };
     private static PublicGameMetadataProvider Provider(HttpClient http, MemoryCache cache, Store? store = null, Artwork? artwork = null, Clock? clock = null) => new(new Clients(http), store ?? new(), artwork ?? new(), cache, clock ?? new());
@@ -72,7 +73,45 @@ public sealed class PublicGameMetadataProviderTests
         var artwork = new Artwork { Resolve = _ => Task.FromResult<SteamAssetUrlsDto?>(new() { LogoUrl = "https://shared.akamai.steamstatic.com/apps/100/content-hash/logo.png", HeroUrl = "javascript:alert(1)", CoverUrl = "https://user:password@shared.akamai.steamstatic.com/private.jpg" }) };
         var result = await Provider(http, cache, store, artwork).SteamAsync(100, true, default);
         Assert.Equal(new[] { "logo", "name" }, result!.Fields.Keys.Order()); Assert.Contains("content-hash", (string)result.Fields["logo"]);
-        store.Details = null; Assert.Null(await Provider(http, cache, store, artwork).SteamAsync(100, true, default)); Assert.Equal(1, artwork.Reads);
+        store.Details = null;
+        var artworkWithoutStoreDetails = await Provider(http, cache, store, artwork).SteamAsync(100, true, default);
+        Assert.Equal("steam", artworkWithoutStoreDetails!.Identity.Source);
+        Assert.Contains("logo", artworkWithoutStoreDetails.Fields.Keys);
+        Assert.Equal(2, artwork.Reads);
+    }
+
+    [Fact]
+    public async Task Manual_Steam_review_receives_verified_logo_candidates_and_both_Hero_layouts()
+    {
+        using var http = NoPublicReads();
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var artwork = new Artwork
+        {
+            Resolve = _ => Task.FromResult<SteamAssetUrlsDto?>(new()
+            {
+                LogoUrl = "https://shared.akamai.steamstatic.com/community_assets/images/apps/100/11111111111111111111111111111111.jpg",
+                LogoOptions =
+                [
+                    new("community-icon", "https://shared.akamai.steamstatic.com/community_assets/images/apps/100/11111111111111111111111111111111.jpg"),
+                    new("store-page", "https://shared.akamai.steamstatic.com/community_assets/images/apps/100/22222222222222222222222222222222.jpg")
+                ],
+                HeroUrl = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/100/header.jpg",
+                HeroOptions =
+                [
+                    new("store", "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/100/header.jpg"),
+                    new("panorama", "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/100/library_hero_2x.jpg")
+                ]
+            })
+        };
+        var result = await Provider(http, cache, new Store { Details = new() { Name = "Verified title" } }, artwork)
+            .SteamAsync(100, true, default, includeArtworkAlternatives: true);
+
+        Assert.True(artwork.RequestedAlternatives);
+        Assert.Equal(2, result!.ArtworkOptions["logo"].Count);
+        Assert.Equal(2, result.ArtworkOptions["hero"].Count);
+        Assert.All(result.ArtworkOptions["logo"], option => Assert.Equal("steam", option.Source));
+        Assert.Equal("steam-hero-store", result.ArtworkOptions["hero"][0].AssetId);
+        Assert.Equal("steam-hero-panorama", result.ArtworkOptions["hero"][1].AssetId);
     }
 
     [Theory]

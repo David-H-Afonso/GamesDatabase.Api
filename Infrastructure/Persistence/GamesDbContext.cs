@@ -155,6 +155,7 @@ public class GamesDbContext : DbContext
     public DbSet<DailyGamePick> DailyGamePicks { get; set; }
     public DbSet<OnboardingState> OnboardingStates { get; set; }
     public DbSet<MetadataAutofillJob> MetadataAutofillJobs { get; set; }
+    public DbSet<SteamGridDbArtworkDismissal> SteamGridDbArtworkDismissals { get; set; }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

@@ -55,12 +55,41 @@ public sealed class SteamArtworkTests
     }
 
     [Fact]
+    public async Task Explicit_logo_lookup_returns_distinct_AppID_verified_Steam_icon_candidates_in_order()
+    {
+        const string primary = "https://shared.akamai.steamstatic.com/community_assets/images/apps/100/11111111111111111111111111111111.jpg";
+        const string fallback = "https://shared.akamai.steamstatic.com/community_assets/images/apps/100/22222222222222222222222222222222.jpg";
+        var store = new Store { Assets = new() { LogoUrl = primary }, Icon = fallback };
+
+        var result = await new SteamArtworkService(store).GetAsync(100, includeAlternatives: true);
+
+        Assert.Equal(primary, result!.LogoUrl);
+        Assert.Collection(result.LogoOptions!,
+            option => { Assert.Equal("community-icon", option.Kind); Assert.Equal(primary, option.Url); },
+            option => { Assert.Equal("store-page", option.Kind); Assert.Equal(fallback, option.Url); });
+        Assert.Equal(1, store.IconCalls);
+    }
+
+    [Fact]
+    public async Task Steam_icon_candidates_from_another_AppID_are_rejected()
+    {
+        var store = new Store
+        {
+            Assets = new() { LogoUrl = "https://shared.akamai.steamstatic.com/community_assets/images/apps/101/11111111111111111111111111111111.jpg" },
+            Icon = "https://shared.akamai.steamstatic.com/community_assets/images/apps/101/22222222222222222222222222222222.jpg"
+        };
+
+        Assert.Null(await new SteamArtworkService(store).GetAsync(100));
+    }
+
+    [Fact]
     public async Task Missing_logo_and_hero_use_the_original_provider_fallbacks_but_do_not_mutate_cached_assets()
     {
         var assets = new SteamAssetUrlsDto { CoverUrl = "https://cdn.test/cover.jpg" };
-        var store = new Store { Assets = assets, Icon = "https://cdn.test/icon.jpg", Details = new() { HeaderImageUrl = "https://cdn.test/real-hash/header.jpg" } };
+        var icon = "https://shared.akamai.steamstatic.com/community_assets/images/apps/100/icon-hash.jpg";
+        var store = new Store { Assets = assets, Icon = icon, Details = new() { HeaderImageUrl = "https://cdn.test/real-hash/header.jpg" } };
         var result = await new SteamArtworkService(store).GetAsync(100);
-        Assert.Equal("https://cdn.test/icon.jpg", result!.LogoUrl);
+        Assert.Equal(icon, result!.LogoUrl);
         Assert.Equal("https://cdn.test/real-hash/header.jpg", result.HeroUrl);
         Assert.Equal(assets.CoverUrl, result.CoverUrl);
         Assert.Null(assets.LogoUrl);
@@ -114,9 +143,11 @@ public sealed class SteamArtworkEndpointTests(GamesDatabaseApiFactory factory) :
     private sealed class Artwork : ISteamArtworkService
     {
         public int Calls { get; private set; }
-        public Task<SteamAssetUrlsDto?> GetAsync(int appId, CancellationToken cancellationToken = default, string? preferredRole = null)
+        public bool LastIncludeAlternatives { get; private set; }
+        public Task<SteamAssetUrlsDto?> GetAsync(int appId, CancellationToken cancellationToken = default, string? preferredRole = null, bool includeAlternatives = false)
         {
             Calls++;
+            LastIncludeAlternatives = includeAlternatives;
             return Task.FromResult<SteamAssetUrlsDto?>(new()
             {
                 HeroUrl = "https://cdn.test/content-hash/header.jpg",
@@ -140,7 +171,10 @@ public sealed class SteamArtworkEndpointTests(GamesDatabaseApiFactory factory) :
         Assert.Equal("https://cdn.test/content-hash/header.jpg", assets.HeroUrl);
         Assert.Collection(assets.HeroOptions!, option => Assert.Equal("store", option.Kind), option => Assert.Equal("panorama", option.Kind));
         Assert.True(response.Headers.CacheControl!.NoStore);
-        Assert.Equal(1, artwork.Calls);
+        using var logoResponse = await client.GetAsync("/api/steam/app/100/artwork?role=logo");
+        logoResponse.EnsureSuccessStatusCode();
+        Assert.True(artwork.LastIncludeAlternatives);
+        Assert.Equal(2, artwork.Calls);
         Assert.Equal(HttpStatusCode.MethodNotAllowed, (await client.PostAsJsonAsync("/api/steam/app/100/artwork", new { })).StatusCode);
     }
 
@@ -174,7 +208,7 @@ public sealed class SteamArtworkProviderTests(GamesDatabaseApiFactory factory) :
         public List<string[]> Requests { get; } = [];
 
         public Task<GameArtworkLookup> LookupAsync(IReadOnlyList<PublicGameMetadata> editionSources, IReadOnlyCollection<string> fields,
-            CancellationToken token, bool forceRefresh = false, int? selectedLaunchBoxId = null, int? selectedSteamGridDbId = null, string? selectedProvider = null)
+            CancellationToken token, bool forceRefresh = false, int? selectedLaunchBoxId = null, int? selectedSteamGridDbId = null, string? selectedProvider = null, bool includeArtworkOptions = false)
         {
             Requests.Add(fields.Order().ToArray());
             var source = new PublicGameMetadata { Identity = new() { Source = "launchbox", Name = editionSources[0].Identity.Name,

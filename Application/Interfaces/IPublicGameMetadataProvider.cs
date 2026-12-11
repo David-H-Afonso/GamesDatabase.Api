@@ -6,6 +6,7 @@ public sealed class PublicGameMetadata
 {
     public GameMetadataIdentityDto Identity { get; set; } = new();
     public Dictionary<string, object> Fields { get; set; } = [];
+    public Dictionary<string, List<GameArtworkAsset>> ArtworkOptions { get; set; } = [];
     public Dictionary<string, decimal> SourceHours { get; set; } = [];
     public string? CriticProvider { get; set; }
     public string? CriticUrl { get; set; }
@@ -20,6 +21,6 @@ public sealed class PublicGameMetadata
 public interface IPublicGameMetadataProvider
 {
     Task<List<GameMetadataIdentityDto>> SearchSteamAsync(string name, CancellationToken cancellationToken);
-    Task<PublicGameMetadata?> SteamAsync(int appId, bool artwork, CancellationToken cancellationToken);
+    Task<PublicGameMetadata?> SteamAsync(int appId, bool artwork, CancellationToken cancellationToken, bool includeArtworkAlternatives = false);
     Task<List<PublicGameMetadata>> WikidataAsync(string name, int? appId, CancellationToken cancellationToken, string? selectedId = null, bool forceRefresh = false);
 }
