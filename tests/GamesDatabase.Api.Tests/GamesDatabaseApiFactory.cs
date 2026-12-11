@@ -72,7 +72,7 @@ public sealed class GamesDatabaseApiFactory : WebApplicationFactory<Program>
 
     private sealed class NoExternalArtwork : IGameArtworkProvider
     {
-        public Task<GameArtworkLookup> LookupAsync(IReadOnlyList<PublicGameMetadata> evidence, IReadOnlyCollection<string> fields, CancellationToken token, bool forceRefresh = false, int? selectedLaunchBoxId = null, int? selectedSteamGridDbId = null, string? selectedProvider = null, bool includeArtworkOptions = false)
+        public Task<GameArtworkLookup> LookupAsync(IReadOnlyList<PublicGameMetadata> evidence, IReadOnlyCollection<string> fields, CancellationToken token, bool forceRefresh = false, int? selectedLaunchBoxId = null, int? selectedSteamGridDbId = null, string? selectedProvider = null, bool includeArtworkOptions = false, IReadOnlySet<string>? selectedProviders = null, bool includeWordmarks = false)
         {
             token.ThrowIfCancellationRequested();
             return Task.FromResult(new GameArtworkLookup());

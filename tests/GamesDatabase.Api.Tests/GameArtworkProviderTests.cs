@@ -45,18 +45,23 @@ public sealed class GameArtworkProviderTests
     private static HttpResponseMessage Artwork(HttpRequestMessage request) => request.RequestUri!.AbsoluteUri == Logo ? Image(600, 180) : request.RequestUri.AbsoluteUri == Hero ? Image(1280, 720) : Image(600, 900);
 
     [Fact]
-    public async Task Manual_SteamGridDB_logo_review_keeps_small_icons_without_lowering_the_automatic_threshold()
+    public async Task Manual_SteamGridDB_logo_review_keeps_ICO_and_small_icons_and_caps_opt_in_wordmarks()
     {
         const string large = "https://cdn2.steamgriddb.com/icon/aaaaaaaa.png";
         const string small = "https://cdn2.steamgriddb.com/icon/bbbbbbbb.png";
-        using var http = new HttpClient(new Handler((request, _) => Task.FromResult(request.RequestUri!.AbsolutePath switch
+        const string ico = "https://cdn2.steamgriddb.com/icon/cccccccc.ico";
+        var wordmarks = Enumerable.Range(1, 21).Select(id => new { id, url = $"https://cdn2.steamgriddb.com/logo/{id:x8}.png" }).ToArray();
+        using var http = new HttpClient(new Handler(async (request, _) => request.RequestUri!.AbsolutePath switch
         {
             "/api/v2/games/steam/668580" => new(HttpStatusCode.OK) { Content = JsonContent.Create(new { success = true, data = new { id = 100, name = "Atomic Heart" } }) },
-            "/api/v2/icons/game/100" => new(HttpStatusCode.OK) { Content = JsonContent.Create(new { success = true, data = new[] { new { id = 1, url = large }, new { id = 2, url = small } } }) },
+            "/api/v2/icons/game/100" => new(HttpStatusCode.OK) { Content = JsonContent.Create(new { success = true, data = new[] { new { id = 1, url = large }, new { id = 2, url = small }, new { id = 3, url = ico } } }) },
+            "/api/v2/logos/game/100" => new(HttpStatusCode.OK) { Content = JsonContent.Create(new { success = true, data = wordmarks }) },
             "/icon/aaaaaaaa.png" => Image(256, 256),
             "/icon/bbbbbbbb.png" => Image(64, 64),
+            "/icon/cccccccc.ico" => await Icon(),
+            var path when path.StartsWith("/logo/", StringComparison.Ordinal) => Image(384, 96),
             _ => throw new InvalidOperationException("Unexpected artwork request.")
-        })));
+        }));
         using var cache = new MemoryCache(new MemoryCacheOptions());
         var provider = Provider(http, cache, "SYNTHETIC_KEY_NOT_A_REAL_CREDENTIAL");
         var edition = Edition("Atomic Heart", 2023, "PC");
@@ -64,10 +69,29 @@ public sealed class GameArtworkProviderTests
 
         var automatic = await provider.LookupAsync([edition], ["logo"], default, selectedProvider: "steamgriddb");
         var reviewed = await provider.LookupAsync([edition], ["logo"], default, selectedProvider: "steamgriddb", includeArtworkOptions: true);
+        var withWordmarks = await provider.LookupAsync([edition], ["logo"], default, selectedProvider: "steamgriddb", includeArtworkOptions: true, includeWordmarks: true);
 
         Assert.Equal(large, Assert.Single(automatic.Sources).Fields["logo"]);
-        Assert.Equal(new[] { large, small }, reviewed.ArtworkOptions["logo"].Select(option => option.Value));
+        Assert.Equal(new[] { large, small, ico }, reviewed.ArtworkOptions["logo"].Select(option => option.Value));
         Assert.Equal(64, reviewed.ArtworkOptions["logo"][1].Width);
+        Assert.Equal(23, withWordmarks.ArtworkOptions["logo"].Count);
+        Assert.Contains(withWordmarks.ArtworkOptions["logo"], option => option.AssetId == "wordmark-1");
+
+        static async Task<HttpResponseMessage> Icon()
+        {
+            using var png = Image(32, 32);
+            var raster = await png.Content.ReadAsByteArrayAsync();
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream);
+            writer.Write((ushort)0); writer.Write((ushort)1); writer.Write((ushort)1);
+            writer.Write((byte)32); writer.Write((byte)32); writer.Write((ushort)0);
+            writer.Write((ushort)1); writer.Write((ushort)32); writer.Write(raster.Length); writer.Write(22);
+            writer.Write(raster);
+            return new(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(stream.ToArray()) { Headers = { ContentType = new("image/vnd.microsoft.icon") } }
+            };
+        }
     }
 
     [Theory]

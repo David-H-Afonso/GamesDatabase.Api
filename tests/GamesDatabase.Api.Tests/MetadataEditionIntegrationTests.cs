@@ -44,7 +44,7 @@ public sealed class MetadataEditionIntegrationTests(GamesDatabaseApiFactory fact
         public int? SelectedSteamGridDbId { get; private set; }
         public string? SelectedProvider { get; private set; }
         public List<string> Fields { get; private set; } = [];
-        public Task<GameArtworkLookup> LookupAsync(IReadOnlyList<PublicGameMetadata> evidence, IReadOnlyCollection<string> fields, CancellationToken token, bool forceRefresh = false, int? selectedLaunchBoxId = null, int? selectedSteamGridDbId = null, string? selectedProvider = null, bool includeArtworkOptions = false)
+        public Task<GameArtworkLookup> LookupAsync(IReadOnlyList<PublicGameMetadata> evidence, IReadOnlyCollection<string> fields, CancellationToken token, bool forceRefresh = false, int? selectedLaunchBoxId = null, int? selectedSteamGridDbId = null, string? selectedProvider = null, bool includeArtworkOptions = false, IReadOnlySet<string>? selectedProviders = null, bool includeWordmarks = false)
         {
             Reads++; Edition = evidence[0].Identity; SelectedSteamGridDbId = selectedSteamGridDbId; SelectedProvider = selectedProvider; Fields = fields.ToList();
             var source = new PublicGameMetadata
@@ -380,6 +380,8 @@ public sealed class MetadataEditionIntegrationTests(GamesDatabaseApiFactory fact
         var facts = new Facts { Steam = steam };
         using var host = Host(facts, new Supplemental(Deku(name, 2026, "PC")), new Artwork());
         var owner = await Seed(host.Services, host.CreateClient(), name, steamAppId: appId);
+        var restricted = await Preview(owner, new() { ReviewVersion = 2, Overwrite = true, ArtworkProvider = "all", ArtworkProviders = ["launchbox"], ArtworkRoles = ["hero"], IncludeCritic = false, IncludeDurations = false });
+        Assert.Equal("launchbox", Assert.Single(restricted.ArtworkOptions["hero"]).Source);
         var review = await Preview(owner, new() { ReviewVersion = 2, Overwrite = true, ArtworkProvider = "all", ArtworkRoles = ["hero"], IncludeCritic = false, IncludeDurations = false });
 
         var choices = review.ArtworkOptions["hero"];

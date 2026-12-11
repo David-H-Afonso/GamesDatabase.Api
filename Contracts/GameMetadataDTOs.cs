@@ -17,6 +17,8 @@ public sealed class GameMetadataLookupRequest
     public int? SteamGridDbId { get; set; }
     /// <summary>Explicit image source for a manual review; null preserves automatic batch selection.</summary>
     public string? ArtworkProvider { get; set; }
+    public List<string>? ArtworkProviders { get; set; }
+    public bool IncludeArtworkWordmarks { get; set; }
     public bool BestMatch { get; set; }
     /// <summary>Optional role scope for explicit artwork lookups; omitted keeps the legacy all-role behavior.</summary>
     public List<string>? ArtworkRoles { get; set; }

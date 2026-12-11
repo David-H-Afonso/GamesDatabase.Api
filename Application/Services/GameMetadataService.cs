@@ -120,6 +120,11 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
         if (request.DekuDealsSlug is not null && !DekuDealsDurationProvider.ValidSlug(request.DekuDealsSlug)) return CatalogServiceResult<GameMetadataPreviewDto>.BadRequest("Invalid duration identity.");
         if (request.LaunchBoxId is <= 0 or > 999_999_999) return CatalogServiceResult<GameMetadataPreviewDto>.BadRequest("Invalid artwork identity.");
         var multipleArtworkSources = request.ArtworkProvider == "all";
+        var selectedProviders = request.ArtworkProviders?.ToHashSet(StringComparer.Ordinal);
+        bool IncludesProvider(string provider) => selectedProviders is null || selectedProviders.Contains(provider);
+        if (selectedProviders is not null && (!multipleArtworkSources || selectedProviders.Count is < 1 or > 4
+            || selectedProviders.Count != request.ArtworkProviders!.Count || selectedProviders.Any(provider => provider is not ("steam" or "steamgriddb" or "launchbox" or "official"))))
+            return CatalogServiceResult<GameMetadataPreviewDto>.BadRequest("Invalid artwork sources.");
         if (request.SteamGridDbId is <= 0 || !multipleArtworkSources && request.LaunchBoxId.HasValue && request.SteamGridDbId.HasValue) return CatalogServiceResult<GameMetadataPreviewDto>.BadRequest("Invalid artwork identity.");
         if (request.ArtworkRoles is { } roles && (roles.Count is < 1 or > 3 || roles.Distinct(StringComparer.Ordinal).Count() != roles.Count || roles.Any(role => !ArtworkRoles.Contains(role))))
             return CatalogServiceResult<GameMetadataPreviewDto>.BadRequest("Invalid artwork roles.");
@@ -134,7 +139,7 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
         if (game is null) return CatalogServiceResult<GameMetadataPreviewDto>.NotFoundResult("Game unavailable.");
         if (game.SteamAppId.HasValue && request.SteamAppId.HasValue && game.SteamAppId != request.SteamAppId) return CatalogServiceResult<GameMetadataPreviewDto>.BadRequest("Change the linked App ID explicitly before using another Steam identity.");
         var appId = game.SteamAppId ?? request.SteamAppId;
-        var includeSteamArtwork = request.IncludeArtwork && (!multipleArtworkSources || appId.HasValue);
+        var includeSteamArtwork = request.IncludeArtwork && (!multipleArtworkSources || appId.HasValue && IncludesProvider("steam"));
         var artworkRoles = request.ArtworkRoles?.ToHashSet(StringComparer.Ordinal) ?? ArtworkRoles;
         if (request.ArtworkProvider == "steam" && !appId.HasValue)
             return CatalogServiceResult<GameMetadataPreviewDto>.BadRequest("Steam artwork requires a linked App ID.");
@@ -251,7 +256,12 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
             "steamgriddb" => source.Identity.Source == "steamgriddb",
             "launchbox" => source.Identity.Source == "launchbox",
             "official" => source.Identity.Source is "dekudeals" or "wikidata" or "nintendo",
-            "all" => source.Identity.Source != "steam" || includeSteamArtwork,
+            "all" => source.Identity.Source switch
+            {
+                "steam" => includeSteamArtwork,
+                "steamgriddb" or "launchbox" => IncludesProvider(source.Identity.Source),
+                _ => IncludesProvider("official"),
+            },
             _ => true
         };
         foreach (var source in facts) result.Notices.AddRange(source.Notices);
@@ -275,7 +285,8 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
                         var evidence = new List<PublicGameMetadata> { new() { Identity = artworkEdition } };
                         evidence.AddRange(facts);
                         var images = await artwork.LookupAsync(evidence, requestedArtwork, token, refresh, request.LaunchBoxId, request.SteamGridDbId,
-                            request.ArtworkProvider, includeArtworkOptions: request.ArtworkProvider is "steamgriddb" or "all");
+                            request.ArtworkProvider, includeArtworkOptions: request.ArtworkProvider is "steamgriddb" or "all",
+                            selectedProviders: selectedProviders, includeWordmarks: request.IncludeArtworkWordmarks);
                         if (request.ArtworkProvider is "steamgriddb" or "all" && images.ArtworkOptions.Count > 0)
                         {
                             var selectedSteamGridDbId = images.Sources.Select(source => source.Identity.SteamGridDbId).FirstOrDefault(value => value.HasValue);
@@ -289,7 +300,7 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
                                 {
                                     if (!images.ArtworkOptions.TryGetValue(role, out var options)) continue;
                                     var blocked = dismissals.Where(item => item.Role == role).Select(item => item.AssetId).ToHashSet();
-                                    var remainingOptions = options.Where(option => !int.TryParse(option.AssetId, out var assetId) || !blocked.Contains(assetId)).ToList();
+                                     var remainingOptions = options.Where(option => !TryArtworkPreferenceId(option.AssetId, role, out var assetId) || !blocked.Contains(assetId)).ToList();
                                     images.ArtworkOptions[role] = remainingOptions;
                                     foreach (var source in images.Sources.Where(source => source.Identity.Source == "steamgriddb" && source.Identity.SteamGridDbId == selectedSteamGridDbId))
                                     {
@@ -365,7 +376,10 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
                         .SelectMany(item => ArtworkAlternatives(item, field))
                         .DistinctBy(option => option.AssetId)
                         .DistinctBy(option => option.Value)
-                        .Take(12).ToList();
+                        .GroupBy(option => option.AssetId.StartsWith("wordmark-", StringComparison.Ordinal))
+                        .SelectMany(group => group.GroupBy(option => option.Source)
+                            .SelectMany(provider => provider.Select((option, index) => (option, index)))
+                            .OrderBy(item => item.index).Take(20).Select(item => item.option)).ToList();
                 if (options.Count > 0)
                 {
                     result.ArtworkOptions[field] = options.Select(option => new GameMetadataArtworkOptionDto
@@ -494,12 +508,23 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
         return updated is null ? CatalogServiceResult<GameMetadataApplyDto>.NotFoundResult("Game unavailable.") : CatalogServiceResult<GameMetadataApplyDto>.Ok(new() { Game = updated, AppliedFields = request.Fields, UnchangedFields = unchangedFields });
     }
 
+    private static bool TryArtworkPreferenceId(string assetId, string role, out int preferenceId)
+    {
+        const string prefix = "wordmark-";
+        var wordmark = role == "logo" && assetId.StartsWith(prefix, StringComparison.Ordinal);
+        var digits = wordmark ? assetId.AsSpan(prefix.Length) : assetId.AsSpan();
+        if (!int.TryParse(digits, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out preferenceId) || preferenceId <= 0)
+            return false;
+        // Logo and icon IDs are assigned by separate SteamGridDB endpoints.
+        if (wordmark) preferenceId = -preferenceId;
+        return true;
+    }
+
     public async Task<CatalogServiceResult<bool>> DismissArtworkAsync(int gameId, int userId, MetadataArtworkPreferenceRequest request, CancellationToken cancellationToken = default)
     {
         var claim = UnprotectArtworkChoice(request.Token, userId, gameId);
         if (claim is null || claim.Source != "steamgriddb" || claim.SteamGridDbId is not > 0
-            || !int.TryParse(claim.AssetId, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var assetId)
-            || assetId <= 0)
+            || !TryArtworkPreferenceId(claim.AssetId, claim.Role, out var assetId))
             return CatalogServiceResult<bool>.BadRequest("Invalid artwork preference.");
 
         var gameUpdatedAt = await context.Games.AsNoTracking()

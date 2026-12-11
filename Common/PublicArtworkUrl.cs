@@ -17,7 +17,7 @@ public static partial class PublicArtworkUrl
         if (uri.Query.Length > 0) return Application.Services.PublicGameMetadataProvider.SteamImage(value) && Regex.IsMatch(uri.Query, @"^\?t=[0-9]{1,16}$");
         return uri.Host switch
         {
-            "cdn2.steamgriddb.com" or "cdn.steamgriddb.com" => Regex.IsMatch(uri.AbsolutePath, @"^/(?:grid|hero|icon|logo)/[a-f0-9]+\.(?:png|jpe?g|webp)$", RegexOptions.IgnoreCase),
+            "cdn2.steamgriddb.com" or "cdn.steamgriddb.com" => Regex.IsMatch(uri.AbsolutePath, @"^/(?:grid|hero|icon|logo)/[a-f0-9]+\.(?:png|jpe?g|webp)$|^/icon/[a-f0-9]+\.ico$", RegexOptions.IgnoreCase),
             "assets.nintendo.com" => uri.AbsolutePath.StartsWith("/image/upload/", StringComparison.Ordinal) && !uri.AbsolutePath.Contains("..", StringComparison.Ordinal) && !uri.AbsolutePath.Contains("fetch", StringComparison.OrdinalIgnoreCase),
             "cdn.dekudeals.com" => Regex.IsMatch(uri.AbsolutePath, @"^/images/[a-f0-9]{40}/w[0-9]{2,4}\.(?:jpg|webp)$"),
             "image.api.playstation.com" => Regex.IsMatch(uri.AbsolutePath, @"^/vulcan/ap/rnd/[0-9]{6}/[0-9]{4}/[A-Za-z0-9_-]+\.(?:png|jpe?g|webp)$", RegexOptions.IgnoreCase),
