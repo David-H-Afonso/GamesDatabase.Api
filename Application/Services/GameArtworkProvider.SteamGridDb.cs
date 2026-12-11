@@ -9,7 +9,7 @@ namespace GamesDatabase.Api.Application.Services;
 
 public sealed partial class GameArtworkProvider
 {
-    private async Task<PublicGameMetadata?> SteamGridDbAsync(GameMetadataIdentityDto edition, HashSet<string> roles, ArtworkSearch search, CancellationToken token)
+    private async Task<PublicGameMetadata?> SteamGridDbAsync(GameMetadataIdentityDto edition, HashSet<string> roles, ArtworkSearch search, CancellationToken token, int? selectedId = null)
     {
         var key = settings.Value.SteamGridDbApiKey;
         // The documented API requires an owner's key. Never scrape a session key
@@ -27,10 +27,15 @@ public sealed partial class GameArtworkProvider
             int? year = null;
             if (row.TryGetProperty("release_date", out var released) && released.ValueKind == JsonValueKind.Number && released.TryGetInt64(out var seconds) && seconds is >= -631152000 and <= 7289654400) year = DateTimeOffset.FromUnixTimeSeconds(seconds).Year;
             if (!edition.SteamAppId.HasValue && (edition.ReleaseYear.HasValue && year != edition.ReleaseYear || !MetadataEditionMatching.SameTitle(name, edition.Name))) continue;
-            candidates.Add((number, new() { Source = "steamgriddb", Name = name, Url = "https://www.steamgriddb.com/game/" + number.ToString(CultureInfo.InvariantCulture), ReleaseYear = year }));
+            candidates.Add((number, new() { Source = "steamgriddb", Name = name, SteamGridDbId = number, Url = "https://www.steamgriddb.com/game/" + number.ToString(CultureInfo.InvariantCulture), ReleaseYear = year }));
         }
-        if (candidates.Count != 1) return null;
-        var selected = candidates[0];
+        candidates = candidates.DistinctBy(candidate => candidate.Id).Take(10).ToList();
+        if (!edition.SteamAppId.HasValue)
+            search.Result.Matches.AddRange(candidates.Select(candidate => candidate.Identity));
+        var selected = selectedId.HasValue
+            ? candidates.SingleOrDefault(candidate => candidate.Id == selectedId.Value)
+            : edition.SteamAppId.HasValue || candidates.Count == 1 ? candidates.FirstOrDefault() : default;
+        if (selected.Identity is null) return null;
         var result = new PublicGameMetadata { Identity = selected.Identity };
         foreach (var (role, resource) in new[] { ("logo", "icons"), ("hero", "heroes"), ("cover", "grids") }.Where(pair => roles.Contains(pair.Item1)))
         {

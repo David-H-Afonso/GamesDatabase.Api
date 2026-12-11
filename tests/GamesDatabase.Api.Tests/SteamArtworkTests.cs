@@ -174,7 +174,7 @@ public sealed class SteamArtworkProviderTests(GamesDatabaseApiFactory factory) :
         public List<string[]> Requests { get; } = [];
 
         public Task<GameArtworkLookup> LookupAsync(IReadOnlyList<PublicGameMetadata> editionSources, IReadOnlyCollection<string> fields,
-            CancellationToken token, bool forceRefresh = false, int? selectedLaunchBoxId = null)
+            CancellationToken token, bool forceRefresh = false, int? selectedLaunchBoxId = null, int? selectedSteamGridDbId = null)
         {
             Requests.Add(fields.Order().ToArray());
             var source = new PublicGameMetadata { Identity = new() { Source = "launchbox", Name = editionSources[0].Identity.Name,

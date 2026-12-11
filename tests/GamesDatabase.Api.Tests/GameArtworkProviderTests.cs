@@ -148,7 +148,64 @@ public sealed class GameArtworkProviderTests
             return Task.FromResult(request.RequestUri.AbsolutePath.StartsWith("/icon/", StringComparison.Ordinal) ? Image(600, 600) : request.RequestUri.AbsolutePath.StartsWith("/hero/", StringComparison.Ordinal) ? Image(1280, 720) : Image(600, 900));
         })); using var cache = new MemoryCache(new MemoryCacheOptions());
         var result = await Provider(http, cache, key).LookupAsync([Edition(name)], ["logo", "hero", "cover"], default);
-        var source = Assert.Single(result.Sources); Assert.Equal("steamgriddb", source.Identity.Source); Assert.Equal(3, source.Fields.Count); Assert.Equal(4, apiReads); Assert.Equal(3, imageReads); Assert.DoesNotContain(key, JsonSerializer.Serialize(result));
+        var source = Assert.Single(result.Sources); Assert.Equal("steamgriddb", source.Identity.Source); Assert.Equal(100, source.Identity.SteamGridDbId); Assert.Equal(3, source.Fields.Count); Assert.Equal(4, apiReads); Assert.Equal(3, imageReads); Assert.DoesNotContain(key, JsonSerializer.Serialize(result));
+    }
+
+    [Fact]
+    public async Task Ambiguous_name_search_requires_an_explicit_SteamGridDB_identity_before_loading_assets()
+    {
+        const string key = "SYNTHETIC_KEY_NOT_A_REAL_CREDENTIAL"; const string name = "Verified game";
+        var paths = new List<string>(); var imageReads = 0;
+        var release = new DateTimeOffset(2026, 11, 5, 0, 0, 0, TimeSpan.Zero).ToUnixTimeSeconds();
+        using var http = new HttpClient(new Handler((request, _) =>
+        {
+            var uri = request.RequestUri!; paths.Add(uri.AbsolutePath);
+            if (uri.Host == "www.steamgriddb.com")
+            {
+                if (uri.AbsolutePath.StartsWith("/api/v2/search/autocomplete/", StringComparison.Ordinal))
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { success = true, data = new[] { new { id = 101, name, release_date = release }, new { id = 102, name, release_date = release } } }) });
+                Assert.StartsWith("/api/v2/icons/game/102", uri.AbsolutePath);
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { success = true, data = new[] { new { url = "https://cdn2.steamgriddb.com/icon/1234567890abcdef.png", nsfw = false, humor = false, epilepsy = false } } }) });
+            }
+            if (uri.Host == "gamesdb.launchbox-app.com") return Task.FromResult(Html(Search()));
+            imageReads++;
+            return Task.FromResult(Image(600, 600));
+        }));
+        using var cache = new MemoryCache(new MemoryCacheOptions()); var provider = Provider(http, cache, key); var edition = Edition(name, 2026);
+
+        var ambiguous = await provider.LookupAsync([edition], ["logo"], default);
+
+        Assert.Empty(ambiguous.Sources); Assert.Equal(new int?[] { 101, 102 }, ambiguous.Matches.Select(match => match.SteamGridDbId));
+        Assert.Equal(0, imageReads); Assert.DoesNotContain(paths, path => path.StartsWith("/api/v2/icons/", StringComparison.Ordinal));
+
+        var chosen = await provider.LookupAsync([edition], ["logo"], default, selectedSteamGridDbId: 102);
+
+        var source = Assert.Single(chosen.Sources); Assert.Equal(102, source.Identity.SteamGridDbId); Assert.Single(source.Fields);
+        Assert.DoesNotContain(paths.Skip(2), path => path.StartsWith("/games/results/", StringComparison.Ordinal));
+        Assert.Equal(1, imageReads);
+    }
+
+    [Fact]
+    public async Task A_Steam_App_ID_uses_the_linked_SteamGridDB_game_without_exposing_identity_choices()
+    {
+        const int appId = 100; const int steamGridDbId = 300; var paths = new List<string>();
+        using var http = new HttpClient(new Handler((request, _) =>
+        {
+            var uri = request.RequestUri!; paths.Add(uri.AbsolutePath);
+            if (uri.Host == "www.steamgriddb.com" && uri.AbsolutePath == $"/api/v2/games/steam/{appId}")
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { success = true, data = new { id = steamGridDbId, name = "Verified game" } }) });
+            if (uri.Host == "www.steamgriddb.com")
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { success = true, data = new[] { new { url = "https://cdn2.steamgriddb.com/icon/1234567890abcdef.png", nsfw = false, humor = false, epilepsy = false } } }) });
+            if (uri.Host == "gamesdb.launchbox-app.com") return Task.FromResult(Html(Search()));
+            return Task.FromResult(Image(600, 600));
+        }));
+        using var cache = new MemoryCache(new MemoryCacheOptions()); var edition = Edition("Verified game"); edition.Identity.Source = "steam"; edition.Identity.SteamAppId = appId;
+
+        var result = await Provider(http, cache, "SYNTHETIC_KEY_NOT_A_REAL_CREDENTIAL").LookupAsync([edition], ["logo"], default);
+
+        var source = Assert.Single(result.Sources); Assert.Equal(steamGridDbId, source.Identity.SteamGridDbId);
+        Assert.Empty(result.Matches); Assert.Contains($"/api/v2/games/steam/{appId}", paths);
+        Assert.DoesNotContain(paths, path => path.StartsWith("/api/v2/search/autocomplete/", StringComparison.Ordinal));
     }
 
     [Fact]

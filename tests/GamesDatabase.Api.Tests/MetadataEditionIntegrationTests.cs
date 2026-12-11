@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using GamesDatabase.Api.Application.Interfaces;
@@ -21,8 +22,9 @@ public sealed class MetadataEditionIntegrationTests(GamesDatabaseApiFactory fact
     {
         public List<PublicGameMetadata> Items { get; set; } = [];
         public bool Failed { get; set; }
+        public PublicGameMetadata? Steam { get; set; }
         public Task<List<GameMetadataIdentityDto>> SearchSteamAsync(string name, CancellationToken token) => Task.FromResult(new List<GameMetadataIdentityDto>());
-        public Task<PublicGameMetadata?> SteamAsync(int id, bool images, CancellationToken token) => throw new InvalidOperationException("These fixtures have no Steam release.");
+        public Task<PublicGameMetadata?> SteamAsync(int id, bool images, CancellationToken token) => Task.FromResult(Steam);
         public Task<List<PublicGameMetadata>> WikidataAsync(string name, int? appId, CancellationToken token, string? selectedId = null, bool forceRefresh = false) => Failed
             ? throw new MetadataSourceUnavailableException("Wikidata", 90)
             : Task.FromResult(Items.Where(item => selectedId is null || item.Identity.WikidataId == selectedId).ToList());
@@ -39,9 +41,11 @@ public sealed class MetadataEditionIntegrationTests(GamesDatabaseApiFactory fact
     {
         public int Reads { get; private set; }
         public GameMetadataIdentityDto? Edition { get; private set; }
-        public Task<GameArtworkLookup> LookupAsync(IReadOnlyList<PublicGameMetadata> evidence, IReadOnlyCollection<string> fields, CancellationToken token, bool forceRefresh = false, int? selectedLaunchBoxId = null)
+        public int? SelectedSteamGridDbId { get; private set; }
+        public List<string> Fields { get; private set; } = [];
+        public Task<GameArtworkLookup> LookupAsync(IReadOnlyList<PublicGameMetadata> evidence, IReadOnlyCollection<string> fields, CancellationToken token, bool forceRefresh = false, int? selectedLaunchBoxId = null, int? selectedSteamGridDbId = null)
         {
-            Reads++; Edition = evidence[0].Identity;
+            Reads++; Edition = evidence[0].Identity; SelectedSteamGridDbId = selectedSteamGridDbId; Fields = fields.ToList();
             var source = new PublicGameMetadata { Identity = new() { Source = "launchbox", Name = Edition.Name, LaunchBoxId = 10, Url = "https://gamesdb.launchbox-app.com/games/details/10-verified-edition", ReleaseYear = Edition.ReleaseYear, Platforms = Edition.Platforms } };
             var index = 1;
             foreach (var role in fields) source.Fields[role] = $"https://images.launchbox-app.com/{index++:00000000}-1111-4111-8111-111111111111.png";
@@ -68,13 +72,13 @@ public sealed class MetadataEditionIntegrationTests(GamesDatabaseApiFactory fact
         services.RemoveAll<IGameDurationProvider>(); services.AddSingleton<IGameDurationProvider>(deku);
         services.RemoveAll<IGameArtworkProvider>(); services.AddSingleton<IGameArtworkProvider>(artwork);
     }));
-    private static async Task<(int Id, HttpClient Client)> Seed(IServiceProvider services, HttpClient client, string name, string? released = null, string? platform = null, bool filled = false)
+    private static async Task<(int Id, HttpClient Client)> Seed(IServiceProvider services, HttpClient client, string name, string? released = null, string? platform = null, bool filled = false, int? steamAppId = null)
     {
         await using var scope = services.CreateAsyncScope(); var db = scope.ServiceProvider.GetRequiredService<GamesDbContext>();
         var user = new User { Username = "EditionFixture-" + Guid.NewGuid().ToString("N") }; db.Users.Add(user); await db.SaveChangesAsync();
         var status = new GameStatus { UserId = user.Id, Name = "Fixture backlog" }; db.GameStatuses.Add(status);
         var hardware = platform is null ? null : new GamePlatform { UserId = user.Id, Name = platform }; if (hardware is not null) db.GamePlatforms.Add(hardware); await db.SaveChangesAsync();
-        var game = new Game { Name = name, Released = released, PlatformId = hardware?.Id, UserId = user.Id, StatusId = status.Id, Comment = "Keep this personal note", Grade = 87, Favorite = true, ManualPlaytimeMinutes = 125, Story = filled ? 20 : null, Completion = filled ? 28 : null, Critic = filled ? 77 : null, CriticProvider = filled ? "OpenCritic" : null };
+        var game = new Game { Name = name, Released = released, SteamAppId = steamAppId, PlatformId = hardware?.Id, UserId = user.Id, StatusId = status.Id, Comment = "Keep this personal note", Grade = 87, Favorite = true, ManualPlaytimeMinutes = 125, Story = filled ? 20 : null, Completion = filled ? 28 : null, Critic = filled ? 77 : null, CriticProvider = filled ? "OpenCritic" : null };
         db.Games.Add(game); await db.SaveChangesAsync();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", scope.ServiceProvider.GetRequiredService<IAuthService>().GenerateToken(user));
         return (game.Id, client);
@@ -106,6 +110,47 @@ public sealed class MetadataEditionIntegrationTests(GamesDatabaseApiFactory fact
         using var saved = await owner.Client.PostAsJsonAsync($"/api/games/{owner.Id}/metadata/apply", new GameMetadataApplyRequest { Token = preview.Token!, Fields = ["released", "developer", "critic", "logo", "hero", "cover"] }); saved.EnsureSuccessStatusCode();
         var receipt = (await saved.Content.ReadFromJsonAsync<GameMetadataApplyDto>())!; Assert.Equal("2026-11-05", receipt.Game.Released); Assert.Equal(95, receipt.Game.Critic); Assert.Equal("Metacritic", receipt.Game.CriticProvider);
         Assert.Equal("Keep this personal note", receipt.Game.Comment); Assert.Equal(87, receipt.Game.Grade); Assert.True(receipt.Game.Favorite); Assert.Equal(125, receipt.Game.ManualPlaytimeMinutes); Assert.Null(receipt.Game.SteamAppId); Assert.Null(receipt.Game.Story);
+    }
+
+    [Fact]
+    public async Task Metadata_preview_forwards_the_chosen_SteamGridDB_identity_and_rejects_competing_artwork_ids()
+    {
+        const string name = "Verified fixture title"; var facts = new Facts { Items = [Wiki(name, "Q12345", 2026, "PC")] };
+        var artwork = new Artwork(); using var host = Host(facts, new Supplemental(Deku(name, 2026, "PC")), artwork);
+        var owner = await Seed(host.Services, host.CreateClient(), name);
+
+        await Preview(owner, new() { ReviewVersion = 2, WikidataId = "Q12345", SteamGridDbId = 456 });
+
+        Assert.Equal(456, artwork.SelectedSteamGridDbId);
+        using var rejected = await owner.Client.PostAsJsonAsync($"/api/games/{owner.Id}/metadata/preview", new GameMetadataLookupRequest { ReviewVersion = 2, LaunchBoxId = 10, SteamGridDbId = 456 });
+        Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+    }
+
+    [Fact]
+    public async Task A_linked_Steam_game_still_checks_SteamGridDB_for_a_high_resolution_logo()
+    {
+        const int appId = 100; const string name = "Verified fixture title";
+        var steam = new PublicGameMetadata
+        {
+            Identity = new() { Source = "steam", Name = name, SteamAppId = appId, ReleaseYear = 2026, Platforms = ["PC"], Url = $"https://store.steampowered.com/app/{appId}/" },
+            Fields = new()
+            {
+                ["name"] = name,
+                ["developer"] = "Verified studio",
+                ["released"] = "2026-11-05",
+                ["logo"] = "https://shared.akamai.steamstatic.com/community_assets/images/apps/100/0123456789abcdef0123456789abcdef.jpg",
+                ["hero"] = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/100/library_hero_2x.jpg",
+                ["cover"] = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/100/library_600x900_2x.jpg"
+            }
+        };
+        var facts = new Facts { Steam = steam }; var images = new Artwork(); var deku = new Supplemental(Deku(name, 2026, "PC"));
+        using var host = Host(facts, deku, images); var owner = await Seed(host.Services, host.CreateClient(), name, steamAppId: appId);
+
+        await Preview(owner, new() { ReviewVersion = 2, IncludeCritic = false, IncludeDurations = false });
+
+        Assert.Equal(new[] { "cover", "logo" }, images.Fields.Order(StringComparer.Ordinal));
+        Assert.Null(images.SelectedSteamGridDbId);
+        Assert.DoesNotContain("hero", images.Fields);
     }
 
     [Fact]

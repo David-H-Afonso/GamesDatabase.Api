@@ -14,6 +14,7 @@ public sealed class GameMetadataLookupRequest
     public string? WikidataId { get; set; }
     public string? DekuDealsSlug { get; set; }
     public int? LaunchBoxId { get; set; }
+    public int? SteamGridDbId { get; set; }
     public bool BestMatch { get; set; }
 }
 public sealed class GameMetadataIdentityDto
@@ -25,6 +26,7 @@ public sealed class GameMetadataIdentityDto
     public string? WikidataId { get; set; }
     public string? DekuDealsSlug { get; set; }
     public int? LaunchBoxId { get; set; }
+    public int? SteamGridDbId { get; set; }
     public int? ReleaseYear { get; set; }
     public List<string> Platforms { get; set; } = [];
 }

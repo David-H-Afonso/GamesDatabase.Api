@@ -143,7 +143,7 @@ public sealed partial class GameArtworkProvider(IHttpClientFactory clients, IMem
         return bestUrl;
     }
 
-    public async Task<GameArtworkLookup> LookupAsync(IReadOnlyList<PublicGameMetadata> editionSources, IReadOnlyCollection<string> fields, CancellationToken cancellationToken, bool forceRefresh = false, int? selectedLaunchBoxId = null)
+    public async Task<GameArtworkLookup> LookupAsync(IReadOnlyList<PublicGameMetadata> editionSources, IReadOnlyCollection<string> fields, CancellationToken cancellationToken, bool forceRefresh = false, int? selectedLaunchBoxId = null, int? selectedSteamGridDbId = null)
     {
         var search = new ArtworkSearch(forceRefresh, cancellationToken);
         var result = search.Result;
@@ -191,10 +191,11 @@ public sealed partial class GameArtworkProvider(IHttpClientFactory clients, IMem
                 Failed(result, error);
             }
         }
-        // A selected public LaunchBox edition is an explicit choice, not a request
-        // to prefer a similarly named SteamGridDB result over that choice.
-        if (selectedLaunchBoxId is null) await Attempt(() => SteamGridDbAsync(edition, remaining, search, token));
-        await Attempt(() => LaunchBoxAsync(edition, remaining, search, selectedLaunchBoxId, token), selectedLaunchBoxId.HasValue);
+        // An explicit artwork identity is a choice, not a request to prefer a
+        // similarly named result from another artwork catalog.
+        if (selectedLaunchBoxId is null) await Attempt(() => SteamGridDbAsync(edition, remaining, search, token, selectedSteamGridDbId), selectedSteamGridDbId.HasValue);
+        if (selectedSteamGridDbId is null)
+            await Attempt(() => LaunchBoxAsync(edition, remaining, search, selectedLaunchBoxId, token), selectedLaunchBoxId.HasValue);
         await Attempt(() => NintendoAsync(editionSources, edition, remaining, search, token));
         foreach (var source in editionSources)
         {
