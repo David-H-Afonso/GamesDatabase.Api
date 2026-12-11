@@ -41,8 +41,8 @@ public sealed class GameArtworkProviderTests
     private static PublicGameMetadata Edition(string name, int? year = 2026, params string[] platforms) => new() { Identity = new() { Source = "wikidata", Name = name, WikidataId = "Q12345", Url = "https://www.wikidata.org/wiki/Q12345", ReleaseYear = year, Platforms = platforms.ToList() } };
     private static string Card(string name, int id, string platform, int year = 2026) => $"<a class='list-item link-no-underline' href='/games/details/{id}-verified-game'><div class='cardTitle'><h3>{name}</h3><p>{platform}</p></div><div class='releaseDate'><h5>November 5, {year}</h5></div></a>";
     private static string Search(params string[] cards) => "<div id='cardsContainer'>" + string.Join("", cards) + "</div>";
-    private static string Page(string name, string platform, int year = 2026, string? cover = null) => $"<h1>{name}</h1><dl><dt>Release Date</dt><dd>November 5, {year}</dd><dt>Platform</dt><dd>{platform}</dd></dl><img src='{Logo}' alt='{name} - Steam Icon (World) - 600x600'><img src='{Hero}' alt='{name} - Fanart - Background (World) - 1280x720'><img src='{cover ?? Cover}' alt='{name} - Box - Front (North America) - 600x900'>";
-    private static HttpResponseMessage Artwork(HttpRequestMessage request) => request.RequestUri!.AbsoluteUri == Logo ? Image(600, 600) : request.RequestUri.AbsoluteUri == Hero ? Image(1280, 720) : Image(600, 900);
+    private static string Page(string name, string platform, int year = 2026, string? cover = null) => $"<h1>{name}</h1><dl><dt>Release Date</dt><dd>November 5, {year}</dd><dt>Platform</dt><dd>{platform}</dd></dl><img src='{Logo}' alt='{name} - Clear Logo (World) - 600x180'><img src='{Hero}' alt='{name} - Fanart - Background (World) - 1280x720'><img src='{cover ?? Cover}' alt='{name} - Box - Front (North America) - 600x900'>";
+    private static HttpResponseMessage Artwork(HttpRequestMessage request) => request.RequestUri!.AbsoluteUri == Logo ? Image(600, 180) : request.RequestUri.AbsoluteUri == Hero ? Image(1280, 720) : Image(600, 900);
 
     [Theory]
     [InlineData("Tomodachi Life: Living the Dream", "Nintendo Switch", 2026)]
@@ -58,8 +58,8 @@ public sealed class GameArtworkProviderTests
             return Task.FromResult(request.RequestUri!.Host == "gamesdb.launchbox-app.com" ? Html(request.RequestUri.AbsolutePath.StartsWith("/games/results/", StringComparison.Ordinal) ? Search(Card(name, 10, platform, year)) : Page(name, platform, year)) : Artwork(request));
         })); using var cache = new MemoryCache(new MemoryCacheOptions());
         var lookup = await Provider(http, cache).LookupAsync([Edition(name, year, platform)], ["logo", "hero", "cover"], default);
-        var result = Assert.Single(lookup.Sources); Assert.Equal("launchbox", result.Identity.Source); Assert.Equal(new[] { "cover", "hero", "logo" }, result.Fields.Keys.Order()); Assert.Equal(3, result.Fields.Values.Distinct().Count()); Assert.False(lookup.Unavailable);
-        Assert.DoesNotContain(requests, uri => uri.Host.Contains("steam", StringComparison.Ordinal)); Assert.Equal(5, requests.Count);
+        var result = Assert.Single(lookup.Sources); Assert.Equal("launchbox", result.Identity.Source); Assert.Equal(new[] { "cover", "hero" }, result.Fields.Keys.Order()); Assert.Equal(2, result.Fields.Values.Distinct().Count()); Assert.False(lookup.Unavailable);
+        Assert.DoesNotContain(requests, uri => uri.Host.Contains("steam", StringComparison.Ordinal)); Assert.DoesNotContain(requests, uri => uri.AbsoluteUri == Logo); Assert.Equal(4, requests.Count);
     }
 
     [Fact]
@@ -135,6 +135,7 @@ public sealed class GameArtworkProviderTests
             {
                 apiReads++; Assert.Equal("Bearer", request.Headers.Authorization?.Scheme); Assert.Equal(key, request.Headers.Authorization?.Parameter);
                 if (request.RequestUri.AbsolutePath.Contains("/search/", StringComparison.Ordinal)) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { success = true, data = new[] { new { id = 100, name, release_date = new DateTimeOffset(2026, 11, 5, 0, 0, 0, TimeSpan.Zero).ToUnixTimeSeconds() } } }) });
+                Assert.DoesNotContain("mimes=", request.RequestUri.Query, StringComparison.Ordinal);
                 var resource = request.RequestUri.AbsolutePath.Split('/')[3]; var role = resource switch { "grids" => "grid", "heroes" => "hero", "icons" => "icon", _ => throw new InvalidOperationException($"Unexpected SteamGridDB resource: {resource}") };
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { success = true, data = new[] { new { url = $"https://cdn2.steamgriddb.com/{role}/1234567890abcdef.png", nsfw = false, humor = false, epilepsy = false } } }) });
             }
@@ -144,24 +145,22 @@ public sealed class GameArtworkProviderTests
                 return Task.FromResult(Html(Search()));
             }
             Assert.Equal("cdn2.steamgriddb.com", request.RequestUri.Host); Assert.Null(request.Headers.Authorization); imageReads++;
-            return Task.FromResult(request.RequestUri.AbsolutePath.StartsWith("/logo/", StringComparison.Ordinal) ? Image(600, 180) : request.RequestUri.AbsolutePath.StartsWith("/hero/", StringComparison.Ordinal) ? Image(1280, 720) : Image(600, 900));
+            return Task.FromResult(request.RequestUri.AbsolutePath.StartsWith("/icon/", StringComparison.Ordinal) ? Image(600, 600) : request.RequestUri.AbsolutePath.StartsWith("/hero/", StringComparison.Ordinal) ? Image(1280, 720) : Image(600, 900));
         })); using var cache = new MemoryCache(new MemoryCacheOptions());
         var result = await Provider(http, cache, key).LookupAsync([Edition(name)], ["logo", "hero", "cover"], default);
         var source = Assert.Single(result.Sources); Assert.Equal("steamgriddb", source.Identity.Source); Assert.Equal(3, source.Fields.Count); Assert.Equal(4, apiReads); Assert.Equal(3, imageReads); Assert.DoesNotContain(key, JsonSerializer.Serialize(result));
     }
 
     [Fact]
-    public async Task Steam_icon_and_cover_are_upgraded_by_actual_icon_pixels_and_matching_cover_art()
+    public async Task LaunchBox_clear_wordmark_is_not_used_as_a_game_icon()
     {
         const string name = "Verified game";
         const string steamCover = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/100/library_600x900_2x.jpg?t=12345";
         const string icon = "https://shared.akamai.steamstatic.com/community_assets/images/apps/100/fixture.jpg";
         const string deluxe = "https://images.launchbox-app.com/44444444-4444-4444-8444-444444444444.jpg";
-        const string highResIcon = "https://images.launchbox-app.com/55555555-5555-4555-8555-555555555555.png";
         var requests = new List<string>();
         var body = Page(name, "Windows", cover: Cover)
-            + $"<img src='{deluxe}' alt='{name} - Box - Front (World) - 1600x2400'>"
-            + $"<img src='{highResIcon}' alt='{name} - Steam Icon (World) - 1400x1400'>";
+            + $"<img src='{deluxe}' alt='{name} - Box - Front (World) - 1600x2400'>";
         static void BaseArtwork(SKBitmap bitmap)
         {
             bitmap.Erase(SKColors.SteelBlue);
@@ -170,13 +169,6 @@ public sealed class GameArtworkProviderTests
             canvas.DrawRect(0, 0, bitmap.Width, bitmap.Height / 2f, paint);
             paint.Color = SKColors.LimeGreen;
             canvas.DrawRect(0, bitmap.Height / 2f, bitmap.Width / 2f, bitmap.Height / 2f, paint);
-        }
-        static void TransparentLogo(SKBitmap bitmap)
-        {
-            bitmap.Erase(SKColors.Transparent);
-            using var canvas = new SKCanvas(bitmap);
-            using var paint = new SKPaint { Color = SKColors.White };
-            canvas.DrawRect(20, 20, 400, 100, paint);
         }
         using var http = new HttpClient(new Handler((request, _) =>
         {
@@ -187,14 +179,6 @@ public sealed class GameArtworkProviderTests
                 steamCover => Image(600, 900, BaseArtwork),
                 Cover => Image(1440, 2160, BaseArtwork),
                 deluxe => Image(1600, 2400, bitmap => bitmap.Erase(SKColors.DarkRed)),
-                Logo => Image(800, 800, TransparentLogo),
-                highResIcon => Image(1400, 1400, bitmap =>
-                {
-                    bitmap.Erase(SKColors.Transparent);
-                    using var canvas = new SKCanvas(bitmap);
-                    using var paint = new SKPaint { Color = SKColors.White };
-                    canvas.DrawRect(20, 20, 220, 60, paint);
-                }),
                 _ when uri.AbsolutePath.StartsWith("/games/results/", StringComparison.Ordinal) => Html(Search(Card(name, 10, "Windows"))),
                 _ when uri.AbsolutePath.StartsWith("/games/details/", StringComparison.Ordinal) => Html(body),
                 _ => throw new InvalidOperationException("Unexpected artwork fixture request.")
@@ -208,10 +192,10 @@ public sealed class GameArtworkProviderTests
 
         var selected = Assert.Single(result.Sources);
         Assert.Equal("launchbox", selected.Identity.Source);
-        Assert.Equal(Logo, selected.Fields["logo"]);
+        Assert.DoesNotContain("logo", selected.Fields.Keys);
         Assert.Equal(Cover, selected.Fields["cover"]);
         Assert.Contains(deluxe, requests);
-        Assert.Contains(highResIcon, requests);
+        Assert.DoesNotContain(Logo, requests);
         Assert.DoesNotContain(icon, requests);
     }
 
@@ -223,7 +207,7 @@ public sealed class GameArtworkProviderTests
             return Task.FromResult(request.RequestUri.AbsoluteUri == Cover ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) : Artwork(request));
         })); using var cache = new MemoryCache(new MemoryCacheOptions());
         var result = await Provider(http, cache).LookupAsync([Edition("Verified game", 2026, "PS5")], ["logo", "hero", "cover"], default);
-        Assert.True(result.Unavailable); Assert.Equal(new[] { "hero", "logo" }, Assert.Single(result.Sources).Fields.Keys.Order());
+        Assert.True(result.Unavailable); Assert.Equal(new[] { "hero" }, Assert.Single(result.Sources).Fields.Keys.Order());
     }
 
     [Fact]

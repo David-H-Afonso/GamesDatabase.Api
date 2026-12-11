@@ -35,7 +35,7 @@ public sealed partial class GameArtworkProvider
         foreach (var (role, resource) in new[] { ("logo", "icons"), ("hero", "heroes"), ("cover", "grids") }.Where(pair => roles.Contains(pair.Item1)))
         {
             if (token.IsCancellationRequested) break;
-            var filters = "?types=static&nsfw=false&humor=false&epilepsy=false&mimes=image%2Fpng,image%2Fjpeg,image%2Fwebp&limit=5";
+            var filters = "?types=static&nsfw=false&humor=false&epilepsy=false&limit=5";
             try
             {
                 using var assets = await JsonAsync(origin + "/" + resource + "/game/" + selected.Id.ToString(CultureInfo.InvariantCulture) + filters, token, key);
