@@ -367,6 +367,31 @@ public sealed class MetadataEditionIntegrationTests(GamesDatabaseApiFactory fact
     }
 
     [Fact]
+    public async Task Multiple_artwork_sources_can_be_reviewed_and_applied_by_their_own_candidate_ID()
+    {
+        const int appId = 668580;
+        const string name = "Atomic Heart";
+        const string steamHero = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/668580/library_hero.jpg";
+        var steam = new PublicGameMetadata
+        {
+            Identity = new() { Source = "steam", SteamAppId = appId, Name = name, Url = $"https://store.steampowered.com/app/{appId}/" },
+            Fields = new() { ["hero"] = steamHero }
+        };
+        var facts = new Facts { Steam = steam };
+        using var host = Host(facts, new Supplemental(Deku(name, 2026, "PC")), new Artwork());
+        var owner = await Seed(host.Services, host.CreateClient(), name, steamAppId: appId);
+        var review = await Preview(owner, new() { ReviewVersion = 2, Overwrite = true, ArtworkProvider = "all", ArtworkRoles = ["hero"], IncludeCritic = false, IncludeDurations = false });
+
+        var choices = review.ArtworkOptions["hero"];
+        Assert.Contains(choices, option => option.Source == "steam" && option.Value == steamHero);
+        var launchBox = Assert.Single(choices, option => option.Source == "launchbox");
+        using var saved = await owner.Client.PostAsJsonAsync($"/api/games/{owner.Id}/metadata/apply",
+            new GameMetadataApplyRequest { Token = review.Token!, Fields = ["hero"], ArtworkChoices = new() { ["hero"] = launchBox.AssetId } });
+        saved.EnsureSuccessStatusCode();
+        Assert.Equal(launchBox.Value, (await saved.Content.ReadFromJsonAsync<GameMetadataApplyDto>())!.Game.Hero);
+    }
+
+    [Fact]
     public async Task SteamGridDB_choice_is_forwarded_and_cannot_be_replaced_by_Steam_or_another_catalog()
     {
         const string name = "Verified fixture title";

@@ -88,12 +88,13 @@ public sealed partial class GameArtworkProvider(IHttpClientFactory clients, IMem
         data.Dispose(); throw new JsonException("Invalid artwork source response.");
     }
 
-    private async Task<ArtworkQuality?> MeasureAsync(string url, string role, ArtworkSearch search, CancellationToken token)
+    private async Task<ArtworkQuality?> MeasureAsync(string url, string role, ArtworkSearch search, CancellationToken token, bool manualIcon = false)
     {
         if (!PublicArtworkUrl.Valid(url)) return null;
         var imageKey = (role, url);
         if (search.Measured.TryGetValue(imageKey, out var measured)) return measured;
-        var key = "artwork-quality-v1:" + role + ":" + url;
+        var measurementRole = manualIcon ? "icon" : role;
+        var key = "artwork-quality-v1:" + measurementRole + ":" + url;
         if (!search.Refresh && cache.TryGetValue<ArtworkQuality?>(key, out measured))
             return search.Measured[imageKey] = measured;
         try
@@ -104,7 +105,7 @@ public sealed partial class GameArtworkProvider(IHttpClientFactory clients, IMem
                 var bytes = await ReadAsync(url, 8_000_000, "image", token);
                 ArtworkQuality? quality = null;
                 if (bytes is not null && VerifiedImageContent.TryReadRaster(bytes, out var image, 20_000_000,
-                        bitmap => quality = ArtworkQuality.Measure(role, bitmap)) && image!.MediaType is not ("image/png" or "image/jpeg" or "image/webp"))
+                        bitmap => quality = ArtworkQuality.Measure(measurementRole, bitmap)) && image!.MediaType is not ("image/png" or "image/jpeg" or "image/webp"))
                     quality = null;
                 token.ThrowIfCancellationRequested();
                 cache.Set(key, quality, quality is null ? TimeSpan.FromMinutes(5) : TimeSpan.FromHours(24));
@@ -145,6 +146,21 @@ public sealed partial class GameArtworkProvider(IHttpClientFactory clients, IMem
 
     public async Task<GameArtworkLookup> LookupAsync(IReadOnlyList<PublicGameMetadata> editionSources, IReadOnlyCollection<string> fields, CancellationToken cancellationToken, bool forceRefresh = false, int? selectedLaunchBoxId = null, int? selectedSteamGridDbId = null, string? selectedProvider = null, bool includeArtworkOptions = false)
     {
+        if (selectedProvider == "all")
+        {
+            var catalogs = await Task.WhenAll(
+                LookupAsync(editionSources, fields, cancellationToken, forceRefresh, selectedSteamGridDbId: selectedSteamGridDbId, selectedProvider: "steamgriddb", includeArtworkOptions: true),
+                LookupAsync(editionSources, fields, cancellationToken, forceRefresh, selectedLaunchBoxId: selectedLaunchBoxId, selectedProvider: "launchbox"),
+                LookupAsync(editionSources, fields, cancellationToken, forceRefresh, selectedProvider: "official"));
+            return new GameArtworkLookup
+            {
+                Sources = catalogs.SelectMany(catalog => catalog.Sources).ToList(),
+                Matches = catalogs.SelectMany(catalog => catalog.Matches).ToList(),
+                ArtworkOptions = catalogs[0].ArtworkOptions,
+                Unavailable = catalogs.Any(catalog => catalog.Unavailable),
+                RetryAfterSeconds = catalogs.Max(catalog => catalog.RetryAfterSeconds),
+            };
+        }
         var search = new ArtworkSearch(forceRefresh, cancellationToken);
         var result = search.Result;
         var requested = fields.Where(Roles.Contains).ToHashSet(StringComparer.Ordinal);

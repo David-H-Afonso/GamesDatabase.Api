@@ -44,6 +44,32 @@ public sealed class GameArtworkProviderTests
     private static string Page(string name, string platform, int year = 2026, string? cover = null) => $"<h1>{name}</h1><dl><dt>Release Date</dt><dd>November 5, {year}</dd><dt>Platform</dt><dd>{platform}</dd></dl><img src='{Logo}' alt='{name} - Clear Logo (World) - 600x180'><img src='{Hero}' alt='{name} - Fanart - Background (World) - 1280x720'><img src='{cover ?? Cover}' alt='{name} - Box - Front (North America) - 600x900'>";
     private static HttpResponseMessage Artwork(HttpRequestMessage request) => request.RequestUri!.AbsoluteUri == Logo ? Image(600, 180) : request.RequestUri.AbsoluteUri == Hero ? Image(1280, 720) : Image(600, 900);
 
+    [Fact]
+    public async Task Manual_SteamGridDB_logo_review_keeps_small_icons_without_lowering_the_automatic_threshold()
+    {
+        const string large = "https://cdn2.steamgriddb.com/icon/aaaaaaaa.png";
+        const string small = "https://cdn2.steamgriddb.com/icon/bbbbbbbb.png";
+        using var http = new HttpClient(new Handler((request, _) => Task.FromResult(request.RequestUri!.AbsolutePath switch
+        {
+            "/api/v2/games/steam/668580" => new(HttpStatusCode.OK) { Content = JsonContent.Create(new { success = true, data = new { id = 100, name = "Atomic Heart" } }) },
+            "/api/v2/icons/game/100" => new(HttpStatusCode.OK) { Content = JsonContent.Create(new { success = true, data = new[] { new { id = 1, url = large }, new { id = 2, url = small } } }) },
+            "/icon/aaaaaaaa.png" => Image(256, 256),
+            "/icon/bbbbbbbb.png" => Image(64, 64),
+            _ => throw new InvalidOperationException("Unexpected artwork request.")
+        })));
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var provider = Provider(http, cache, "SYNTHETIC_KEY_NOT_A_REAL_CREDENTIAL");
+        var edition = Edition("Atomic Heart", 2023, "PC");
+        edition.Identity.SteamAppId = 668580;
+
+        var automatic = await provider.LookupAsync([edition], ["logo"], default, selectedProvider: "steamgriddb");
+        var reviewed = await provider.LookupAsync([edition], ["logo"], default, selectedProvider: "steamgriddb", includeArtworkOptions: true);
+
+        Assert.Equal(large, Assert.Single(automatic.Sources).Fields["logo"]);
+        Assert.Equal(new[] { large, small }, reviewed.ArtworkOptions["logo"].Select(option => option.Value));
+        Assert.Equal(64, reviewed.ArtworkOptions["logo"][1].Width);
+    }
+
     [Theory]
     [InlineData("Tomodachi Life: Living the Dream", "Nintendo Switch", 2026)]
     [InlineData("Marvel’s Wolverine", "Sony Playstation 5", 2026)]

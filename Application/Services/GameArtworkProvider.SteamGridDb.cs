@@ -40,12 +40,14 @@ public sealed partial class GameArtworkProvider
         foreach (var (role, resource) in new[] { ("logo", "icons"), ("hero", "heroes"), ("cover", "grids") }.Where(pair => roles.Contains(pair.Item1)))
         {
             if (token.IsCancellationRequested) break;
-            var filters = "?types=static&nsfw=false&humor=false&epilepsy=false&limit=5";
+            var manualIcon = includeArtworkOptions && role == "logo";
+            var limit = manualIcon ? 12 : 5;
+            var filters = $"?types=static&nsfw=false&humor=false&epilepsy=false&limit={limit}";
             try
             {
                 using var assets = await JsonAsync(origin + "/" + resource + "/game/" + selected.Id.ToString(CultureInfo.InvariantCulture) + filters, token, key);
                 if (assets is null || assets.RootElement.ValueKind != JsonValueKind.Object || !assets.RootElement.TryGetProperty("success", out var ok) || ok.ValueKind != JsonValueKind.True || !assets.RootElement.TryGetProperty("data", out var items) || items.ValueKind != JsonValueKind.Array) throw new JsonException("Invalid SteamGridDB artwork response.");
-                var assetCandidates = items.EnumerateArray().Take(5)
+                var assetCandidates = items.EnumerateArray().Take(limit)
                     .Where(item => item.ValueKind == JsonValueKind.Object)
                     .Where(asset => !new[] { "nsfw", "humor", "epilepsy" }.Any(flag => asset.TryGetProperty(flag, out var value) && value.ValueKind == JsonValueKind.True))
                     .Select(asset => (Asset: asset, Url: Text(asset, "url"), Id: asset.TryGetProperty("id", out var assetId) && assetId.ValueKind == JsonValueKind.Number && assetId.TryGetInt32(out var id) && id > 0 ? id : 0))
@@ -58,14 +60,15 @@ public sealed partial class GameArtworkProvider
                     var verified = new List<(int Id, string Url, ArtworkQuality Quality)>();
                     foreach (var candidate in assetCandidates)
                     {
-                        if (await MeasureAsync(candidate.Url!, role, search, token) is { } quality)
+                        if (token.IsCancellationRequested) break;
+                        if (await MeasureAsync(candidate.Url!, role, search, token, manualIcon) is { } quality)
                             verified.Add((candidate.Id, candidate.Url!, quality));
                     }
                     var ordered = verified
                         .OrderByDescending(candidate => candidate.Quality.Transparent)
                         .ThenByDescending(candidate => candidate.Quality.VisiblePixels)
                         .ThenBy(candidate => candidate.Id)
-                        .Take(5)
+                        .Take(manualIcon ? 8 : 5)
                         .ToList();
                     var options = ordered.Select(candidate => new GameArtworkAsset
                     {

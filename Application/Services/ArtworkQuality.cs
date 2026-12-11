@@ -17,6 +17,7 @@ internal sealed record ArtworkQuality(int Width, int Height, long VisiblePixels,
             "cover" when width >= 200 && ratio is >= 0.45 and <= 0.95 => new(width, height, (long)width * height, false, SampleColors(bitmap)),
             "hero" when width >= 600 && ratio >= 1.4 => new(width, height, (long)width * height, false, null),
             "logo" when width >= 200 && height >= 60 => MeasureLogo(bitmap),
+            "icon" when width >= 32 && height >= 32 => MeasureLogo(bitmap),
             _ => null
         };
     }
