@@ -97,7 +97,7 @@ public sealed partial class GameArtworkProvider
         var originals = FullLaunchBoxImages(page);
         var images = page.SelectNodes("//img[@src and @alt]");
         if (images is null) return result;
-        foreach (var (role, label) in new[] { ("logo", "Clear Logo"), ("hero", "Fanart - Background"), ("hero", "Banner"), ("hero", "Screenshot - Gameplay"), ("hero", "Screenshot - Game Title"), ("cover", "Box - Front") }.Where(pair => roles.Contains(pair.Item1)))
+        foreach (var (role, label) in new[] { ("logo", "Steam Icon"), ("hero", "Fanart - Background"), ("hero", "Banner"), ("hero", "Screenshot - Gameplay"), ("hero", "Screenshot - Game Title"), ("cover", "Box - Front") }.Where(pair => roles.Contains(pair.Item1)))
         {
             if (result.Fields.ContainsKey(role)) continue;
             var candidates = images.Select(image => (Node: image, Alt: HtmlEntity.DeEntitize(image.GetAttributeValue("alt", ""))))

@@ -41,8 +41,8 @@ public sealed class GameArtworkProviderTests
     private static PublicGameMetadata Edition(string name, int? year = 2026, params string[] platforms) => new() { Identity = new() { Source = "wikidata", Name = name, WikidataId = "Q12345", Url = "https://www.wikidata.org/wiki/Q12345", ReleaseYear = year, Platforms = platforms.ToList() } };
     private static string Card(string name, int id, string platform, int year = 2026) => $"<a class='list-item link-no-underline' href='/games/details/{id}-verified-game'><div class='cardTitle'><h3>{name}</h3><p>{platform}</p></div><div class='releaseDate'><h5>November 5, {year}</h5></div></a>";
     private static string Search(params string[] cards) => "<div id='cardsContainer'>" + string.Join("", cards) + "</div>";
-    private static string Page(string name, string platform, int year = 2026, string? cover = null) => $"<h1>{name}</h1><dl><dt>Release Date</dt><dd>November 5, {year}</dd><dt>Platform</dt><dd>{platform}</dd></dl><img src='{Logo}' alt='{name} - Clear Logo (World) - 600x180'><img src='{Hero}' alt='{name} - Fanart - Background (World) - 1280x720'><img src='{cover ?? Cover}' alt='{name} - Box - Front (North America) - 600x900'>";
-    private static HttpResponseMessage Artwork(HttpRequestMessage request) => request.RequestUri!.AbsoluteUri == Logo ? Image(600, 180) : request.RequestUri.AbsoluteUri == Hero ? Image(1280, 720) : Image(600, 900);
+    private static string Page(string name, string platform, int year = 2026, string? cover = null) => $"<h1>{name}</h1><dl><dt>Release Date</dt><dd>November 5, {year}</dd><dt>Platform</dt><dd>{platform}</dd></dl><img src='{Logo}' alt='{name} - Steam Icon (World) - 600x600'><img src='{Hero}' alt='{name} - Fanart - Background (World) - 1280x720'><img src='{cover ?? Cover}' alt='{name} - Box - Front (North America) - 600x900'>";
+    private static HttpResponseMessage Artwork(HttpRequestMessage request) => request.RequestUri!.AbsoluteUri == Logo ? Image(600, 600) : request.RequestUri.AbsoluteUri == Hero ? Image(1280, 720) : Image(600, 900);
 
     [Theory]
     [InlineData("Tomodachi Life: Living the Dream", "Nintendo Switch", 2026)]
@@ -135,7 +135,7 @@ public sealed class GameArtworkProviderTests
             {
                 apiReads++; Assert.Equal("Bearer", request.Headers.Authorization?.Scheme); Assert.Equal(key, request.Headers.Authorization?.Parameter);
                 if (request.RequestUri.AbsolutePath.Contains("/search/", StringComparison.Ordinal)) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { success = true, data = new[] { new { id = 100, name, release_date = new DateTimeOffset(2026, 11, 5, 0, 0, 0, TimeSpan.Zero).ToUnixTimeSeconds() } } }) });
-                var resource = request.RequestUri.AbsolutePath.Split('/')[3]; var role = resource == "grids" ? "grid" : resource == "heroes" ? "hero" : "logo";
+                var resource = request.RequestUri.AbsolutePath.Split('/')[3]; var role = resource switch { "grids" => "grid", "heroes" => "hero", "icons" => "icon", _ => throw new InvalidOperationException($"Unexpected SteamGridDB resource: {resource}") };
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { success = true, data = new[] { new { url = $"https://cdn2.steamgriddb.com/{role}/1234567890abcdef.png", nsfw = false, humor = false, epilepsy = false } } }) });
             }
             if (request.RequestUri.Host == "gamesdb.launchbox-app.com")
@@ -151,17 +151,17 @@ public sealed class GameArtworkProviderTests
     }
 
     [Fact]
-    public async Task Steam_icon_and_cover_are_upgraded_by_actual_logo_pixels_and_matching_cover_art()
+    public async Task Steam_icon_and_cover_are_upgraded_by_actual_icon_pixels_and_matching_cover_art()
     {
         const string name = "Verified game";
         const string steamCover = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/100/library_600x900_2x.jpg?t=12345";
         const string icon = "https://shared.akamai.steamstatic.com/community_assets/images/apps/100/fixture.jpg";
         const string deluxe = "https://images.launchbox-app.com/44444444-4444-4444-8444-444444444444.jpg";
-        const string paddedLogo = "https://images.launchbox-app.com/55555555-5555-4555-8555-555555555555.png";
+        const string highResIcon = "https://images.launchbox-app.com/55555555-5555-4555-8555-555555555555.png";
         var requests = new List<string>();
         var body = Page(name, "Windows", cover: Cover)
             + $"<img src='{deluxe}' alt='{name} - Box - Front (World) - 1600x2400'>"
-            + $"<img src='{paddedLogo}' alt='{name} - Clear Logo (World) - 1400x900'>";
+            + $"<img src='{highResIcon}' alt='{name} - Steam Icon (World) - 1400x1400'>";
         static void BaseArtwork(SKBitmap bitmap)
         {
             bitmap.Erase(SKColors.SteelBlue);
@@ -187,8 +187,8 @@ public sealed class GameArtworkProviderTests
                 steamCover => Image(600, 900, BaseArtwork),
                 Cover => Image(1440, 2160, BaseArtwork),
                 deluxe => Image(1600, 2400, bitmap => bitmap.Erase(SKColors.DarkRed)),
-                Logo => Image(800, 200, TransparentLogo),
-                paddedLogo => Image(1400, 900, bitmap =>
+                Logo => Image(800, 800, TransparentLogo),
+                highResIcon => Image(1400, 1400, bitmap =>
                 {
                     bitmap.Erase(SKColors.Transparent);
                     using var canvas = new SKCanvas(bitmap);
@@ -211,7 +211,7 @@ public sealed class GameArtworkProviderTests
         Assert.Equal(Logo, selected.Fields["logo"]);
         Assert.Equal(Cover, selected.Fields["cover"]);
         Assert.Contains(deluxe, requests);
-        Assert.Contains(paddedLogo, requests);
+        Assert.Contains(highResIcon, requests);
         Assert.DoesNotContain(icon, requests);
     }
 
