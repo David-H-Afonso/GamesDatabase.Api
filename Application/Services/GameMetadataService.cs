@@ -64,9 +64,18 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
         if (request.DekuDealsSlug is not null && !DekuDealsDurationProvider.ValidSlug(request.DekuDealsSlug)) return CatalogServiceResult<GameMetadataPreviewDto>.BadRequest("Invalid duration identity.");
         if (request.LaunchBoxId is <= 0 or > 999_999_999) return CatalogServiceResult<GameMetadataPreviewDto>.BadRequest("Invalid artwork identity.");
         if (request.SteamGridDbId is <= 0 || request.LaunchBoxId.HasValue && request.SteamGridDbId.HasValue) return CatalogServiceResult<GameMetadataPreviewDto>.BadRequest("Invalid artwork identity.");
+        if (request.ArtworkProvider is not (null or "steam" or "steamgriddb" or "launchbox" or "official")
+            || request.ArtworkProvider == "steam" && (request.LaunchBoxId.HasValue || request.SteamGridDbId.HasValue)
+            || request.ArtworkProvider == "steamgriddb" && request.LaunchBoxId.HasValue
+            || request.ArtworkProvider == "launchbox" && request.SteamGridDbId.HasValue
+            || request.ArtworkProvider == "official" && (request.LaunchBoxId.HasValue || request.SteamGridDbId.HasValue))
+            return CatalogServiceResult<GameMetadataPreviewDto>.BadRequest("Invalid artwork source.");
         var game = await context.Games.AsNoTracking().Include(game => game.Platform).SingleOrDefaultAsync(game => game.Id == gameId && game.UserId == userId, cancellationToken);
         if (game is null) return CatalogServiceResult<GameMetadataPreviewDto>.NotFoundResult("Game unavailable.");
         if (game.SteamAppId.HasValue && request.SteamAppId.HasValue && game.SteamAppId != request.SteamAppId) return CatalogServiceResult<GameMetadataPreviewDto>.BadRequest("Change the linked App ID explicitly before using another Steam identity.");
+        var appId = game.SteamAppId ?? request.SteamAppId;
+        if (request.ArtworkProvider == "steam" && !appId.HasValue)
+            return CatalogServiceResult<GameMetadataPreviewDto>.BadRequest("Steam artwork requires a linked App ID.");
         var result = new GameMetadataPreviewDto { Overwrite = request.Overwrite, ReviewVersion = request.ReviewVersion };
         var library = new GameMetadataIdentityDto { Name = game.Name, ReleaseYear = MetadataEditionMatching.Year(game.Released), Platforms = game.Platform?.UserId == userId ? [game.Platform.Name] : [] };
         var refresh = request.ReviewVersion == 2 && request.Overwrite;
@@ -82,7 +91,6 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(25));
         var token = deadline.Token;
-        var appId = game.SteamAppId ?? request.SteamAppId;
         PublicGameMetadata? steam = null;
         if (!appId.HasValue && request.WikidataId is null && request.DekuDealsSlug is null)
         {
@@ -119,7 +127,7 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
         var needsCritic = request.IncludeCritic && request.ReviewVersion == 2 && (request.Overwrite || Empty(game.Critic)) && !HasCritic(steam);
         var needsDate = (request.Overwrite || Empty(game.Released)) && steam?.Fields.ContainsKey("released") != true && chosenWiki?.Fields.ContainsKey("released") != true;
         var needsArtwork = request.IncludeArtwork && new[] { "logo", "hero", "cover" }.Any(field => (request.Overwrite || Empty(Current(game, field)))
-            && (steam?.Fields.ContainsKey(field) != true || field == "logo" && steam?.Fields.GetValueOrDefault("logo") is string steamLogo && PublicArtworkUrl.IsSteamCommunityIcon(steamLogo)));
+            && (request.ArtworkProvider is not null || steam?.Fields.ContainsKey(field) != true || field == "logo" && steam?.Fields.GetValueOrDefault("logo") is string steamLogo && PublicArtworkUrl.IsSteamCommunityIcon(steamLogo)));
         GameDurationLookup? duration = null;
         if (needsDurations || needsCritic || needsDate || needsArtwork || request.DekuDealsSlug is not null)
         {
@@ -172,34 +180,60 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
             if (disagreement || !(chosenWiki is not null ? SameMetadataTitle(chosenWiki, deku) : MetadataEditionMatching.SameTitle(deku.Identity.Name, anchor.Name)) || MetadataEditionMatching.Conflicts(deku.Identity, anchor)) result.Notices.Add("editionMismatch");
             else facts.Add(deku);
         }
+        bool CanUseArtworkFrom(PublicGameMetadata source) => request.ArtworkProvider switch
+        {
+            "steam" => source.Identity.Source == "steam",
+            "steamgriddb" => source.Identity.Source == "steamgriddb",
+            "launchbox" => source.Identity.Source == "launchbox",
+            "official" => source.Identity.Source is "dekudeals" or "wikidata" or "nintendo",
+            _ => true
+        };
         foreach (var source in facts) result.Notices.AddRange(source.Notices);
         if (request.IncludeArtwork && !ambiguousWiki && !unresolved)
         {
             var requestedArtwork = new[] { "logo", "hero", "cover" }.Where(field => (request.Overwrite || Empty(Current(game, field)))
-                && (field != "hero" || !facts.Any(source => source.Fields.ContainsKey(field)))).ToList();
+                && (request.ArtworkProvider is not null || field != "hero" || !facts.Any(source => source.Fields.ContainsKey(field)))).ToList();
             if (requestedArtwork.Count > 0)
             {
-                try
+                var artworkMatches = new List<GameMetadataIdentityDto>();
+                if (request.ArtworkProvider != "steam")
                 {
-                    var root = steam?.Identity ?? chosenWiki?.Identity ?? facts.FirstOrDefault()?.Identity ?? library;
-                    var artworkName = chosenWiki is not null && deku is not null && facts.Contains(deku) && SameMetadataTitle(chosenWiki, deku) ? deku.Identity.Name : root.Name;
-                    var artworkEdition = new GameMetadataIdentityDto { Name = artworkName, SteamAppId = root.SteamAppId ?? appId,
-                        ReleaseYear = root.ReleaseYear ?? library.ReleaseYear,
-                        Platforms = library.Platforms.Count > 0 && !MetadataEditionMatching.Conflicts(new() { Platforms = library.Platforms }, root) ? library.Platforms : root.Platforms };
-                    var evidence = new List<PublicGameMetadata> { new() { Identity = artworkEdition } };
-                    evidence.AddRange(facts);
-                    var images = await artwork.LookupAsync(evidence, requestedArtwork, token, refresh, request.LaunchBoxId, request.SteamGridDbId);
-                    // This provider returns verified upgrades or missing artwork, with the
-                    // actual source attached. General metadata still uses the original order.
-                    facts.InsertRange(0, images.Sources.Where(source => source.Identity.Source is "steam" or "wikidata" or "dekudeals" or "steamgriddb" or "launchbox" or "nintendo")
-                        .Select(source => new PublicGameMetadata { Identity = source.Identity, Fields = source.Fields.Where(pair => pair.Key is "logo" or "hero" or "cover").ToDictionary() }));
-                    result.Matches.AddRange(images.Matches);
-                    if (images.RetryAfterSeconds.HasValue) result.RetryAfterSeconds = Math.Max(result.RetryAfterSeconds ?? 0, images.RetryAfterSeconds.Value);
-                    if (images.Unavailable) Unavailable("artworkSourceUnavailable");
-                    if (requestedArtwork.Any(field => !facts.Any(source => source.Fields.ContainsKey(field))))
-                        result.Notices.Add(images.Matches.Count > 1 ? "chooseArtworkIdentity" : "artworkUnavailable");
+                    try
+                    {
+                        var root = steam?.Identity ?? chosenWiki?.Identity ?? facts.FirstOrDefault()?.Identity ?? library;
+                        var artworkName = chosenWiki is not null && deku is not null && facts.Contains(deku) && SameMetadataTitle(chosenWiki, deku) ? deku.Identity.Name : root.Name;
+                        var artworkEdition = new GameMetadataIdentityDto { Name = artworkName, SteamAppId = root.SteamAppId ?? appId,
+                            ReleaseYear = root.ReleaseYear ?? library.ReleaseYear,
+                            Platforms = library.Platforms.Count > 0 && !MetadataEditionMatching.Conflicts(new() { Platforms = library.Platforms }, root) ? library.Platforms : root.Platforms };
+                        var evidence = new List<PublicGameMetadata> { new() { Identity = artworkEdition } };
+                        evidence.AddRange(facts);
+                        var images = await artwork.LookupAsync(evidence, requestedArtwork, token, refresh, request.LaunchBoxId, request.SteamGridDbId, request.ArtworkProvider);
+                        // Keep artwork from the explicitly requested provider separate from
+                        // Steam facts and unrelated catalogs. Automatic batches retain their
+                        // existing source ranking by leaving ArtworkProvider null.
+                        var approvedImages = images.Sources.Where(source => CanUseArtworkFrom(source)
+                            && source.Identity.Source is "steam" or "wikidata" or "dekudeals" or "steamgriddb" or "launchbox" or "nintendo");
+                        facts.InsertRange(0, approvedImages
+                            .Select(source => new PublicGameMetadata { Identity = source.Identity, Fields = source.Fields.Where(pair => pair.Key is "logo" or "hero" or "cover").ToDictionary() }));
+                        artworkMatches = request.ArtworkProvider == "steamgriddb"
+                            ? images.Matches.Where(match => match.Source == "steamgriddb").ToList()
+                            : images.Matches;
+                        result.Matches.AddRange(artworkMatches);
+                        if (images.RetryAfterSeconds.HasValue) result.RetryAfterSeconds = Math.Max(result.RetryAfterSeconds ?? 0, images.RetryAfterSeconds.Value);
+                        if (images.Unavailable) Unavailable("artworkSourceUnavailable");
+                    }
+                    catch (Exception error) when (error is HttpRequestException or JsonException or OperationCanceledException && !cancellationToken.IsCancellationRequested) { Unavailable("artworkSourceUnavailable", error); }
                 }
-                catch (Exception error) when (error is HttpRequestException or JsonException or OperationCanceledException && !cancellationToken.IsCancellationRequested) { Unavailable("artworkSourceUnavailable", error); }
+                if (requestedArtwork.Any(field => !facts.Any(source => CanUseArtworkFrom(source) && source.Fields.ContainsKey(field))))
+                {
+                    var hasArtworkIdentityChoices = request.ArtworkProvider switch
+                    {
+                        "steamgriddb" => artworkMatches.Any(match => match.Source == "steamgriddb"),
+                        "launchbox" => artworkMatches.Any(match => match.Source == "launchbox"),
+                        _ => false
+                    };
+                    result.Notices.Add(hasArtworkIdentityChoices ? "chooseArtworkIdentity" : "artworkUnavailable");
+                }
             }
         }
         cancellationToken.ThrowIfCancellationRequested();
@@ -212,6 +246,7 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
             {
                 if (!Allowed.Contains(field) || fields.ContainsKey(field) || !request.Overwrite && !Empty(Current(game, field))) continue;
                 if (source.Identity.Source is "steamgriddb" or "launchbox" or "nintendo" && field is not ("logo" or "hero" or "cover")) continue;
+                if (field is "logo" or "hero" or "cover" && !CanUseArtworkFrom(source)) continue;
                 if (field == "critic" && !request.IncludeCritic || field is "logo" or "hero" or "cover" && !request.IncludeArtwork) continue;
                 if (field is "story" or "completion" && (!request.IncludeDurations || source.Identity.Source != "dekudeals" || !source.SourceHours.ContainsKey(field))) continue;
                 var criticProvider = field == "critic" ? source.Identity.Source == "steam" ? "Metacritic" : request.ReviewVersion == 2 && source.Identity.Source == "dekudeals" && source.CriticProvider is "Metacritic" or "OpenCritic" && DekuDealsDurationProvider.ValidCriticUrl(source.CriticProvider, source.CriticUrl) ? source.CriticProvider : null : null;

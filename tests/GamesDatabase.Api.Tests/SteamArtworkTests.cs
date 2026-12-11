@@ -174,7 +174,7 @@ public sealed class SteamArtworkProviderTests(GamesDatabaseApiFactory factory) :
         public List<string[]> Requests { get; } = [];
 
         public Task<GameArtworkLookup> LookupAsync(IReadOnlyList<PublicGameMetadata> editionSources, IReadOnlyCollection<string> fields,
-            CancellationToken token, bool forceRefresh = false, int? selectedLaunchBoxId = null, int? selectedSteamGridDbId = null)
+            CancellationToken token, bool forceRefresh = false, int? selectedLaunchBoxId = null, int? selectedSteamGridDbId = null, string? selectedProvider = null)
         {
             Requests.Add(fields.Order().ToArray());
             var source = new PublicGameMetadata { Identity = new() { Source = "launchbox", Name = editionSources[0].Identity.Name,
@@ -310,12 +310,12 @@ public sealed class SteamArtworkProviderTests(GamesDatabaseApiFactory factory) :
         Assert.Empty(artwork.Requests);
 
         var logo = (await client.GetFromJsonAsync<SteamAssetUrlsDto>($"/api/steam/app/{appId}/artwork?role=logo"))!;
-        Assert.Equal(detailedLogo, logo.LogoUrl);
+        Assert.Equal($"https://shared.akamai.steamstatic.com/community_assets/images/apps/{appId}/fixture-icon.jpg", logo.LogoUrl);
         Assert.Equal(options.CoverUrl, logo.CoverUrl);
         var cover = (await client.GetFromJsonAsync<SteamAssetUrlsDto>($"/api/steam/app/{appId}/artwork?role=cover"))!;
-        Assert.Equal(detailedCover, cover.CoverUrl);
+        Assert.Equal(options.CoverUrl, cover.CoverUrl);
         Assert.Equal(options.LogoUrl, cover.LogoUrl);
-        Assert.Collection(artwork.Requests, request => Assert.Equal("logo", Assert.Single(request)), request => Assert.Equal("cover", Assert.Single(request)));
+        Assert.Empty(artwork.Requests);
 
         using var replace = await client.PostAsJsonAsync($"{route}/preview", new GameMetadataLookupRequest { ReviewVersion = 2, Overwrite = true });
         replace.EnsureSuccessStatusCode();
@@ -330,6 +330,7 @@ public sealed class SteamArtworkProviderTests(GamesDatabaseApiFactory factory) :
         var suggestedCover = Assert.Single(preview.Fields, field => field.Field == "cover");
         Assert.Equal(detailedCover, suggestedCover.Value.GetString());
         Assert.Equal("launchbox", suggestedCover.Source);
+        Assert.Collection(artwork.Requests, request => Assert.Equal(new[] { "cover", "logo" }, request.Order(StringComparer.Ordinal)));
         Assert.Equal(smallHeader, (await client.GetFromJsonAsync<GameDto>($"/api/games/{reviewId}"))!.Hero);
 
         using var apply = await client.PostAsJsonAsync($"{route}/apply", new GameMetadataApplyRequest { Token = preview.Token!, Fields = ["hero"] });

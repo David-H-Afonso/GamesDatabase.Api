@@ -201,7 +201,7 @@ public sealed class GameArtworkProviderTests
         }));
         using var cache = new MemoryCache(new MemoryCacheOptions()); var edition = Edition("Verified game"); edition.Identity.Source = "steam"; edition.Identity.SteamAppId = appId;
 
-        var result = await Provider(http, cache, "SYNTHETIC_KEY_NOT_A_REAL_CREDENTIAL").LookupAsync([edition], ["logo"], default);
+        var result = await Provider(http, cache, "SYNTHETIC_KEY_NOT_A_REAL_CREDENTIAL").LookupAsync([edition], ["logo"], default, selectedProvider: "steamgriddb");
 
         var source = Assert.Single(result.Sources); Assert.Equal(steamGridDbId, source.Identity.SteamGridDbId);
         Assert.Empty(result.Matches); Assert.Contains($"/api/v2/games/steam/{appId}", paths);
@@ -273,7 +273,7 @@ public sealed class GameArtworkProviderTests
         const string sony = "https://image.api.playstation.com/vulcan/ap/rnd/202505/0616/abcdef0123456789.jpg";
         using var http = new HttpClient(new Handler((request, _) => Task.FromResult(request.RequestUri!.Host == "gamesdb.launchbox-app.com" ? Html("<div id='cardsContainer'></div>") : Image(1920, 1080)))); using var cache = new MemoryCache(new MemoryCacheOptions());
         var edition = Edition("Grand Theft Auto VI", 2026, "PS5"); edition.Identity.Source = "dekudeals"; edition.Identity.Url = "https://www.dekudeals.com/items/grand-theft-auto-vi"; edition.ArtworkCandidates["hero"] = sony;
-        var result = Assert.Single((await Provider(http, cache).LookupAsync([edition], ["hero"], default)).Sources); Assert.Equal(sony, result.Fields["hero"]); Assert.Equal("dekudeals", result.Identity.Source); Assert.Single(result.Fields);
+        var result = Assert.Single((await Provider(http, cache).LookupAsync([edition], ["hero"], default, selectedProvider: "official")).Sources); Assert.Equal(sony, result.Fields["hero"]); Assert.Equal("dekudeals", result.Identity.Source); Assert.Single(result.Fields);
     }
 
     [Theory]

@@ -15,6 +15,8 @@ public sealed class GameMetadataLookupRequest
     public string? DekuDealsSlug { get; set; }
     public int? LaunchBoxId { get; set; }
     public int? SteamGridDbId { get; set; }
+    /// <summary>Explicit image source for a manual review; null preserves automatic batch selection.</summary>
+    public string? ArtworkProvider { get; set; }
     public bool BestMatch { get; set; }
 }
 public sealed class GameMetadataIdentityDto

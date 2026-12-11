@@ -42,11 +42,19 @@ public sealed class MetadataEditionIntegrationTests(GamesDatabaseApiFactory fact
         public int Reads { get; private set; }
         public GameMetadataIdentityDto? Edition { get; private set; }
         public int? SelectedSteamGridDbId { get; private set; }
+        public string? SelectedProvider { get; private set; }
         public List<string> Fields { get; private set; } = [];
-        public Task<GameArtworkLookup> LookupAsync(IReadOnlyList<PublicGameMetadata> evidence, IReadOnlyCollection<string> fields, CancellationToken token, bool forceRefresh = false, int? selectedLaunchBoxId = null, int? selectedSteamGridDbId = null)
+        public Task<GameArtworkLookup> LookupAsync(IReadOnlyList<PublicGameMetadata> evidence, IReadOnlyCollection<string> fields, CancellationToken token, bool forceRefresh = false, int? selectedLaunchBoxId = null, int? selectedSteamGridDbId = null, string? selectedProvider = null)
         {
-            Reads++; Edition = evidence[0].Identity; SelectedSteamGridDbId = selectedSteamGridDbId; Fields = fields.ToList();
-            var source = new PublicGameMetadata { Identity = new() { Source = "launchbox", Name = Edition.Name, LaunchBoxId = 10, Url = "https://gamesdb.launchbox-app.com/games/details/10-verified-edition", ReleaseYear = Edition.ReleaseYear, Platforms = Edition.Platforms } };
+            Reads++; Edition = evidence[0].Identity; SelectedSteamGridDbId = selectedSteamGridDbId; SelectedProvider = selectedProvider; Fields = fields.ToList();
+            var source = new PublicGameMetadata
+            {
+                Identity = selectedProvider == "steamgriddb"
+                    ? new() { Source = "steamgriddb", Name = Edition.Name, SteamGridDbId = selectedSteamGridDbId ?? 456, Url = $"https://www.steamgriddb.com/game/{selectedSteamGridDbId ?? 456}", ReleaseYear = Edition.ReleaseYear, Platforms = Edition.Platforms }
+                    : selectedProvider == "official"
+                        ? new() { Source = "dekudeals", Name = Edition.Name, DekuDealsSlug = "verified-edition", Url = "https://www.dekudeals.com/items/verified-edition", ReleaseYear = Edition.ReleaseYear, Platforms = Edition.Platforms }
+                        : new() { Source = "launchbox", Name = Edition.Name, LaunchBoxId = 10, Url = "https://gamesdb.launchbox-app.com/games/details/10-verified-edition", ReleaseYear = Edition.ReleaseYear, Platforms = Edition.Platforms }
+            };
             var index = 1;
             foreach (var role in fields) source.Fields[role] = $"https://images.launchbox-app.com/{index++:00000000}-1111-4111-8111-111111111111.png";
             // An artwork provider cannot smuggle catalog/critic mutations into its
@@ -124,6 +132,91 @@ public sealed class MetadataEditionIntegrationTests(GamesDatabaseApiFactory fact
         Assert.Equal(456, artwork.SelectedSteamGridDbId);
         using var rejected = await owner.Client.PostAsJsonAsync($"/api/games/{owner.Id}/metadata/preview", new GameMetadataLookupRequest { ReviewVersion = 2, LaunchBoxId = 10, SteamGridDbId = 456 });
         Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+    }
+
+    [Fact]
+    public async Task Explicit_Steam_artwork_uses_only_Steam_images_and_never_queries_the_artwork_catalog()
+    {
+        const int appId = 100;
+        const string steamLogo = "https://shared.akamai.steamstatic.com/community_assets/images/apps/100/0123456789abcdef0123456789abcdef.jpg";
+        const string steamHero = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/100/library_hero_2x.jpg?t=12345";
+        const string steamCover = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/100/library_600x900_2x.jpg?t=12345";
+        var steam = new PublicGameMetadata
+        {
+            Identity = new() { Source = "steam", SteamAppId = appId, Name = "Verified fixture title", Url = $"https://store.steampowered.com/app/{appId}/" },
+            Fields = new() { ["logo"] = steamLogo, ["hero"] = steamHero, ["cover"] = steamCover }
+        };
+        var facts = new Facts { Steam = steam };
+        var artwork = new Artwork();
+        using var host = Host(facts, new Supplemental(Deku(steam.Identity.Name, 2026, "PC")), artwork);
+        var owner = await Seed(host.Services, host.CreateClient(), steam.Identity.Name, steamAppId: appId);
+
+        var preview = await Preview(owner, new() { ReviewVersion = 2, Overwrite = true, IncludeCritic = false, IncludeDurations = false, ArtworkProvider = "steam" });
+
+        Assert.Equal(0, artwork.Reads);
+        Assert.Equal(steamLogo, Assert.Single(preview.Fields, field => field.Field == "logo").Value.GetString());
+        Assert.Equal(steamHero, Assert.Single(preview.Fields, field => field.Field == "hero").Value.GetString());
+        Assert.Equal(steamCover, Assert.Single(preview.Fields, field => field.Field == "cover").Value.GetString());
+        Assert.All(preview.Fields.Where(field => field.Field is "logo" or "hero" or "cover"), field => Assert.Equal("steam", field.Source));
+    }
+
+    [Fact]
+    public async Task Steam_artwork_is_rejected_without_a_linked_or_explicit_App_ID()
+    {
+        var facts = new Facts { Items = [Wiki("Unlinked fixture title", "Q12345", 2026, "PC")] };
+        var artwork = new Artwork();
+        using var host = Host(facts, new Supplemental(Deku("Unlinked fixture title", 2026, "PC")), artwork);
+        var owner = await Seed(host.Services, host.CreateClient(), "Unlinked fixture title");
+
+        using var response = await owner.Client.PostAsJsonAsync($"/api/games/{owner.Id}/metadata/preview", new GameMetadataLookupRequest { ReviewVersion = 2, ArtworkProvider = "steam" });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(0, artwork.Reads);
+    }
+
+    [Fact]
+    public async Task SteamGridDB_choice_is_forwarded_and_cannot_be_replaced_by_Steam_or_another_catalog()
+    {
+        const string name = "Verified fixture title";
+        var facts = new Facts { Items = [Wiki(name, "Q12345", 2026, "PC")] };
+        var artwork = new Artwork();
+        using var host = Host(facts, new Supplemental(Deku(name, 2026, "PC")), artwork);
+        var owner = await Seed(host.Services, host.CreateClient(), name, steamAppId: 100);
+
+        var preview = await Preview(owner, new() { ReviewVersion = 2, Overwrite = true, IncludeCritic = false, IncludeDurations = false, ArtworkProvider = "steamgriddb", SteamGridDbId = 456 });
+
+        Assert.Equal("steamgriddb", artwork.SelectedProvider);
+        Assert.Equal(456, artwork.SelectedSteamGridDbId);
+        Assert.All(preview.Fields.Where(field => field.Field is "logo" or "hero" or "cover"), field => Assert.Equal("steamgriddb", field.Source));
+    }
+
+    [Fact]
+    public async Task Official_catalog_choice_does_not_leak_linked_Steam_artwork()
+    {
+        const int appId = 100;
+        const string name = "Verified fixture title";
+        var facts = new Facts
+        {
+            Steam = new()
+            {
+                Identity = new() { Source = "steam", SteamAppId = appId, Name = name, Url = $"https://store.steampowered.com/app/{appId}/" },
+                Fields = new()
+                {
+                    ["logo"] = "https://shared.akamai.steamstatic.com/community_assets/images/apps/100/0123456789abcdef0123456789abcdef.jpg",
+                    ["hero"] = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/100/library_hero_2x.jpg?t=12345",
+                    ["cover"] = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/100/library_600x900_2x.jpg?t=12345"
+                }
+            }
+        };
+        var artwork = new Artwork();
+        using var host = Host(facts, new Supplemental(Deku(name, 2026, "PC")), artwork);
+        var owner = await Seed(host.Services, host.CreateClient(), name, steamAppId: appId);
+
+        var preview = await Preview(owner, new() { ReviewVersion = 2, Overwrite = true, IncludeCritic = false, IncludeDurations = false, ArtworkProvider = "official" });
+
+        Assert.Equal("official", artwork.SelectedProvider);
+        Assert.Equal(3, preview.Fields.Count(field => field.Field is "logo" or "hero" or "cover"));
+        Assert.All(preview.Fields.Where(field => field.Field is "logo" or "hero" or "cover"), field => Assert.Equal("dekudeals", field.Source));
     }
 
     [Fact]

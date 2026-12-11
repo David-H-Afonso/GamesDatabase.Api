@@ -143,12 +143,12 @@ public sealed partial class GameArtworkProvider(IHttpClientFactory clients, IMem
         return bestUrl;
     }
 
-    public async Task<GameArtworkLookup> LookupAsync(IReadOnlyList<PublicGameMetadata> editionSources, IReadOnlyCollection<string> fields, CancellationToken cancellationToken, bool forceRefresh = false, int? selectedLaunchBoxId = null, int? selectedSteamGridDbId = null)
+    public async Task<GameArtworkLookup> LookupAsync(IReadOnlyList<PublicGameMetadata> editionSources, IReadOnlyCollection<string> fields, CancellationToken cancellationToken, bool forceRefresh = false, int? selectedLaunchBoxId = null, int? selectedSteamGridDbId = null, string? selectedProvider = null)
     {
         var search = new ArtworkSearch(forceRefresh, cancellationToken);
         var result = search.Result;
         var requested = fields.Where(Roles.Contains).ToHashSet(StringComparer.Ordinal);
-        if (editionSources.Count == 0 || requested.Count == 0) return result;
+        if (editionSources.Count == 0 || requested.Count == 0 || selectedProvider is not (null or "steamgriddb" or "launchbox" or "official")) return result;
         var identity = editionSources[0].Identity;
         var edition = new GameMetadataIdentityDto { Name = identity.Name, SteamAppId = identity.SteamAppId,
             ReleaseYear = editionSources.Select(source => source.Identity.ReleaseYear).FirstOrDefault(year => year.HasValue),
@@ -159,13 +159,13 @@ public sealed partial class GameArtworkProvider(IHttpClientFactory clients, IMem
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(8));
         var token = deadline.Token;
-        if (requested.Contains("cover") && steam?.Fields.GetValueOrDefault("cover") is string steamCover && PublicArtworkUrl.Valid(steamCover))
+        if (selectedProvider is null && requested.Contains("cover") && steam?.Fields.GetValueOrDefault("cover") is string steamCover && PublicArtworkUrl.Valid(steamCover))
         {
             var reference = await MeasureAsync(steamCover, "cover", search, token);
             if (reference is not null) search.References["cover"] = reference;
             else remaining.Remove("cover"); // Keep the published cover when we cannot verify an upgrade.
         }
-        if (requested.Contains("logo") && steam?.Fields.GetValueOrDefault("logo") is string steamLogo
+        if (selectedProvider is null && requested.Contains("logo") && steam?.Fields.GetValueOrDefault("logo") is string steamLogo
             && PublicArtworkUrl.Valid(steamLogo) && !PublicArtworkUrl.IsSteamCommunityIcon(steamLogo)
             && await MeasureAsync(steamLogo, "logo", search, token) is { } referenceLogo)
             search.References["logo"] = referenceLogo;
@@ -193,22 +193,29 @@ public sealed partial class GameArtworkProvider(IHttpClientFactory clients, IMem
         }
         // An explicit artwork identity is a choice, not a request to prefer a
         // similarly named result from another artwork catalog.
-        if (selectedLaunchBoxId is null) await Attempt(() => SteamGridDbAsync(edition, remaining, search, token, selectedSteamGridDbId), selectedSteamGridDbId.HasValue);
-        if (selectedSteamGridDbId is null)
+        var steamGridDbOnly = selectedProvider == "steamgriddb";
+        var launchBoxOnly = selectedProvider == "launchbox";
+        var officialOnly = selectedProvider == "official";
+        if (!officialOnly && !launchBoxOnly && selectedLaunchBoxId is null)
+            await Attempt(() => SteamGridDbAsync(edition, remaining, search, token, selectedSteamGridDbId), selectedSteamGridDbId.HasValue);
+        if ((selectedProvider is null || launchBoxOnly) && selectedSteamGridDbId is null)
             await Attempt(() => LaunchBoxAsync(edition, remaining, search, selectedLaunchBoxId, token), selectedLaunchBoxId.HasValue);
-        await Attempt(() => NintendoAsync(editionSources, edition, remaining, search, token));
-        foreach (var source in editionSources)
+        if (!steamGridDbOnly && !launchBoxOnly)
         {
-            if (source.CommonsLogo is { } file && remaining.Contains("logo"))
-                await Attempt(() => CommonsAsync(source, file, search, token));
-            if (source.ArtworkCandidates.Count == 0) continue;
-            await Attempt(async () =>
+            await Attempt(() => NintendoAsync(editionSources, edition, remaining, search, token));
+            foreach (var source in editionSources)
             {
-                var verified = new PublicGameMetadata { Identity = source.Identity };
-                foreach (var (role, url) in source.ArtworkCandidates.Where(pair => remaining.Contains(pair.Key)))
-                    if (await BestImageAsync([url], role, search, token) is { } best) verified.Fields[role] = best;
-                return verified;
-            });
+                if (source.CommonsLogo is { } file && remaining.Contains("logo"))
+                    await Attempt(() => CommonsAsync(source, file, search, token));
+                if (source.ArtworkCandidates.Count == 0) continue;
+                await Attempt(async () =>
+                {
+                    var verified = new PublicGameMetadata { Identity = source.Identity };
+                    foreach (var (role, url) in source.ArtworkCandidates.Where(pair => remaining.Contains(pair.Key)))
+                        if (await BestImageAsync([url], role, search, token) is { } best) verified.Fields[role] = best;
+                    return verified;
+                });
+            }
         }
         foreach (var group in winners.GroupBy(pair => pair.Value.Identity))
             result.Sources.Add(new() { Identity = group.Key, Fields = group.ToDictionary(pair => pair.Key, pair => (object)pair.Value.Url) });
