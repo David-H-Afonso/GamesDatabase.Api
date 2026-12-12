@@ -154,6 +154,49 @@ public sealed class PlaylistTemplateRulesTests(GamesDatabaseApiFactory factory) 
     }
 
     [Fact]
+    public async Task Played_year_includes_starts_finishes_and_replays_regardless_of_release_date()
+    {
+        await factory.EnsureSeededAsync();
+        await using var scope = factory.Services.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<GamesDbContext>();
+        var owner = await context.Games.SingleAsync(game => game.Id == factory.UserAGameId);
+        var prefix = "Played year " + Guid.NewGuid().ToString("N");
+        Game New(string label, string? started, string? finished, int? grade) => new()
+        {
+            UserId = owner.UserId, StatusId = owner.StatusId, Name = $"{prefix} {label}",
+            Released = "2001-01-01", Started = started, Finished = finished, Grade = grade
+        };
+        var start = New("started", "2025-01-01", null, null);
+        var finish = New("finished", "2024-12-01", "2025-04-04", 95);
+        var replay = New("replay", "2024-01-01", "2024-02-01", 50);
+        var outside = New("outside", "2024-01-01", "2024-02-01", 100);
+        outside.Released = "2025-01-01";
+        var type = new GameReplayType { UserId = owner.UserId, Name = prefix };
+        context.Games.AddRange(start, finish, replay, outside);
+        context.GameReplayTypes.Add(type);
+        await context.SaveChangesAsync();
+        context.GameReplays.Add(new()
+        {
+            UserId = owner.UserId, GameId = replay.Id, ReplayTypeId = type.Id,
+            Started = "2025-11-01", Finished = "2025-12-31", Grade = 85
+        });
+        await context.SaveChangesAsync();
+
+        var service = scope.ServiceProvider.GetRequiredService<IPlaylistService>();
+        var rules = new PlaylistRulesDto { PlayedYear = 2025, SortBy = "EffectivePlayedDate", SortDescending = true, Search = prefix };
+        var created = await service.CreatePlaylistAsync(new() { Name = prefix, IsAutomatic = true, Rules = rules }, owner.UserId);
+        Assert.Equal(new[] { replay.Id, finish.Id, start.Id }, created.Data!.Items.Select(item => item.GameId));
+
+        rules.SortBy = "EffectiveGrade";
+        var preview = await service.PreviewAsync(new() { Rules = rules }, owner.UserId);
+        Assert.Equal(new[] { finish.Id, replay.Id, start.Id }, preview.Data!.Games.Select(game => game.Id));
+
+        rules.PlayedYear = 2024;
+        var otherYear = await service.PreviewAsync(new() { Rules = rules }, owner.UserId);
+        Assert.Equal(new[] { outside.Id, finish.Id, replay.Id }, otherYear.Data!.Games.Select(game => game.Id));
+    }
+
+    [Fact]
     public async Task Playing_rule_follows_the_semantic_role_not_its_name_or_focus_and_does_not_expand_when_missing()
     {
         await factory.EnsureSeededAsync();

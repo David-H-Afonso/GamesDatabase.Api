@@ -99,6 +99,7 @@ public sealed class PlaylistRulesDto
     public bool UpcomingReleases { get; set; }
     public string? ReleaseTimeZone { get; set; }
     public int? GotyYear { get; set; }
+    public int? PlayedYear { get; set; }
     public int? MinGrade { get; set; }
     public int? MaxGrade { get; set; }
     public int? MinCritic { get; set; }
