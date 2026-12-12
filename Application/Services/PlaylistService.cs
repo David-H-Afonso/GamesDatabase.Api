@@ -342,6 +342,8 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
         var playlist = await PlaylistQuery().FirstOrDefaultAsync(item => item.Id == id && item.UserId == userId);
         if (playlist is null) return CatalogServiceResult<PlaylistTransferDto>.NotFoundResult("Playlist no encontrada.");
 
+        await HydrateAutomaticItemsAsync(playlist, userId);
+
         var transfer = new PlaylistTransferDto
         {
             MaxLength = playlist.MaxLength,

@@ -208,6 +208,44 @@ public sealed class PlaylistIntegrationTests : IClassFixture<GamesDatabaseApiFac
     }
 
     [Fact]
+    public async Task Automatic_playlist_json_exports_the_visible_games_in_order_and_imports_as_manual()
+    {
+        var client = await CreateClientAsync("HouseholdUserA");
+        var first = await CreateGameAsync(client, "Snapshot A");
+        var second = await CreateGameAsync(client, "Snapshot B");
+        var overCapacity = await CreateGameAsync(client, "Snapshot C");
+        var excluded = await CreateGameAsync(client, "Snapshot D");
+        var created = await client.PostAsJsonAsync("/api/playlists", new PlaylistCreateDto
+        {
+            Name = "Automatic snapshot",
+            IsAutomatic = true,
+            MaxLength = 2,
+            Rules = new PlaylistRulesDto
+            {
+                Search = "Snapshot",
+                SortBy = "Name",
+                OrderedGameIds = [excluded.Id, second.Id, first.Id, overCapacity.Id],
+                ExcludedGameIds = [excluded.Id]
+            }
+        });
+        created.EnsureSuccessStatusCode();
+        var source = (await created.Content.ReadFromJsonAsync<PlaylistDto>())!;
+
+        var byId = (await client.GetFromJsonAsync<PlaylistTransferDto>($"/api/playlists/{source.Id}/export?reference=Id"))!;
+        Assert.Equal(new int?[] { second.Id, first.Id }, byId.Games.Select(game => game.GameId));
+        var byName = (await client.GetFromJsonAsync<PlaylistTransferDto>($"/api/playlists/{source.Id}/export?reference=Name"))!;
+        Assert.Equal(new[] { second.Name, first.Name }, byName.Games.Select(game => game.Name));
+
+        byName.Name = "Manual snapshot";
+        var imported = await client.PostAsJsonAsync("/api/playlists/import", byName);
+        imported.EnsureSuccessStatusCode();
+        var copy = (await imported.Content.ReadFromJsonAsync<PlaylistDto>())!;
+        Assert.False(copy.IsAutomatic);
+        Assert.Equal(new[] { second.Id, first.Id }, copy.Items.Select(item => item.GameId));
+        Assert.True((await client.GetFromJsonAsync<PlaylistDto>($"/api/playlists/{source.Id}"))!.IsAutomatic);
+    }
+
+    [Fact]
     public async Task Automatic_list_add_validates_rules_before_changing_status_and_supports_exclusion()
     {
         var client = await CreateClientAsync("HouseholdUserA");
