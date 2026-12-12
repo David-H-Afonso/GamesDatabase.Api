@@ -75,7 +75,7 @@ public sealed class PlaylistTemplateRulesTests(GamesDatabaseApiFactory factory) 
         await context.SaveChangesAsync();
         var clock = new Clock(DateTimeOffset.Parse("2026-11-25T10:30:00Z"));
         var games = scope.ServiceProvider.GetRequiredService<IGameService>();
-        var service = new PlaylistService(context, games, clock);
+        var service = new PlaylistService(context, games, new ViewFilterService(), clock);
         var rules = new PlaylistRulesDto { Search = prefix, UpcomingReleases = true, ReleaseTimeZone = "Pacific/Kiritimati", SortBy = "Released" };
         var preview = await service.PreviewAsync(new() { Rules = rules, PreviewCount = 1 }, owner.UserId);
         Assert.True(preview.Success);
@@ -111,6 +111,49 @@ public sealed class PlaylistTemplateRulesTests(GamesDatabaseApiFactory factory) 
     }
 
     [Fact]
+    public async Task Goty_uses_view_eligibility_and_replay_grade_in_preview_saved_playlist_and_export()
+    {
+        await factory.EnsureSeededAsync();
+        await using var scope = factory.Services.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<GamesDbContext>();
+        var owner = await context.Games.SingleAsync(game => game.Id == factory.UserAGameId);
+        var prefix = "GOTY template " + Guid.NewGuid().ToString("N");
+        Game New(string label, string released, string? started, int grade) => new()
+        {
+            UserId = owner.UserId, StatusId = owner.StatusId, Name = $"{prefix} {label}", Released = released, Started = started, Grade = grade
+        };
+        var replay = New("replay", "2020-05-01", "2020-06-01", 50);
+        var alpha = New("alpha", "2025-01-01", "2025-12-31", 90);
+        var beta = New("beta", "2025-12-31", null, 90);
+        beta.Finished = "2025-12-31";
+        var notPlayed = New("not played", "2025-01-01", null, 100);
+        var oldRelease = New("old release", "2023-01-01", "2025-06-01", 100);
+        var type = new GameReplayType { UserId = owner.UserId, Name = prefix };
+        context.Games.AddRange(replay, beta, alpha, notPlayed, oldRelease);
+        context.GameReplayTypes.Add(type);
+        await context.SaveChangesAsync();
+        context.GameReplays.AddRange(
+            new() { UserId = owner.UserId, GameId = replay.Id, ReplayTypeId = type.Id, Released = "2025-04-01", Started = "2025-04-02", Grade = 95 },
+            new() { UserId = owner.UserId, GameId = alpha.Id, ReplayTypeId = type.Id, Released = "2026-04-01", Started = "2026-04-02", Grade = 100 });
+        await context.SaveChangesAsync();
+
+        var service = scope.ServiceProvider.GetRequiredService<IPlaylistService>();
+        var rules = new PlaylistRulesDto { GotyYear = 2025, SortBy = "EffectiveGrade", SortDescending = true, Search = prefix };
+        var expected = new[] { replay.Id, alpha.Id, beta.Id };
+        var preview = await service.PreviewAsync(new() { Rules = rules }, owner.UserId);
+        Assert.Equal(expected, preview.Data!.Games.Select(game => game.Id));
+        var created = await service.CreatePlaylistAsync(new() { Name = prefix, IsAutomatic = true, Rules = rules }, owner.UserId);
+        Assert.Equal(expected, created.Data!.Items.Select(item => item.GameId));
+        var export = await service.ExportPlaylistAsync(created.Data.Id, PlaylistExportReference.Id, owner.UserId);
+        Assert.Equal(expected.Select(id => (int?)id), export.Data!.Games.Select(game => game.GameId));
+
+        notPlayed.Started = "2025-05-01";
+        await context.SaveChangesAsync();
+        var updated = await service.GetPlaylistByIdAsync(created.Data.Id, owner.UserId);
+        Assert.Equal(new[] { notPlayed.Id, replay.Id, alpha.Id, beta.Id }, updated!.Items.Select(item => item.GameId));
+    }
+
+    [Fact]
     public async Task Playing_rule_follows_the_semantic_role_not_its_name_or_focus_and_does_not_expand_when_missing()
     {
         await factory.EnsureSeededAsync();
@@ -127,7 +170,7 @@ public sealed class PlaylistTemplateRulesTests(GamesDatabaseApiFactory factory) 
         context.Games.AddRange(playing, notPlaying);
         await context.SaveChangesAsync();
         var games = scope.ServiceProvider.GetRequiredService<IGameService>();
-        var service = new PlaylistService(context, games);
+        var service = new PlaylistService(context, games, new ViewFilterService());
         var rules = new PlaylistRulesDto { Search = prefix, PlayingNow = true, MinGrade = 90, SortBy = "Name" };
         var created = await service.CreatePlaylistAsync(new() { Name = prefix, IsAutomatic = true, Rules = rules }, owner.UserId);
         Assert.Equal(playing.Id, Assert.Single(created.Data!.Items).GameId);

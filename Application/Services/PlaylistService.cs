@@ -11,7 +11,7 @@ using System.Text.RegularExpressions;
 
 namespace GamesDatabase.Api.Application.Services;
 
-public sealed class PlaylistService(GamesDbContext context, IGameService gameService, TimeProvider? timeProvider = null) : IPlaylistService
+public sealed class PlaylistService(GamesDbContext context, IGameService gameService, IViewFilterService viewFilters, TimeProvider? timeProvider = null) : IPlaylistService
 {
     public async Task<IEnumerable<PlaylistGroupDto>> GetGroupsAsync(int userId) => await context.Set<PlaylistGroup>()
         .Where(group => group.UserId == userId).OrderBy(group => group.SortOrder).ThenBy(group => group.Id)
@@ -449,6 +449,7 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
     {
         if (NameSearchMatching.Validate(rules.NameSearch) is { } nameError) return nameError;
         if (rules.UpcomingReleases && ReleaseDateMatching.FindTimeZone(rules.ReleaseTimeZone) is null) return "Upcoming releases require a supported releaseTimeZone.";
+        if (rules.GotyYear is < 1900 or > 2100) return "GOTY year must be between 1900 and 2100.";
         if (rules.StatusIds is null || rules.PlatformIds is null || rules.PlayedStatusIds is null || rules.OrderedGameIds is null || rules.StatusPriorityIds is null || rules.ExcludedGameIds is null) return "Rule ID lists cannot be null.";
         if (rules.StatusIds.Concat(rules.PlatformIds).Concat(rules.PlayedStatusIds).Concat(rules.OrderedGameIds).Concat(rules.StatusPriorityIds).Concat(rules.ExcludedGameIds).Any(id => id <= 0)) return "Rule IDs must be positive.";
         if (rules.Limit is <= 0 || rules.Search?.Length > 250 || string.IsNullOrWhiteSpace(rules.SortBy)) return "Invalid rule search, sort or limit.";
@@ -488,8 +489,10 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
     {
         if (!playlist.IsAutomatic) return;
         var rules = ReadRules(playlist);
-        var games = await AutomaticQuery(rules, userId).ToListAsync();
-        IEnumerable<Game> ordered = rules.SortBy.ToLowerInvariant() switch
+        var sortBy = rules.SortBy.ToLowerInvariant();
+        var useGotyOrder = rules.GotyYear.HasValue && sortBy == "effectivegrade";
+        var games = await AutomaticQuery(rules, userId, useGotyOrder).ToListAsync();
+        IEnumerable<Game> ordered = sortBy switch
         {
             "name" => games.OrderBy(game => game.Name),
             "grade" => games.OrderBy(game => game.Grade),
@@ -498,9 +501,10 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
             "score" => games.OrderBy(game => game.Score),
             "released" => games.OrderBy(game => game.Released),
             "updated" => games.OrderBy(game => game.UpdatedAt),
+            "effectivegrade" when useGotyOrder => games,
             _ => games.OrderBy(game => game.Id)
         };
-        if (rules.SortDescending) ordered = ordered.Reverse();
+        if (rules.SortDescending && !useGotyOrder) ordered = ordered.Reverse();
         // Stable ordering retains the configured base sort for newly matching games.
         if (rules.OrderedGameIds.Count > 0)
             ordered = ordered.OrderBy(game => rules.OrderedGameIds.Contains(game.Id) ? rules.OrderedGameIds.IndexOf(game.Id) : int.MaxValue);
@@ -518,7 +522,7 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
         ? new PlaylistRulesDto()
         : JsonSerializer.Deserialize<PlaylistRulesDto>(playlist.RulesJson) ?? new PlaylistRulesDto();
 
-    private IQueryable<Game> AutomaticQuery(PlaylistRulesDto rules, int userId)
+    private IQueryable<Game> AutomaticQuery(PlaylistRulesDto rules, int userId, bool useGotyOrder = false)
     {
         var query = context.Games.AsNoTracking()
             .Include(game => game.Status)
@@ -556,7 +560,41 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
             query = query.Where(game => ReleaseDateMatching.OnOrAfter(game.Released, today));
         }
         if (rules.HasSteam.HasValue) query = rules.HasSteam.Value ? query.Where(game => game.SteamAppId.HasValue) : query.Where(game => !game.SteamAppId.HasValue);
+        if (rules.GotyYear is int year) query = viewFilters.ApplyFilters(query, GotyViewConfiguration(year, useGotyOrder, rules.SortDescending), userId);
         return SteamAchievementProgress.ApplyFilters(query, context, userId, rules.FullCompletion, rules.AllAchievements);
+    }
+
+    // Match the GOTY view template, including the replay filters used for EffectiveGrade.
+    private static ViewConfiguration GotyViewConfiguration(int year, bool sort, bool descending)
+    {
+        var start = $"{year:D4}-01-01";
+        var end = $"{year:D4}-12-31";
+        ViewFilter DuringYear(FilterField field) => new() { Field = field, Operator = FilterOperator.Between, Value = start, SecondValue = end };
+        return new()
+        {
+            FilterGroups =
+            [
+                new() { CombineWith = FilterLogic.Or, Filters = [DuringYear(FilterField.Released), DuringYear(FilterField.ReplayReleased)] },
+                new()
+                {
+                    CombineWith = FilterLogic.Or,
+                    Filters =
+                    [
+                        new() { Field = FilterField.Started, Operator = FilterOperator.LessThanOrEqual, Value = end },
+                        DuringYear(FilterField.Finished),
+                        DuringYear(FilterField.ReplayStarted),
+                        DuringYear(FilterField.ReplayFinished)
+                    ]
+                }
+            ],
+            Sorting = sort
+                ?
+                [
+                    new() { Field = SortField.EffectiveGrade, Direction = descending ? SortDirection.Descending : SortDirection.Ascending, Order = 1 },
+                    new() { Field = SortField.Name, Direction = SortDirection.Ascending, Order = 2 }
+                ]
+                : []
+        };
     }
 
     private async Task NormalizePlaylistOrdersAsync(int userId)
