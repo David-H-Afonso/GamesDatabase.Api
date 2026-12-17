@@ -1437,7 +1437,11 @@ exports include `PlaylistMaxLength`; old CSVs preserve existing capacity.
 New and migrated manual Focus lists default to four (no items are removed).
 
 Automatic playlist `rules` additionally accept `groupByStatus` (default false),
-`statusPriorityIds` (ordered status IDs) and `excludedGameIds` (explicit exclusions).
+`statusPriorityIds` (ordered status IDs), `excludedGameIds` (explicit exclusions) and
+`releaseYear` (1900–2100; valid stored release dates only, mutually exclusive with
+`gotyYear`/`playedYear`). `sortBy` also accepts `Metacritic` and `Steam`: games carrying
+that rating source (`Metacritic`/empty/null or `SteamDB` respectively) are ranked first
+by `Critic` descending (or ascending), followed by unranked games in name/ID order.
 Base sorting is applied first, followed by stable `orderedGameIds` overrides;
 when grouping is enabled, status priority is applied last. Limits are applied
 after ordering. New matches preserve the configured base sort. Clear

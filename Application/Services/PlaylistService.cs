@@ -449,8 +449,8 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
     {
         if (NameSearchMatching.Validate(rules.NameSearch) is { } nameError) return nameError;
         if (rules.UpcomingReleases && ReleaseDateMatching.FindTimeZone(rules.ReleaseTimeZone) is null) return "Upcoming releases require a supported releaseTimeZone.";
-        if (rules.GotyYear is < 1900 or > 2100 || rules.PlayedYear is < 1900 or > 2100) return "Playlist year must be between 1900 and 2100.";
-        if (rules.GotyYear.HasValue && rules.PlayedYear.HasValue) return "Choose either a GOTY year or a played year.";
+        if (rules.GotyYear is < 1900 or > 2100 || rules.PlayedYear is < 1900 or > 2100 || rules.ReleaseYear is < 1900 or > 2100) return "Playlist year must be between 1900 and 2100.";
+        if ((rules.GotyYear.HasValue ? 1 : 0) + (rules.PlayedYear.HasValue ? 1 : 0) + (rules.ReleaseYear.HasValue ? 1 : 0) > 1) return "Choose either a GOTY year, a played year or a release year.";
         if (rules.StatusIds is null || rules.PlatformIds is null || rules.PlayedStatusIds is null || rules.OrderedGameIds is null || rules.StatusPriorityIds is null || rules.ExcludedGameIds is null) return "Rule ID lists cannot be null.";
         if (rules.StatusIds.Concat(rules.PlatformIds).Concat(rules.PlayedStatusIds).Concat(rules.OrderedGameIds).Concat(rules.StatusPriorityIds).Concat(rules.ExcludedGameIds).Any(id => id <= 0)) return "Rule IDs must be positive.";
         if (rules.Limit is <= 0 || rules.Search?.Length > 250 || string.IsNullOrWhiteSpace(rules.SortBy)) return "Invalid rule search, sort or limit.";
@@ -497,19 +497,23 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
             "effectiveplayeddate" when rules.PlayedYear.HasValue => SortField.EffectiveFinished,
             _ => (SortField?)null
         };
-        var games = await AutomaticQuery(rules, userId, viewSort).ToListAsync();
+        // Owned game IDs are the playlist identity; overlapping or duplicate rows
+        // must never produce the same PlaylistItem twice (shared titles stay distinct).
+        var games = (await AutomaticQuery(rules, userId, viewSort).ToListAsync()).DistinctBy(game => game.Id).ToList();
         IEnumerable<Game> ordered = viewSort.HasValue ? games : sortBy switch
         {
             "name" => games.OrderBy(game => game.Name),
             "grade" => games.OrderBy(game => game.Grade),
             "critic" => games.OrderBy(game => game.Critic),
+            "metacritic" => OrderByProviderRating(games, "Metacritic", rules.SortDescending),
+            "steam" => OrderByProviderRating(games, "SteamDB", rules.SortDescending),
             "story" => games.OrderBy(game => game.Story),
             "score" => games.OrderBy(game => game.Score),
             "released" => games.OrderBy(game => game.Released),
             "updated" => games.OrderBy(game => game.UpdatedAt),
             _ => games.OrderBy(game => game.Id)
         };
-        if (rules.SortDescending && !viewSort.HasValue) ordered = ordered.Reverse();
+        if (rules.SortDescending && !viewSort.HasValue && sortBy is not ("metacritic" or "steam")) ordered = ordered.Reverse();
         // Stable ordering retains the configured base sort for newly matching games.
         if (rules.OrderedGameIds.Count > 0)
             ordered = ordered.OrderBy(game => rules.OrderedGameIds.Contains(game.Id) ? rules.OrderedGameIds.IndexOf(game.Id) : int.MaxValue);
@@ -521,6 +525,24 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
         if (rules.Limit is > 0) ordered = ordered.Take(rules.Limit.Value);
         if (playlist.MaxLength is > 0) ordered = ordered.Take(playlist.MaxLength.Value);
         playlist.Items = ordered.Select((game, position) => new PlaylistItem { Id = game.Id, PlaylistId = playlist.Id, GameId = game.Id, Position = position, Game = game, Playlist = playlist }).ToList();
+    }
+
+    // Games carrying the selected rating source are ranked first; games with another
+    // source or no score remain in the playlist, after the ranked block by name.
+    private static IEnumerable<Game> OrderByProviderRating(IEnumerable<Game> games, string targetProvider, bool descending)
+    {
+        static string ResolveProvider(Game game) => string.IsNullOrWhiteSpace(game.CriticProvider) ? "Metacritic" : game.CriticProvider.Trim();
+        bool IsRanked(Game game) => game.Critic.HasValue && string.Equals(ResolveProvider(game), targetProvider, StringComparison.OrdinalIgnoreCase);
+        var ranked = games.Where(IsRanked);
+        var orderedRanked = descending
+            ? ranked.OrderByDescending(game => game.Critic!.Value)
+            : ranked.OrderBy(game => game.Critic!.Value);
+        return orderedRanked
+            .ThenBy(game => game.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(game => game.Id)
+            .Concat(games.Where(game => !IsRanked(game))
+                .OrderBy(game => game.Name, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(game => game.Id));
     }
 
     private static PlaylistRulesDto ReadRules(Playlist playlist) => string.IsNullOrWhiteSpace(playlist.RulesJson)
@@ -555,6 +577,7 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
         if (rules.MaxScore.HasValue) query = query.Where(game => game.Score <= rules.MaxScore.Value);
         if (rules.ReleasedFromYear.HasValue) query = query.Where(game => game.Released != null && game.Released.StartsWith(rules.ReleasedFromYear.Value.ToString()));
         if (rules.ReleasedToYear.HasValue) query = query.Where(game => game.Released != null && string.Compare(game.Released, $"{rules.ReleasedToYear.Value + 1}-01-01", StringComparison.Ordinal) < 0);
+        if (rules.ReleaseYear is int releaseYear) query = query.Where(game => ReleaseDateMatching.InYear(game.Released, releaseYear));
         if (rules.UpcomingReleases)
         {
             // Capture one local calendar day for this query. The saved rule never

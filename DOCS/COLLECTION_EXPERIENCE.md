@@ -64,6 +64,17 @@ Existing playlist and Home-filter contracts add these optional rule fields:
 | `playingNow` | `false`; match the owned status with semantic Playing role, independent of its name or Focus |
 | `upcomingReleases` | `false`; require a valid stored release calendar date >= today's date, inclusive, without an upper horizon |
 | `releaseTimeZone` | Supported timezone ID, required when `upcomingReleases=true`; clients supply the browser's IANA zone |
+| `releaseYear` | `null`; require a valid stored release calendar date in that year (1900–2100). Unknown, partial or invalid dates are excluded; mutually exclusive with `gotyYear` and `playedYear` |
+
+Release-year templates also default to `sortBy: "Metacritic"` (`"Steam"` is selectable) with
+`sortDescending: true`. These two rating sorts rank games carrying the selected source
+first: `Metacritic` or an empty/null provider for Metacritic, `SteamDB` for Steam. Games
+with another provider or no score remain in the playlist after the ranked block, ordered
+by name then ID. Ties are deterministic and duplicate owned game IDs are never repeated.
+The source uses the existing `Critic` value (legacy `SteamDB` rows are Steam review
+percentages; no new provider or schema is introduced). The deterministic
+`gdb_release_in_year` SQLite function is registered per connection alongside
+`gdb_release_on_or_after`.
 
 Example rules for unlimited upcoming releases:
 

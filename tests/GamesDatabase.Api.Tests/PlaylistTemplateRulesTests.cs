@@ -38,6 +38,21 @@ public sealed class ReleaseCalendarTests
     }
 
     [Theory]
+    [InlineData(null, 2025, false)]
+    [InlineData("", 2025, false)]
+    [InlineData("2025", 2025, false)]
+    [InlineData("2025-02-31", 2025, false)]
+    [InlineData("2025-13-01", 2025, false)]
+    [InlineData("2025-12-31garbage", 2025, false)]
+    [InlineData("2025-01-01", 2025, true)]
+    [InlineData("2025-12-31", 2025, true)]
+    [InlineData("2025-12-31T23:59:59-11:00", 2025, true)]
+    [InlineData("2024-12-31", 2025, false)]
+    [InlineData("2026-01-01", 2025, false)]
+    public void Release_year_requires_a_real_stored_calendar_date(string? released, int year, bool expected) =>
+        Assert.Equal(expected, ReleaseDateMatching.InYear(released, year));
+
+    [Theory]
     [InlineData(null)]
     [InlineData("")]
     [InlineData("Not/A_Timezone")]
@@ -194,6 +209,70 @@ public sealed class PlaylistTemplateRulesTests(GamesDatabaseApiFactory factory) 
         rules.PlayedYear = 2024;
         var otherYear = await service.PreviewAsync(new() { Rules = rules }, owner.UserId);
         Assert.Equal(new[] { outside.Id, finish.Id, replay.Id }, otherYear.Data!.Games.Select(game => game.Id));
+    }
+
+    [Fact]
+    public async Task Release_year_ranks_by_the_selected_source_and_keeps_unscored_and_duplicate_id_rows_safe()
+    {
+        await factory.EnsureSeededAsync();
+        await using var scope = factory.Services.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<GamesDbContext>();
+        var owner = await context.Games.SingleAsync(game => game.Id == factory.UserAGameId);
+        var other = await context.Games.SingleAsync(game => game.Id == factory.UserBGameId);
+        var prefix = "Release year template " + Guid.NewGuid().ToString("N");
+        Game New(string label, string? released, int? critic, string? provider, bool foreign = false) => new()
+        {
+            UserId = foreign ? other.UserId : owner.UserId, StatusId = foreign ? other.StatusId : owner.StatusId,
+            Name = $"{prefix} {label}", Released = released, Critic = critic, CriticProvider = provider
+        };
+        var a = New("a metacritic high", "2025-03-01", 92, "Metacritic");
+        var b = New("b legacy metacritic", "2025-07-01", 88, null);
+        var c = New("c blank provider", "2025-12-31T23:59:59-11:00", 85, "");
+        var d = New("d metacritic low", "2025-01-01", 80, "Metacritic");
+        var e = New("e steam high", "2025-02-01", 96, "SteamDB");
+        var f = New("f steam low", "2025-04-01", 60, "SteamDB");
+        var g = New("g opencritic", "2025-05-01", 99, "OpenCritic");
+        var h = New("h no score", "2025-06-01", null, "Metacritic");
+        var i = New("i no score no provider", "2025-08-01", null, null);
+        var duplicateLow = New("o duplicate", "2025-09-01", 70, "Metacritic");
+        var duplicateHigh = New("o duplicate", "2025-09-02", 71, "Metacritic");
+        context.Games.AddRange(a, b, c, d, e, f, g, h, i, duplicateLow, duplicateHigh,
+            New("j unknown date", null, 99, "Metacritic"),
+            New("k invalid date", "2025-02-31", 99, "Metacritic"),
+            New("l garbage date", "2025-03-01garbage", 99, "Metacritic"),
+            New("m partial date", "2025", 99, "Metacritic"),
+            New("n other year", "2024-12-31", 99, "Metacritic"),
+            New("p foreign year", "2025-03-01", 99, "Metacritic", true));
+        await context.SaveChangesAsync();
+
+        var service = scope.ServiceProvider.GetRequiredService<IPlaylistService>();
+        var rules = new PlaylistRulesDto { ReleaseYear = 2025, SortBy = "Metacritic", SortDescending = true, Search = prefix };
+        var expectedMetacritic = new[] { a.Id, b.Id, c.Id, d.Id, duplicateHigh.Id, duplicateLow.Id, e.Id, f.Id, g.Id, h.Id, i.Id };
+        var expectedSteam = new[] { e.Id, f.Id, a.Id, b.Id, c.Id, d.Id, g.Id, h.Id, i.Id, duplicateLow.Id, duplicateHigh.Id };
+
+        var preview = await service.PreviewAsync(new() { Rules = rules, PreviewCount = 24 }, owner.UserId);
+        Assert.True(preview.Success);
+        Assert.Equal(expectedMetacritic, preview.Data!.Games.Select(game => game.Id));
+        Assert.Equal(expectedMetacritic.Length, preview.Data.TotalMatches);
+
+        var page = await service.GetRulesPageAsync(rules, null, owner.UserId, 1, 200, null);
+        Assert.Equal(expectedMetacritic, page.Data!.Data.Select(game => game.Id));
+
+        var created = await service.CreatePlaylistAsync(new() { Name = prefix, IsAutomatic = true, Rules = rules }, owner.UserId);
+        Assert.True(created.Success);
+        Assert.Equal(expectedMetacritic, created.Data!.Items.Select(item => item.GameId));
+        Assert.Equal(created.Data.Items.Count, created.Data.Items.Select(item => item.GameId).Distinct().Count());
+        Assert.False(await context.PlaylistItems.AnyAsync(item => item.PlaylistId == created.Data.Id));
+
+        rules.SortBy = "Steam";
+        var steam = await service.PreviewAsync(new() { Rules = rules, PreviewCount = 24 }, owner.UserId);
+        Assert.Equal(expectedSteam, steam.Data!.Games.Select(game => game.Id));
+
+        Assert.NotNull(PlaylistService.ValidateRules(new() { ReleaseYear = 1899 }));
+        Assert.NotNull(PlaylistService.ValidateRules(new() { ReleaseYear = 2101 }));
+        Assert.NotNull(PlaylistService.ValidateRules(new() { GotyYear = 2025, ReleaseYear = 2025 }));
+        Assert.NotNull(PlaylistService.ValidateRules(new() { PlayedYear = 2025, ReleaseYear = 2025 }));
+        Assert.Null(PlaylistService.ValidateRules(new() { ReleaseYear = 2025, SortBy = "Metacritic", SortDescending = true }));
     }
 
     [Fact]
