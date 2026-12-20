@@ -24,6 +24,12 @@ dotnet run --project GamesDatabase.Api.csproj --no-launch-profile --urls http://
 6. Entra con el administrador inicial y establece contraseña antes de ampliar
    acceso. La guía es opcional; los ejemplos requieren otra aceptación explícita.
 
+Para probar la conexión Steam desde Vite, define `STEAM_FRONTEND_BASE_URL` con
+el origen exacto del front local y arranca Vite con `VITE_API_URL` apuntando a
+la API de loopback, incluido `/api`. Vite reenvía `/api/auth/steam/callback`
+desde el origen del frontend a esa API. Completa el inicio de sesión directamente
+en Steam desde el navegador y usa una base SQLite separada para la prueba.
+
 ## Inicializar SQLite
 
 En un archivo realmente vacío, el arranque crea el modelo EF y registra su

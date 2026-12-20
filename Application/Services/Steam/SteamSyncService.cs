@@ -297,7 +297,7 @@ public class SteamSyncService : ISteamSyncService
         }
     }
 
-    public async Task<SteamImportedGameDto> AddStoreGameAsync(int userId, int appId, string? logoUrl = null, string? heroUrl = null, string? coverUrl = null)
+    public async Task<SteamImportedGameDto> AddStoreGameAsync(int userId, int appId, string? logoUrl = null, string? heroUrl = null, string? coverUrl = null, int? wishlistStatusId = null)
     {
         using var syncGate = await AcquireSyncGateAsync(userId);
         // Check if already exists in GDB
@@ -307,9 +307,12 @@ public class SteamSyncService : ISteamSyncService
             return new SteamImportedGameDto { AppId = appId, Name = existing.Name, GdbGameId = existing.Id, Action = "exists" };
 
         // Get default status (prefer NotFulfilled)
-        var defaultStatus = await _context.GameStatuses
+        var defaultStatus = wishlistStatusId.HasValue
+            ? await _context.GameStatuses.FirstOrDefaultAsync(s => s.UserId == userId && s.Id == wishlistStatusId)
+            : await _context.GameStatuses
             .FirstOrDefaultAsync(s => s.UserId == userId && s.StatusType == SpecialStatusType.NotFulfilled && s.IsDefault);
-        defaultStatus ??= await _context.GameStatuses.FirstOrDefaultAsync(s => s.UserId == userId);
+        if (!wishlistStatusId.HasValue)
+            defaultStatus ??= await _context.GameStatuses.FirstOrDefaultAsync(s => s.UserId == userId);
         if (defaultStatus == null)
             return new SteamImportedGameDto { AppId = appId, Name = $"App {appId}", Action = "error" };
 
@@ -363,7 +366,7 @@ public class SteamSyncService : ISteamSyncService
 
         // Sync playtime and achievements immediately (also re-links any orphaned achievements from a prior delete)
         var user = await _context.Users.FindAsync(userId);
-        if (user?.SteamId != null)
+        if (!wishlistStatusId.HasValue && user?.SteamId != null)
             await SyncGameInternalAsync(user, newGame);
 
         return new SteamImportedGameDto { AppId = appId, Name = gameName, GdbGameId = newGame.Id, Action = "created" };

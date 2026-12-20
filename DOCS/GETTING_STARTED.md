@@ -25,6 +25,12 @@ dotnet run --project GamesDatabase.Api.csproj --no-launch-profile --urls http://
    broader access. New accounts can opt into the guide; sample games require
    another explicit choice in that guide.
 
+To test Steam linking from Vite, set `STEAM_FRONTEND_BASE_URL` to the exact
+local frontend origin and point `VITE_API_URL` at the loopback API, including
+`/api`. Vite forwards `/api/auth/steam/callback` from the frontend origin to
+that API. Sign in directly in the browser on Steam and use an isolated SQLite
+database for the preview.
+
 ## Database initialization
 
 For a genuinely empty SQLite file, app startup creates the current EF model and

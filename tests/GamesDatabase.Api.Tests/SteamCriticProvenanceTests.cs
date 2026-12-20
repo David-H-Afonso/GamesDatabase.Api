@@ -12,6 +12,33 @@ namespace GamesDatabase.Api.Tests;
 
 public sealed class SteamCriticProvenanceTests
 {
+    [Fact]
+    public async Task Wishlist_add_preserves_selected_status_and_does_not_duplicate_or_sync_playtime()
+    {
+        using var root = new GamesDatabaseApiFactory();
+        var steam = new MetadataSteamFixture();
+        using var factory = root.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.AddSingleton<ISteamApiService>(steam);
+            services.AddSingleton<ISteamStoreService>(steam);
+        }));
+        using var client = factory.CreateClient();
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<GamesDbContext>();
+        var (ownerId, statusId) = await Seed(db);
+        var service = scope.ServiceProvider.GetRequiredService<ISteamSyncService>();
+        var rejected = await service.AddStoreGameAsync(ownerId, MetadataSteamFixture.AppId, wishlistStatusId: int.MaxValue);
+        Assert.Equal("error", rejected.Action);
+        var added = await service.AddStoreGameAsync(ownerId, MetadataSteamFixture.AppId, wishlistStatusId: statusId);
+        var repeated = await service.AddStoreGameAsync(ownerId, MetadataSteamFixture.AppId, wishlistStatusId: statusId);
+        Assert.Equal("created", added.Action);
+        Assert.Equal("exists", repeated.Action);
+        Assert.Equal(added.GdbGameId, repeated.GdbGameId);
+        var game = await db.Games.SingleAsync(game => game.UserId == ownerId);
+        Assert.Equal(statusId, game.StatusId);
+        Assert.Equal(0, game.SteamPlaytimeForever.GetValueOrDefault());
+    }
+
     [Theory]
     [InlineData("store", null)]
     [InlineData("library", null)]

@@ -25,12 +25,14 @@ public sealed class UserLanguageMigrationTests
         var deleted = new Game { UserId = user.Id, StatusId = status.Id, Name = "Deleted highest ID" }; db.Games.Add(deleted); await db.SaveChangesAsync(); var highest = deleted.Id; db.Games.Remove(deleted); await db.SaveChangesAsync();
         db.MetadataAutofillJobs.Add(new MetadataAutofillJob { UserId = user.Id, ClientRequestId = Guid.NewGuid(), RequestHash = new string('a', 64), State = "completed", ItemsJson = "[]" }); await db.SaveChangesAsync();
 
-        async Task<string> Snapshot()
+        async Task<string> Snapshot(bool ignoreSteamWishlistSchema = false)
         {
             var tables = new List<string>();
             await using (var names = connection.CreateCommand())
             {
-                names.CommandText = "SELECT name FROM sqlite_master WHERE type='table' AND name NOT IN ('__EFMigrationsHistory','__EFMigrationsLock') ORDER BY name";
+                names.CommandText = ignoreSteamWishlistSchema
+                    ? "SELECT name FROM sqlite_master WHERE type='table' AND name NOT IN ('__EFMigrationsHistory','__EFMigrationsLock') AND name NOT LIKE 'steam_wishlist_%' ORDER BY name"
+                    : "SELECT name FROM sqlite_master WHERE type='table' AND name NOT IN ('__EFMigrationsHistory','__EFMigrationsLock') ORDER BY name";
                 await using var reader = await names.ExecuteReaderAsync(); while (await reader.ReadAsync()) tables.Add(reader.GetString(0));
             }
             var snapshot = new SortedDictionary<string, string>(StringComparer.Ordinal);
@@ -40,6 +42,9 @@ public sealed class UserLanguageMigrationTests
                 await using var reader = await rows.ExecuteReaderAsync(); var values = new List<string>();
                 while (await reader.ReadAsync())
                 {
+                    if (ignoreSteamWishlistSchema && table == "sqlite_sequence" &&
+                        reader.GetString(0).StartsWith("steam_wishlist_", StringComparison.Ordinal))
+                        continue;
                     var fields = new SortedDictionary<string, object?>(StringComparer.Ordinal);
                     for (var index = 0; index < reader.FieldCount; index++)
                         if (table != "user" || reader.GetName(index) != "preferred_language") fields[reader.GetName(index)] = reader.IsDBNull(index) ? null : reader.GetValue(index);
@@ -50,7 +55,9 @@ public sealed class UserLanguageMigrationTests
             return JsonSerializer.Serialize(snapshot);
         }
 
-        var latest = await Snapshot(); var migrator = db.GetService<IMigrator>();
+        // Later wishlist migrations intentionally add independent tables after the language migration.
+        // Exclude those additive schemas while asserting that the historical migration preserves all prior data.
+        var latest = await Snapshot(ignoreSteamWishlistSchema: true); var migrator = db.GetService<IMigrator>();
         const string languageMigration = "20261127141118_AddUserPreferredLanguage";
         await migrator.MigrateAsync(languageMigration);
         var before = await Snapshot();
@@ -60,7 +67,7 @@ public sealed class UserLanguageMigrationTests
             await migrator.MigrateAsync(languageMigration); db.ChangeTracker.Clear(); Assert.Equal(before, await Snapshot());
             Assert.Null((await db.Users.SingleAsync()).PreferredLanguage);
         }
-        await migrator.MigrateAsync(); db.ChangeTracker.Clear(); Assert.Equal(latest, await Snapshot());
+        await migrator.MigrateAsync(); db.ChangeTracker.Clear(); Assert.Equal(latest, await Snapshot(ignoreSteamWishlistSchema: true));
         var next = new Game { UserId = user.Id, StatusId = status.Id, Name = "After language migration" }; db.Games.Add(next); await db.SaveChangesAsync(); Assert.True(next.Id > highest);
         await using var check = connection.CreateCommand(); check.CommandText = "PRAGMA integrity_check"; Assert.Equal("ok", await check.ExecuteScalarAsync());
         check.CommandText = "PRAGMA foreign_key_check"; await using var errors = await check.ExecuteReaderAsync(); Assert.False(await errors.ReadAsync());

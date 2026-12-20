@@ -1812,6 +1812,37 @@ namespace GamesDatabase.Api.Migrations
                     b.ToTable("steam_app_cache", (string)null);
                 });
 
+            modelBuilder.Entity("GamesDatabase.Api.Domain.Entities.SteamGridDbArtworkDismissal", b =>
+                {
+                    b.Property<int>("UserId")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("user_id");
+
+                    b.Property<int>("SteamGridDbId")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("steamgriddb_id");
+
+                    b.Property<string>("Role")
+                        .HasMaxLength(8)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("role");
+
+                    b.Property<int>("AssetId")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("asset_id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("created_at");
+
+                    b.HasKey("UserId", "SteamGridDbId", "Role", "AssetId");
+
+                    b.ToTable("steamgriddb_artwork_dismissal", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_sgdb_artwork_dismissal_role", "role IN ('logo', 'hero', 'cover')");
+                        });
+                });
+
             modelBuilder.Entity("GamesDatabase.Api.Domain.Entities.SteamMatchDismissal", b =>
                 {
                     b.Property<int>("Id")
@@ -1845,35 +1876,248 @@ namespace GamesDatabase.Api.Migrations
                     b.ToTable("steam_match_dismissal", (string)null);
                 });
 
-            modelBuilder.Entity("GamesDatabase.Api.Domain.Entities.SteamGridDbArtworkDismissal", b =>
+            modelBuilder.Entity("GamesDatabase.Api.Domain.Entities.SteamWishlistAnalysisGate", b =>
                 {
-                    b.Property<int>("UserId")
+                    b.Property<int>("Id")
                         .HasColumnType("INTEGER")
-                        .HasColumnName("user_id");
+                        .HasColumnName("id");
 
-                    b.Property<int>("SteamGridDbId")
-                        .HasColumnType("INTEGER")
-                        .HasColumnName("steamgriddb_id");
-
-                    b.Property<string>("Role")
-                        .IsRequired()
-                        .HasMaxLength(8)
+                    b.Property<DateTime>("NextAllowedAt")
                         .HasColumnType("TEXT")
-                        .HasColumnName("role");
+                        .HasColumnName("next_allowed_at");
 
-                    b.Property<int>("AssetId")
+                    b.HasKey("Id");
+
+                    b.ToTable("steam_wishlist_analysis_gate", (string)null);
+
+                    b.HasData(
+                        new
+                        {
+                            Id = 1,
+                            NextAllowedAt = new DateTime(1970, 1, 1, 0, 0, 0, 0, DateTimeKind.Utc)
+                        });
+                });
+
+            modelBuilder.Entity("GamesDatabase.Api.Domain.Entities.SteamWishlistAnalysisJob", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("id");
+
+                    b.Property<int?>("ActiveUserId")
                         .HasColumnType("INTEGER")
-                        .HasColumnName("asset_id");
+                        .HasColumnName("active_user_id");
+
+                    b.Property<bool>("CancelRequested")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("cancel_requested");
+
+                    b.Property<Guid>("ClientRequestId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("client_request_id");
+
+                    b.Property<string>("Country")
+                        .IsRequired()
+                        .HasMaxLength(2)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("country");
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("TEXT")
                         .HasColumnName("created_at");
 
-                    b.HasKey("UserId", "SteamGridDbId", "Role", "AssetId");
+                    b.Property<DateTime?>("FinishedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("finished_at");
 
-                    b.ToTable("steamgriddb_artwork_dismissal", (string)null, t =>
+                    b.Property<string>("ItemsJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("items_json");
+
+                    b.Property<string>("LeaseOwner")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("lease_owner");
+
+                    b.Property<DateTime?>("LeaseUntil")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("lease_until");
+
+                    b.Property<DateTime?>("NextAttemptAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("next_attempt_at");
+
+                    b.Property<string>("RequestHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("request_hash");
+
+                    b.Property<long>("Revision")
+                        .IsConcurrencyToken()
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("revision");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("state");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("updated_at");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ActiveUserId")
+                        .IsUnique();
+
+                    b.HasIndex("ActiveUserId", "NextAttemptAt");
+
+                    b.HasIndex("UserId", "ClientRequestId")
+                        .IsUnique();
+
+                    b.ToTable("steam_wishlist_analysis_job", null, t =>
                         {
-                            t.HasCheckConstraint("CK_sgdb_artwork_dismissal_role", "role IN ('logo', 'hero', 'cover')");
+                            t.HasCheckConstraint("CK_steam_wishlist_job_active_owner", "active_user_id IS NULL OR active_user_id = user_id");
+                        });
+                });
+
+            modelBuilder.Entity("GamesDatabase.Api.Domain.Entities.SteamWishlistItem", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("id");
+
+                    b.Property<DateTime>("FirstImportedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("first_imported_at");
+
+                    b.Property<DateTime>("LastSeenAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("last_seen_at");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("name");
+
+                    b.Property<int>("Position")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("position");
+
+                    b.Property<DateTime?>("RemovedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("removed_at");
+
+                    b.Property<int>("SteamAppId")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("steam_app_id");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("updated_at");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId", "SteamAppId")
+                        .IsUnique();
+
+                    b.HasIndex("UserId", "RemovedAt", "Position");
+
+                    b.ToTable("steam_wishlist_item", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_steam_wishlist_item_app_id", "steam_app_id > 0");
+                        });
+                });
+
+            modelBuilder.Entity("GamesDatabase.Api.Domain.Entities.SteamWishlistPriceSnapshot", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("id");
+
+                    b.Property<DateTime>("CheckedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("checked_at");
+
+                    b.Property<string>("Country")
+                        .IsRequired()
+                        .HasMaxLength(2)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("country");
+
+                    b.Property<string>("Currency")
+                        .HasMaxLength(3)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("currency");
+
+                    b.Property<int?>("DiscountPercent")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("discount_percent");
+
+                    b.Property<long?>("FinalMinor")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("final_minor");
+
+                    b.Property<long?>("InitialMinor")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("initial_minor");
+
+                    b.Property<bool?>("IsFree")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("is_free");
+
+                    b.Property<string>("Provider")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("provider");
+
+                    b.Property<string>("SourceUrl")
+                        .HasMaxLength(500)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("source_url");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("status");
+
+                    b.Property<int>("SteamAppId")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("steam_app_id");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId", "SteamAppId", "Country", "CheckedAt");
+
+                    b.ToTable("steam_wishlist_price_snapshot", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_steam_wishlist_price_amount", "final_minor IS NULL OR final_minor >= 0");
+
+                            t.HasCheckConstraint("CK_steam_wishlist_price_discount", "discount_percent IS NULL OR discount_percent BETWEEN 0 AND 100");
+
+                            t.HasCheckConstraint("CK_steam_wishlist_price_status", "status IN ('ok', 'unavailable', 'error', 'unknown')");
                         });
                 });
 
@@ -2372,6 +2616,15 @@ namespace GamesDatabase.Api.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("GamesDatabase.Api.Domain.Entities.SteamGridDbArtworkDismissal", b =>
+                {
+                    b.HasOne("GamesDatabase.Api.Domain.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("GamesDatabase.Api.Domain.Entities.SteamMatchDismissal", b =>
                 {
                     b.HasOne("GamesDatabase.Api.Domain.Entities.Game", "Game")
@@ -2391,7 +2644,29 @@ namespace GamesDatabase.Api.Migrations
                     b.Navigation("User");
                 });
 
-            modelBuilder.Entity("GamesDatabase.Api.Domain.Entities.SteamGridDbArtworkDismissal", b =>
+            modelBuilder.Entity("GamesDatabase.Api.Domain.Entities.SteamWishlistAnalysisJob", b =>
+                {
+                    b.HasOne("GamesDatabase.Api.Domain.Entities.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("GamesDatabase.Api.Domain.Entities.SteamWishlistItem", b =>
+                {
+                    b.HasOne("GamesDatabase.Api.Domain.Entities.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("GamesDatabase.Api.Domain.Entities.SteamWishlistPriceSnapshot", b =>
                 {
                     b.HasOne("GamesDatabase.Api.Domain.Entities.User", null)
                         .WithMany()
@@ -2470,7 +2745,6 @@ namespace GamesDatabase.Api.Migrations
                 });
 #pragma warning restore 612, 618
         }
-
         internal static void BuildCurrentModel(ModelBuilder modelBuilder) =>
             new GamesDbContextModelSnapshot().BuildModel(modelBuilder);
     }

@@ -286,6 +286,6 @@ public sealed class SteamSyncJobTests(GamesDatabaseApiFactory factory) : IClassF
         }
         public Task<SteamSyncResult> SyncGameAsync(int userId, int gameId) => throw new NotSupportedException();
         public Task<SteamImportResult> ImportLibraryAsync(int userId, SteamImportRequest request) => throw new NotSupportedException();
-        public Task<SteamImportedGameDto> AddStoreGameAsync(int userId, int appId, string? logoUrl = null, string? heroUrl = null, string? coverUrl = null) => throw new NotSupportedException();
+        public Task<SteamImportedGameDto> AddStoreGameAsync(int userId, int appId, string? logoUrl = null, string? heroUrl = null, string? coverUrl = null, int? wishlistStatusId = null) => throw new NotSupportedException();
     }
 }

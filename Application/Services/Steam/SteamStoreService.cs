@@ -83,6 +83,45 @@ public class SteamStoreService : ISteamStoreService
         return details is null ? null : MapToDto(details);
     }
 
+    public async Task<SteamStoreAppData?> GetAppDetailsForCountryAsync(int appId, string country, CancellationToken cancellationToken = default)
+    {
+        if (appId <= 0 || !Regex.IsMatch(country, "^[A-Z]{2}$", RegexOptions.CultureInvariant))
+            return null;
+
+        var url = $"{_settings.StoreApiBaseUrl}/api/appdetails?appids={appId}&cc={Uri.EscapeDataString(country)}&l=english";
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        try
+        {
+            using var response = await _httpClient.GetAsync(url, timeout.Token);
+            if (!response.IsSuccessStatusCode)
+            {
+                if (response.StatusCode == System.Net.HttpStatusCode.TooManyRequests || (int)response.StatusCode >= 500)
+                {
+                    var retryAfter = response.Headers.RetryAfter?.Delta is { } delay
+                        ? (int)Math.Ceiling(delay.TotalSeconds)
+                        : response.Headers.RetryAfter?.Date is { } retryDate
+                            ? (int)Math.Ceiling((retryDate - DateTimeOffset.UtcNow).TotalSeconds)
+                            : (int?)null;
+                    throw new SteamStoreTransientException(retryAfter, (int)response.StatusCode);
+                }
+                return null;
+            }
+            using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(timeout.Token));
+            if (!doc.RootElement.TryGetProperty(appId.ToString(), out var appElement)) return null;
+            var wrapper = JsonSerializer.Deserialize<SteamStoreAppDetailsWrapper>(appElement.GetRawText(), _jsonOptions);
+            return wrapper?.Success == true ? wrapper.Data : null;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (OperationCanceledException) { throw new SteamStoreTransientException(null, 0); }
+        catch (SteamStoreTransientException) { throw; }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("Steam price lookup failed for AppID {AppId} in {Country}: {FailureType}", appId, country, ex.GetType().Name);
+            return null;
+        }
+    }
+
     private async Task<SteamAppCache?> FetchFromStoreAsync(int appId, CancellationToken cancellationToken = default)
     {
         var url = $"{_settings.StoreApiBaseUrl}/api/appdetails?appids={appId}&l=english";

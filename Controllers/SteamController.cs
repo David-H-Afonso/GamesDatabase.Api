@@ -1,5 +1,8 @@
 using GamesDatabase.Api.Application.Interfaces;
 using GamesDatabase.Api.Contracts.Steam;
+using GamesDatabase.Api.Domain.Entities;
+using GamesDatabase.Api.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -15,19 +18,28 @@ public class SteamController : BaseApiController
     private readonly ISteamStoreService _steamStore;
     private readonly ISteamSyncJobService _syncJobs;
     private readonly ISteamArtworkService _artwork;
+    private readonly ISteamWishlistAnalysisJobService _wishlistJobs;
+    private readonly ISteamWishlistReader _wishlistReader;
+    private readonly GamesDbContext _db;
 
     public SteamController(
         ISteamProfileService profile,
         ISteamSyncService steamSync,
         ISteamStoreService steamStore,
         ISteamSyncJobService syncJobs,
-        ISteamArtworkService artwork)
+        ISteamArtworkService artwork,
+        ISteamWishlistAnalysisJobService wishlistJobs,
+        ISteamWishlistReader wishlistReader,
+        GamesDbContext db)
     {
         _profile = profile;
         _steamSync = steamSync;
         _steamStore = steamStore;
         _syncJobs = syncJobs;
         _artwork = artwork;
+        _wishlistJobs = wishlistJobs;
+        _wishlistReader = wishlistReader;
+        _db = db;
     }
 
     /// <summary>Returns the Steam profile data linked to the current user.</summary>
@@ -143,6 +155,259 @@ public class SteamController : BaseApiController
         if (result.Error != null)
             return StatusCode(result.Error == "queueFull" ? 429 : result.Error == "serviceStopping" ? 503 : 400, new { code = result.Error, message = result.Error });
         return AcceptedAtAction(nameof(GetSyncJob), new { jobId = result.Job!.Id }, result.Job);
+    }
+
+    /// <summary>Returns the current user's separately stored Steam wishlist.</summary>
+    [HttpGet("wishlist")]
+    public async Task<IActionResult> GetWishlist(CancellationToken cancellationToken)
+    {
+        if (!CurrentUserId.HasValue) return Unauthorized();
+        var items = await _db.SteamWishlistItems.AsNoTracking()
+            .Where(item => item.UserId == CurrentUserId.Value && item.RemovedAt == null)
+            .OrderBy(item => item.Position).ThenBy(item => item.SteamAppId)
+            .Select(item => new SteamWishlistItemDto
+            {
+                GdbGameId = _db.Games.Where(game => game.UserId == item.UserId && game.SteamAppId == item.SteamAppId)
+                    .OrderBy(game => game.Id).Select(game => (int?)game.Id).FirstOrDefault(),
+                AppId = item.SteamAppId,
+                Name = item.Name,
+                Position = item.Position,
+                FirstImportedAt = item.FirstImportedAt,
+                LastSeenAt = item.LastSeenAt
+            }).ToListAsync(cancellationToken);
+        return Ok(items);
+    }
+
+    /// <summary>
+    /// Imports a browser-read wishlist. A complete snapshot is required before removed entries
+    /// are reconciled; partial/failed reads must be sent with Complete=false and never remove data.
+    /// </summary>
+    [HttpPost("wishlist/import")]
+    public async Task<IActionResult> ImportWishlist([FromBody] SteamWishlistImportRequest request, CancellationToken cancellationToken)
+    {
+        if (!CurrentUserId.HasValue) return Unauthorized();
+        if (request.Items is null || request.Items.Count > 2000 ||
+            request.Items.Any(item => item.AppId <= 0 || string.IsNullOrWhiteSpace(item.Name) || item.Name.Length > 300 || item.Position < 0) ||
+            request.Items.Select(item => item.AppId).Distinct().Count() != request.Items.Count ||
+            request.Source is not ("steam-browser" or "steam-extension") ||
+            request.SteamId is { } submitted && (submitted.Length != 17 || !submitted.All(char.IsAsciiDigit)))
+            return BadRequest(new { code = "invalidWishlistImport" });
+
+        var userId = CurrentUserId.Value;
+        if (!await _db.Users.AsNoTracking().AnyAsync(user => user.Id == userId && user.SteamId != null, cancellationToken))
+            return Conflict(new { code = "steamNotLinked" });
+        var result = await SaveWishlistImportAsync(userId, request, cancellationToken, request.SteamId);
+        return result is null ? Conflict(new { code = "steamAccountChanged" }) : Ok(result);
+    }
+
+    /// <summary>Reads all publicly available Steam wishlist pages for the linked account.</summary>
+    [HttpPost("wishlist/import-from-steam")]
+    public async Task<IActionResult> ImportWishlistFromSteam(CancellationToken cancellationToken)
+    {
+        if (!CurrentUserId.HasValue) return Unauthorized();
+        var steamId = await _db.Users.AsNoTracking()
+            .Where(user => user.Id == CurrentUserId.Value)
+            .Select(user => user.SteamId)
+            .SingleOrDefaultAsync(cancellationToken);
+        if (string.IsNullOrWhiteSpace(steamId)) return Conflict(new { code = "steamNotLinked" });
+
+        SteamWishlistReadResult read;
+        try
+        {
+            read = await _wishlistReader.ReadAsync(steamId, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch
+        {
+            return StatusCode(StatusCodes.Status502BadGateway, new { code = "steamWishlistUnavailable", readStatus = "failed" });
+        }
+
+        if ((read.Status is "failed" or "blocked" or "unknown") && read.Items.Count == 0)
+            return StatusCode(read.Status == "blocked" ? StatusCodes.Status424FailedDependency : StatusCodes.Status502BadGateway,
+                new { code = read.Status == "blocked" ? "steamWishlistBlocked" : read.Status == "unknown" ? "steamWishlistUnknown" : "steamWishlistUnavailable", readStatus = read.Status, read.PagesRead });
+
+        var import = await SaveWishlistImportAsync(CurrentUserId.Value, new SteamWishlistImportRequest
+        {
+            Complete = read.Complete,
+            Source = "steam-api",
+            Items = read.Items
+        }, cancellationToken, steamId);
+        if (import is null) return Conflict(new { code = "steamAccountChanged" });
+        import.ReadStatus = read.Status;
+        import.PagesRead = read.PagesRead;
+        return Ok(import);
+    }
+
+    private async Task<SteamWishlistImportResult?> SaveWishlistImportAsync(
+        int userId, SteamWishlistImportRequest request, CancellationToken cancellationToken, string? expectedSteamId = null)
+    {
+        var now = DateTime.UtcNow;
+        await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
+        if (expectedSteamId is not null && !await _db.Users.AnyAsync(user => user.Id == userId &&
+            user.SteamId == expectedSteamId, cancellationToken)) return null;
+        var existing = await _db.SteamWishlistItems
+            .Where(item => item.UserId == userId)
+            .ToDictionaryAsync(item => item.SteamAppId, cancellationToken);
+
+        var added = 0;
+        var updated = 0;
+        foreach (var incoming in request.Items)
+        {
+            if (!existing.TryGetValue(incoming.AppId, out var item))
+            {
+                _db.SteamWishlistItems.Add(new SteamWishlistItem
+                {
+                    UserId = userId,
+                    SteamAppId = incoming.AppId,
+                    Name = incoming.Name.Trim(),
+                    Position = incoming.Position,
+                    FirstImportedAt = now,
+                    LastSeenAt = now,
+                    UpdatedAt = now
+                });
+                added++;
+                continue;
+            }
+
+            if (item.Name != incoming.Name.Trim() || item.Position != incoming.Position || item.RemovedAt.HasValue)
+                updated++;
+            item.Name = incoming.Name.Trim();
+            item.Position = incoming.Position;
+            item.LastSeenAt = now;
+            item.RemovedAt = null;
+            item.UpdatedAt = now;
+        }
+
+        var removed = 0;
+        if (request.Complete)
+        {
+            var incomingIds = request.Items.Select(item => item.AppId).ToHashSet();
+            var missing = existing.Values.Where(item => item.RemovedAt == null && !incomingIds.Contains(item.SteamAppId));
+            foreach (var item in missing)
+            {
+                item.RemovedAt = now;
+                item.UpdatedAt = now;
+                removed++;
+            }
+        }
+
+        await _db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return new SteamWishlistImportResult
+        {
+            Total = request.Items.Count,
+            Added = added,
+            Updated = updated,
+            Removed = removed,
+            Complete = request.Complete,
+            ImportedAt = now,
+            Source = request.Source
+        };
+    }
+
+    [HttpGet("wishlist/prices")]
+    public async Task<IActionResult> GetWishlistPrices([FromQuery] string country = "ES", CancellationToken cancellationToken = default)
+    {
+        if (!CurrentUserId.HasValue) return Unauthorized();
+        country = country.ToUpperInvariant();
+        if (!System.Text.RegularExpressions.Regex.IsMatch(country, "^[A-Z]{2}$"))
+            return BadRequest(new { code = "invalidPriceRequest" });
+
+        var userId = CurrentUserId.Value;
+        var latestIds = _db.SteamWishlistPriceSnapshots
+            .Where(snapshot => snapshot.UserId == userId && snapshot.Country == country)
+            .GroupBy(snapshot => new { snapshot.SteamAppId, snapshot.Provider, snapshot.Country })
+            .Select(group => group.Max(snapshot => snapshot.Id));
+        var prices = await _db.SteamWishlistPriceSnapshots.AsNoTracking()
+            .Where(snapshot => latestIds.Contains(snapshot.Id) &&
+                _db.SteamWishlistItems.Any(item => item.UserId == userId && item.SteamAppId == snapshot.SteamAppId && item.RemovedAt == null))
+            .OrderBy(snapshot => snapshot.SteamAppId)
+            .Select(snapshot => new SteamWishlistPriceDto
+            {
+                AppId = snapshot.SteamAppId,
+                Provider = snapshot.Provider,
+                Country = snapshot.Country,
+                Status = snapshot.Status,
+                FinalMinor = snapshot.FinalMinor,
+                InitialMinor = snapshot.InitialMinor,
+                Currency = snapshot.Currency,
+                DiscountPercent = snapshot.DiscountPercent,
+                IsFree = snapshot.IsFree,
+                SourceUrl = snapshot.SourceUrl,
+                CheckedAt = snapshot.CheckedAt
+            }).ToListAsync(cancellationToken);
+        var cutoff = DateTime.UtcNow.Date.AddYears(-2);
+        var observed = await _db.SteamWishlistPriceSnapshots.AsNoTracking()
+            .Where(snapshot => snapshot.UserId == userId && snapshot.Country == country && snapshot.Provider == "steam" &&
+                snapshot.Status == "ok" && snapshot.FinalMinor > 0 && snapshot.Currency != null && snapshot.CheckedAt >= cutoff &&
+                _db.SteamWishlistItems.Any(item => item.UserId == userId && item.SteamAppId == snapshot.SteamAppId && item.RemovedAt == null))
+            .GroupBy(snapshot => new { snapshot.SteamAppId, snapshot.Currency })
+            .Select(group => new
+            {
+                group.Key.SteamAppId, group.Key.Currency,
+                Lowest = group.Min(snapshot => snapshot.FinalMinor),
+                First = group.Min(snapshot => snapshot.CheckedAt),
+                Last = group.Max(snapshot => snapshot.CheckedAt)
+            }).ToListAsync(cancellationToken);
+        var lows = observed.ToDictionary(row => (row.SteamAppId, row.Currency));
+        foreach (var price in prices.Where(price => price.Provider == "steam"))
+        {
+            if (lows.TryGetValue((price.AppId, price.Currency), out var low) && low.First.Date < low.Last.Date)
+            {
+                price.ObservedLowMinor = low.Lowest;
+                price.ObservedSince = low.First;
+            }
+        }
+        return Ok(prices);
+    }
+
+    [HttpPost("wishlist/analysis-jobs")]
+    public async Task<IActionResult> StartWishlistAnalysis([FromBody] SteamWishlistAnalysisStartRequest request, CancellationToken cancellationToken)
+    {
+        if (!CurrentUserId.HasValue) return Unauthorized();
+        var (job, error) = await _wishlistJobs.StartAsync(CurrentUserId.Value, request, cancellationToken);
+        if (error is not null)
+        {
+            var status = error == "wishlistAnalysisQueueFull" ? StatusCodes.Status429TooManyRequests
+                : error is "wishlistAnalysisAlreadyActive" or "wishlistAnalysisRequestChanged" ? StatusCodes.Status409Conflict
+                : error == "wishlistEmpty" ? StatusCodes.Status400BadRequest
+                : StatusCodes.Status400BadRequest;
+            return StatusCode(status, new { code = error });
+        }
+        return AcceptedAtAction(nameof(GetWishlistAnalysis), new { jobId = job!.Id }, job);
+    }
+
+    [HttpGet("wishlist/analysis-jobs/current")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> GetCurrentWishlistAnalysis(CancellationToken cancellationToken)
+    {
+        if (!CurrentUserId.HasValue) return Unauthorized();
+        return Ok(await _wishlistJobs.GetCurrentAsync(CurrentUserId.Value, cancellationToken));
+    }
+
+    [HttpGet("wishlist/observations")]
+    public async Task<IActionResult> GetWishlistObservations([FromQuery] string country = "ES", CancellationToken cancellationToken = default)
+    {
+        if (CurrentUserId is not int owner) return Unauthorized();
+        if (country.Length != 2 || !country.All(char.IsAsciiLetter)) return BadRequest();
+        return Ok(await _wishlistJobs.GetObservationsAsync(owner, country.ToUpperInvariant(), cancellationToken));
+    }
+
+    [HttpGet("wishlist/analysis-jobs/{jobId:guid}")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> GetWishlistAnalysis(Guid jobId, CancellationToken cancellationToken)
+    {
+        if (!CurrentUserId.HasValue) return Unauthorized();
+        var job = await _wishlistJobs.GetAsync(CurrentUserId.Value, jobId, cancellationToken);
+        return job is null ? NotFound() : Ok(job);
+    }
+
+    [HttpDelete("wishlist/analysis-jobs/{jobId:guid}")]
+    public async Task<IActionResult> CancelWishlistAnalysis(Guid jobId, CancellationToken cancellationToken)
+    {
+        if (!CurrentUserId.HasValue) return Unauthorized();
+        var job = await _wishlistJobs.CancelAsync(CurrentUserId.Value, jobId, cancellationToken);
+        return job is null ? NotFound() : Ok(job);
     }
 
     [HttpGet("sync/jobs/current")]
@@ -293,7 +558,10 @@ public class SteamController : BaseApiController
         if (!userId.HasValue) return Unauthorized();
 
         if (_syncJobs.IsActive(userId.Value)) return Conflict(new { code = "steamSyncBusy", message = "A Steam sync is already running" });
-        var result = await _steamSync.AddStoreGameAsync(userId.Value, request.AppId, request.LogoUrl, request.HeroUrl, request.CoverUrl);
+        if (request.WishlistStatusId.HasValue && !await _db.SteamWishlistItems.AnyAsync(item =>
+            item.UserId == userId.Value && item.SteamAppId == request.AppId && item.RemovedAt == null))
+            return NotFound(new { code = "wishlistItemNotFound" });
+        var result = await _steamSync.AddStoreGameAsync(userId.Value, request.AppId, request.LogoUrl, request.HeroUrl, request.CoverUrl, request.WishlistStatusId);
         return Ok(result);
     }
 }

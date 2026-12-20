@@ -18,6 +18,7 @@ public sealed class MetadataSteamFixture : ISteamApiService, ISteamStoreService
     public Task<SteamPlayerSummaryDto?> GetPlayerSummaryAsync(string steamId) => Task.FromResult<SteamPlayerSummaryDto?>(new() { SteamId = steamId, Nickname = "Public synthetic fixture", IsPublic = true });
     public Task<SteamAppDetailsDto?> GetOrCacheAppDetailsAsync(int appId) => GetAppDetailsAsync(appId);
     public Task<SteamAppDetailsDto?> GetAppDetailsAsync(int appId, CancellationToken cancellationToken = default) => Task.FromResult<SteamAppDetailsDto?>(new() { AppId = appId, Name = GameName, MetacriticScore = MetacriticScore });
+    public Task<SteamStoreAppData?> GetAppDetailsForCountryAsync(int appId, string country, CancellationToken cancellationToken = default) => Task.FromResult<SteamStoreAppData?>(null);
     public Task<SteamReviewSummaryDto?> GetReviewSummaryAsync(int appId)
     {
         ReviewSummaryCalls++;
