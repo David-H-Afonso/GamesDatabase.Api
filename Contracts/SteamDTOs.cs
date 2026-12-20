@@ -614,8 +614,10 @@ public class SteamStoreSearchItemRaw
     [JsonPropertyName("name")]
     public string Name { get; set; } = string.Empty;
 
+    // Steam returns this field as a string ("82"), an empty string, or a number (0),
+    // depending on the item, so it is read as raw JSON and normalized by the caller.
     [JsonPropertyName("metascore")]
-    public string? Metascore { get; set; }
+    public JsonElement? Metascore { get; set; }
 
     [JsonPropertyName("tiny_image")]
     public string? TinyImage { get; set; }
