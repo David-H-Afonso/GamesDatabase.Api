@@ -235,7 +235,7 @@ public class SteamStoreService : ISteamStoreService
                     Price = item.Price?.FinalFormatted,
                     DiscountPercent = item.Price?.DiscountPercent > 0 ? item.Price.DiscountPercent : null,
                     OriginalPrice = item.Price?.DiscountPercent > 0 ? item.Price.InitialFormatted : null,
-                    Metascore = int.TryParse(item.Metascore, out var ms) && ms > 0 ? ms : null
+                    Metascore = ParseMetascore(item.Metascore)
                 });
             }
 
@@ -246,6 +246,18 @@ public class SteamStoreService : ISteamStoreService
             _logger.LogError(ex, "Error searching Steam Store for '{Query}'", query);
             return [];
         }
+    }
+
+    private static int? ParseMetascore(JsonElement? metascore)
+    {
+        if (metascore is not { } value) return null;
+        var score = value.ValueKind switch
+        {
+            JsonValueKind.Number when value.TryGetInt32(out var number) => number,
+            JsonValueKind.String when int.TryParse(value.GetString(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var number) => number,
+            _ => 0
+        };
+        return score > 0 ? score : null;
     }
 
     public async Task<string?> GetCommunityIconUrlAsync(int appId, CancellationToken cancellationToken = default)
