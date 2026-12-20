@@ -33,6 +33,7 @@ public sealed class SteamArtworkTests
         public Task<SteamAssetUrlsDto?> GetAssetUrlsAsync(int appId, CancellationToken cancellationToken = default) { AssetCalls++; OnAssets?.Invoke(); return Task.FromResult(Assets); }
         public Task<SteamAppDetailsDto?> GetOrCacheAppDetailsAsync(int appId) => throw new InvalidOperationException("Artwork must not populate the persistent metadata cache.");
         public Task<SteamAppDetailsDto?> GetAppDetailsAsync(int appId, CancellationToken cancellationToken = default) { DetailCalls++; return Task.FromResult(Details); }
+        public Task<SteamStoreAppData?> GetAppDetailsForCountryAsync(int appId, string country, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<string?> GetCommunityIconUrlAsync(int appId, CancellationToken cancellationToken = default) { IconCalls++; return Task.FromResult(Icon); }
         public Task<SteamReviewSummaryDto?> GetReviewSummaryAsync(int appId) => Task.FromResult<SteamReviewSummaryDto?>(null);
         public Task<List<SteamStoreSearchItemDto>> SearchStoreAsync(string query) => Task.FromResult(new List<SteamStoreSearchItemDto>());

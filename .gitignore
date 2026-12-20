@@ -225,6 +225,9 @@ publish/
 *.exe
 !*.csproj
 
+# Unified publish output
+out/
+
 # Local AI context
 AI_CONTEXT*.md
 AI_RULES.md

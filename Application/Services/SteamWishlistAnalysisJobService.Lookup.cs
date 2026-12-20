@@ -1,0 +1,101 @@
+using System.Text.Json;
+using GamesDatabase.Api.Contracts.Steam;
+using Microsoft.EntityFrameworkCore;
+
+namespace GamesDatabase.Api.Application.Services;
+
+public sealed partial class SteamWishlistAnalysisJobService
+{
+    public async Task<SteamWishlistBrowserLookupResult> LookupBrowserAsync(
+        int owner, int appId, string name, string country, CancellationToken token)
+    {
+        var sources = new Dictionary<string, SteamWishlistBrowserObservation>(StringComparer.Ordinal);
+        var history = await db.SteamWishlistAnalysisJobs.AsNoTracking()
+            .Where(job => job.UserId == owner && job.Country == country)
+            .OrderByDescending(job => job.CreatedAt).ThenByDescending(job => job.Id)
+            .Select(job => job.ItemsJson).Take(100).ToListAsync(token);
+        Entry? known = null;
+        bool? isDlc = null;
+        bool? comingSoon = null;
+        foreach (var json in history)
+        {
+            List<Entry>? entries;
+            try { entries = JsonSerializer.Deserialize<List<Entry>>(json, Json); }
+            catch (JsonException) { continue; }
+            var item = entries?.FirstOrDefault(entry => entry?.AppId == appId);
+            if (item is null) continue;
+
+            known ??= item;
+            isDlc ??= item.IsDlc;
+            comingSoon ??= item.IsComingSoon;
+            foreach (var (provider, source) in item.Sources ?? [])
+            {
+                if (provider is not ("akp" or "fitgirl") || source is null ||
+                    !ValidLookupObservation(provider, source) ||
+                    (provider == "akp" && (DifferentRelease(item, source) || DifferentRelease(known, source))) ||
+                    (sources.TryGetValue(provider, out var current) && current.CheckedAt >= source.CheckedAt))
+                    continue;
+
+                var previous = source.Previous;
+                source.Previous = source.Status != "ok" && previous is { Status: "ok", Previous: null } &&
+                    previous.CheckedAt <= source.CheckedAt && ValidLookupObservation(provider, previous) &&
+                    source.Reason != "differentRelease" &&
+                    (provider != "akp" || !DifferentRelease(item, previous) && !DifferentRelease(known, previous))
+                    ? previous : null;
+                sources[provider] = source;
+            }
+        }
+
+        if (isDlc == true || comingSoon == true)
+        {
+            sources.Remove("fitgirl");
+            return new(sources);
+        }
+
+        var savedFitGirl = sources.GetValueOrDefault("fitgirl");
+        var usableFitGirl = savedFitGirl?.Status == "ok" ? savedFitGirl : savedFitGirl?.Previous;
+        var steamName = await db.SteamAppCaches.AsNoTracking().Where(app => app.AppId == appId)
+            .Select(app => app.Name).FirstOrDefaultAsync(token);
+        var wishlistName = await db.SteamWishlistItems.AsNoTracking()
+            .Where(item => item.UserId == owner && item.SteamAppId == appId && item.RemovedAt == null)
+            .Select(item => item.Name).FirstOrDefaultAsync(token);
+        var title = new[] { steamName, wishlistName, known?.Name, name }
+            .First(value => !string.IsNullOrWhiteSpace(value))!;
+        // A name supplied by an extension is not proof of AppID identity. Only
+        // a unique literal catalog title is eligible when no Steam name is cached.
+        var (catalog, _) = await fitGirlCatalog.FindAsync(title, token, exactTitle: string.IsNullOrWhiteSpace(steamName));
+        if (catalog is not null && (usableFitGirl is null ||
+            catalog.CheckedAt > usableFitGirl.CheckedAt && usableFitGirl.CorrectionSource is null &&
+            (usableFitGirl.CatalogSource == catalog.CatalogSource ||
+             usableFitGirl.SourceUrl == catalog.SourceUrl && EquivalentHypervisor(usableFitGirl.Hypervisor, catalog.Hypervisor))))
+            sources["fitgirl"] = catalog;
+
+        return new(sources);
+    }
+
+    private bool ValidLookupObservation(string provider, SteamWishlistBrowserObservation source)
+    {
+        if (source.CheckedAt is not { } checkedAt || checkedAt == default || checkedAt > Now.AddMinutes(5) ||
+            source.CorrectionSource is not null || source.CatalogOriginal is not null ||
+            source.CatalogSource is not null &&
+            !(provider == "fitgirl" && source.CatalogSource == "fitgirlDaily" && source.Status == "ok" &&
+              source.Hypervisor is "with" or "without") ||
+            source.CatalogCoverage is not (null or "catalogNoCandidate" or "catalogNeedsReview")) return false;
+
+        // Reuse report validation without the server-owned annotations.
+        return ValidBrowserResult(new(Guid.Empty, provider, false, default), new()
+        {
+            Status = source.Status,
+            Reason = source.Reason,
+            SourceUrl = source.SourceUrl,
+            Currency = source.Currency,
+            FinalMinor = source.FinalMinor,
+            Hypervisor = source.Hypervisor,
+            Edition = source.Edition,
+            Region = source.Region,
+            Merchant = source.Merchant,
+            ReleaseYear = source.ReleaseYear,
+            UnverifiedGift = source.UnverifiedGift
+        });
+    }
+}

@@ -6,6 +6,7 @@ public interface ISteamStoreService
 {
     Task<SteamAppDetailsDto?> GetOrCacheAppDetailsAsync(int appId);
     Task<SteamAppDetailsDto?> GetAppDetailsAsync(int appId, CancellationToken cancellationToken = default);
+    Task<SteamStoreAppData?> GetAppDetailsForCountryAsync(int appId, string country, CancellationToken cancellationToken = default);
     Task<SteamReviewSummaryDto?> GetReviewSummaryAsync(int appId);
     Task<List<SteamStoreSearchItemDto>> SearchStoreAsync(string query);
     Task<string?> GetCommunityIconUrlAsync(int appId, CancellationToken cancellationToken = default);

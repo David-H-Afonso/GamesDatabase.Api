@@ -282,6 +282,23 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<MetadataAutofillSignal>();
         services.AddScoped<IMetadataAutofillJobService, MetadataAutofillJobService>();
         if (!environment.IsEnvironment("Testing")) services.AddHostedService<MetadataAutofillWorker>();
+        services.AddSingleton<SteamWishlistAnalysisSignal>();
+        services.AddSingleton<FitGirlWishlistCatalog>();
+        services.AddSingleton<SteamWishlistBrowserPairing>();
+        services.AddScoped<SteamWishlistAnalysisJobService>();
+        services.AddScoped<ISteamWishlistAnalysisJobService>(provider => provider.GetRequiredService<SteamWishlistAnalysisJobService>());
+        if (!environment.IsEnvironment("Testing")) services.AddHostedService<SteamWishlistAnalysisWorker>();
+        services.AddHttpClient<ISteamWishlistReader, SteamWishlistReader>(client =>
+        {
+            client.Timeout = TimeSpan.FromSeconds(15);
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("GamesDatabase/3.0");
+            client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
+        }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
+        {
+            AllowAutoRedirect = false,
+            UseCookies = false,
+            AutomaticDecompression = System.Net.DecompressionMethods.All
+        });
         services.AddScoped<IPublicGameMetadataProvider, PublicGameMetadataProvider>();
         services.AddHttpClient("game-metadata", client =>
         {
@@ -441,6 +458,9 @@ public static class ServiceCollectionExtensions
             options.AddPolicy("metadata", context => RateLimitPartition.GetFixedWindowLimiter(
                 context.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? context.Connection.RemoteIpAddress?.ToString() ?? "anonymous",
                 _ => new FixedWindowRateLimiterOptions { PermitLimit = 12, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+            options.AddPolicy("dealforge-browser", context => RateLimitPartition.GetFixedWindowLimiter(
+                context.Connection.RemoteIpAddress?.MapToIPv6().ToString() ?? "unknown-connection",
+                _ => new FixedWindowRateLimiterOptions { PermitLimit = 120, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
         });
 
         return services;

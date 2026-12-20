@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace GamesDatabase.Api.Contracts.Steam;
@@ -164,6 +165,8 @@ public class SteamStoreAppDetailsWrapper
 
 public class SteamStoreAppData
 {
+    [JsonPropertyName("type")]
+    public string? Type { get; set; }
     [JsonPropertyName("name")]
     public string Name { get; set; } = string.Empty;
 
@@ -233,6 +236,18 @@ public class SteamStoreMetacritic
 
 public class SteamStorePriceOverview
 {
+    [JsonPropertyName("currency")]
+    public string? Currency { get; set; }
+
+    [JsonPropertyName("initial")]
+    public long? Initial { get; set; }
+
+    [JsonPropertyName("final")]
+    public long? Final { get; set; }
+
+    [JsonPropertyName("discount_percent")]
+    public int? DiscountPercent { get; set; }
+
     [JsonPropertyName("final_formatted")]
     public string? FinalFormatted { get; set; }
 }
@@ -344,6 +359,146 @@ public class SteamImportRequest
     public List<int> AppIds { get; set; } = new();
     public List<SteamImportGameRequest> Games { get; set; } = new();
     public bool CreateMissing { get; set; } = true;
+}
+
+public sealed class SteamWishlistImportRequest
+{
+    public bool Complete { get; set; }
+    public string Source { get; set; } = string.Empty;
+    public string? SteamId { get; set; }
+    public List<SteamWishlistImportItem> Items { get; set; } = [];
+}
+
+public sealed class SteamWishlistImportItem
+{
+    public int AppId { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public int Position { get; set; }
+}
+
+public sealed class SteamWishlistItemDto
+{
+    public int? GdbGameId { get; set; }
+    public int AppId { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public int Position { get; set; }
+    public DateTime FirstImportedAt { get; set; }
+    public DateTime LastSeenAt { get; set; }
+}
+
+public sealed class SteamWishlistPriceDto
+{
+    public long? ObservedLowMinor { get; set; }
+    public DateTime? ObservedSince { get; set; }
+    public int AppId { get; set; }
+    public string Provider { get; set; } = "steam";
+    public string Country { get; set; } = string.Empty;
+    public string Status { get; set; } = "unknown";
+    public long? FinalMinor { get; set; }
+    public long? InitialMinor { get; set; }
+    public string? Currency { get; set; }
+    public int? DiscountPercent { get; set; }
+    public bool? IsFree { get; set; }
+    public string? SourceUrl { get; set; }
+    public DateTime CheckedAt { get; set; }
+}
+
+public sealed class SteamWishlistAnalysisStartRequest
+{
+    public int? AppId { get; set; }
+    public int[]? AppIds { get; set; }
+    public Guid ClientRequestId { get; set; }
+    public string Country { get; set; } = "ES";
+    public bool BrowserSources { get; set; }
+}
+
+public class SteamWishlistAnalysisItemDto
+{
+    public int AppId { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public string Status { get; set; } = "pending";
+    public int Attempts { get; set; }
+    public string? ErrorCode { get; set; }
+    public bool? IsDlc { get; set; }
+    public bool? OnlineHeavy { get; set; }
+    public bool? IsComingSoon { get; set; }
+    public int? SteamReleaseYear { get; set; }
+    public Dictionary<string, SteamWishlistBrowserObservation>? Sources { get; set; }
+}
+
+public sealed class SteamWishlistBrowserObservation
+{
+    public string Status { get; set; } = "pending";
+    public int Attempts { get; set; }
+    public string? Reason { get; set; }
+    public string? SourceUrl { get; set; }
+    public string? Currency { get; set; }
+    public long? FinalMinor { get; set; }
+    public string? Edition { get; set; }
+    public string? Region { get; set; }
+    public string? Merchant { get; set; }
+    public string? Hypervisor { get; set; }
+    public DateTime? CheckedAt { get; set; }
+    public string? CatalogSource { get; set; }
+    public string? CatalogCoverage { get; set; }
+    public int? ReleaseYear { get; set; }
+    public SteamWishlistUnverifiedGift? UnverifiedGift { get; set; }
+    public SteamWishlistRepackDetails? RepackDetails { get; set; }
+    public string? CorrectionSource { get; set; }
+    public JsonElement? CatalogOriginal { get; set; }
+    public SteamWishlistBrowserObservation? Previous { get; set; }
+}
+
+public sealed record SteamWishlistUnverifiedGift(long FinalMinor, string Currency, string Merchant);
+public sealed record SteamWishlistRepackDetails(string? Size, string? Languages, string? Magnet,
+    string? CoverUrl = null, string[]? Tags = null, string[]? Magnets = null);
+
+public sealed record SteamWishlistBrowserTask(Guid Lease, string Provider, int AppId, string Name, string Country, bool Probe, string? PreviousUrl = null, bool? IsDlc = null);
+
+public sealed record SteamWishlistBrowserReport(Guid Lease, SteamWishlistBrowserObservation Result);
+
+public sealed record SteamWishlistBrowserLookupRequest(int AppId, string? Name, string? Country);
+public sealed record SteamWishlistBrowserLookupResult(Dictionary<string, SteamWishlistBrowserObservation> Sources);
+public sealed record SteamWishlistBrowserPairStartRequest(string? Challenge);
+public sealed record SteamWishlistBrowserPairExchangeRequest(string? Code, string? Verifier);
+
+public sealed class SteamWishlistAnalysisJobDto
+{
+    public Guid Id { get; set; }
+    public string Country { get; set; } = string.Empty;
+    public string State { get; set; } = string.Empty;
+    public bool CancelRequested { get; set; }
+    public int Total { get; set; }
+    public int Processed { get; set; }
+    public int Succeeded { get; set; }
+    public int Unknown { get; set; }
+    public int Failed { get; set; }
+    public int? CurrentAppId { get; set; }
+    public DateTime CreatedAt { get; set; }
+    public DateTime UpdatedAt { get; set; }
+    public DateTime? FinishedAt { get; set; }
+    public List<SteamWishlistAnalysisItemDto> Items { get; set; } = [];
+}
+
+public sealed class SteamWishlistImportResult
+{
+    public int Total { get; set; }
+    public int Added { get; set; }
+    public int Updated { get; set; }
+    public int Removed { get; set; }
+    public bool Complete { get; set; }
+    public string ReadStatus { get; set; } = "complete";
+    public int PagesRead { get; set; }
+    public DateTime ImportedAt { get; set; }
+    public string Source { get; set; } = string.Empty;
+}
+
+public sealed class SteamWishlistReadResult
+{
+    public List<SteamWishlistImportItem> Items { get; set; } = [];
+    public bool Complete { get; set; }
+    public string Status { get; set; } = "failed";
+    public int PagesRead { get; set; }
 }
 
 public class SteamImportGameRequest
@@ -560,6 +715,7 @@ public class SteamStoreSearchItemDto
 
 public class SteamAddStoreGameRequest
 {
+    public int? WishlistStatusId { get; set; }
     public int AppId { get; set; }
     public string? LogoUrl { get; set; }
     public string? HeroUrl { get; set; }

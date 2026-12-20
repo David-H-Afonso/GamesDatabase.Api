@@ -55,6 +55,61 @@ failures. Job snapshots include bounded per-game `issues` and full `reasonCounts
 The progress route exposes informational `notice` separately from `lastError`,
 preserving cached progress when no current user snapshot is available.
 
+### December 2026: Steam wishlist (local implementation)
+
+Wishlist records are separate from owned GDB games. Both endpoints require the
+normal authenticated bearer session and are scoped to the current user:
+
+- `GET /api/steam/wishlist` returns active rows ordered by imported position.
+- `POST /api/steam/wishlist/import-from-steam` reads the linked profile's
+  `wishlistdata` pages from Steam. It follows at most 40 pages and accepts only
+  JSON object pages; an empty object after a nonempty page is the terminal-page
+  signal. An empty first page is ambiguous and never removes saved entries. The response
+  includes `readStatus` (`complete`, `partial`, `blocked`, `unknown`, or `failed`) and
+  `pagesRead`. Partial results are merged without removing missing rows; failed
+  reads with no items leave saved data untouched. Steam must expose wishlist data
+  to the server for this route to work; it does not use browser cookies or VPN.
+  If the legacy route redirects or is absent, the API tries `IWishlistService`
+  and resolves names in batches via `IStoreBrowseService`. Incomplete resolution
+  does not reconcile old entries.
+- `POST /api/steam/wishlist/import` accepts `{ "complete": false, "source":
+  "steam-browser", "items": [{ "appId": 620, "name": "Portal 2", "position": 0 }] }`.
+
+File imports accept `steam-browser` or `steam-extension`; at most 2,000 unique
+positive AppIDs are accepted. The owner must have a linked Steam account. Repeated
+imports update the existing `(user, AppID)` record. `complete=false` upserts only
+the submitted items and never marks other items removed. Only a source-confirmed
+`complete=true` import reconciles absent items as removed, transactionally. A failed
+source read must never be reported as complete. Import does not create games in the
+owned library. The Admin Steam panel currently imports/exports this JSON and shows
+the separate wishlist list. `GET /api/steam/wishlist/prices?country=ES` returns the
+latest snapshot per active wishlist item. Amounts are stored in Steam's currency minor units; clients
+must use the currency's fraction digits when formatting. `unknown` is returned when
+Steam does not yield structured app data and must not be interpreted as “not on sale.”
+
+`POST /api/steam/wishlist/analysis-jobs` accepts `{ "clientRequestId": "<guid>",
+"country": "ES" }` and returns `202` with the durable job snapshot. The job freezes
+the current active AppIDs, is idempotent by `(user, clientRequestId)`, and permits
+one active job per user with a bounded global queue. `GET /api/steam/wishlist/analysis-jobs/current`
+or `GET /api/steam/wishlist/analysis-jobs/{id}` reports progress; `DELETE` on the
+job route requests cancellation. A persisted gate throttles Steam Store work across
+worker instances to at most one lookup per second. Retries are bounded (three
+attempts) with backoff; exhausted or missing provider data remains `unknown`, not
+a fabricated negative. The worker resumes persisted requested work after restart.
+No recurring refresh is scheduled.
+
+Set `browserSources: true` when starting an analysis to include AllKeyShop and
+FitGirl. After Steam work the job enters `waitingBrowser`. The owner can call
+`POST /api/steam/wishlist/analysis-jobs/{id}/browser/pair` for a seven-day,
+job-bound credential. The browser sends that credential in `X-DealForge-Token`
+to `POST .../browser/claim` and `POST .../browser/report`. Claims are serial
+with a two-minute lease, and report writes require its current ID. Failed
+probes skip only that provider, and unknown results do not assert absence.
+Job items expose per-provider results, including the last valid observation
+carried forward for the same market. A job with unresolved source observations
+ends `completedPartial`. No new schema is needed beyond the existing wishlist
+migrations; browser state is stored in the frozen job JSON.
+
 ### November 2026: draft artwork candidates
 
 `GET /api/steam/app/{appId}/artwork` requires the normal authenticated web bearer

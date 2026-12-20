@@ -144,6 +144,10 @@ public class GamesDbContext : DbContext
     public DbSet<SteamAchievement> SteamAchievements { get; set; }
     public DbSet<SteamAchievementSet> SteamAchievementSets { get; set; }
     public DbSet<SteamAppCache> SteamAppCaches { get; set; }
+    public DbSet<SteamWishlistItem> SteamWishlistItems { get; set; }
+    public DbSet<SteamWishlistPriceSnapshot> SteamWishlistPriceSnapshots { get; set; }
+    public DbSet<SteamWishlistAnalysisJob> SteamWishlistAnalysisJobs { get; set; }
+    public DbSet<SteamWishlistAnalysisGate> SteamWishlistAnalysisGates { get; set; }
     public DbSet<SteamMatchDismissal> SteamMatchDismissals { get; set; }
     public DbSet<DuplicateGameDismissal> DuplicateGameDismissals { get; set; }
     public DbSet<RefreshToken> RefreshTokens { get; set; }

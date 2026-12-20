@@ -383,7 +383,7 @@ public sealed partial class HouseholdIntegrationService : IHouseholdIntegrationS
     private static string BuildRedirect(string redirectUri, Dictionary<string, string?> values) =>
         QueryHelpers.AddQueryString(redirectUri, values);
 
-    private static bool VerifyPkce(string verifier, string expectedChallenge)
+    internal static bool VerifyPkce(string verifier, string expectedChallenge)
     {
         var actual = WebEncoders.Base64UrlEncode(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
         return CryptographicOperations.FixedTimeEquals(

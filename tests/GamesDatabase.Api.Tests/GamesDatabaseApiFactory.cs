@@ -49,6 +49,7 @@ public sealed class GamesDatabaseApiFactory : WebApplicationFactory<Program>
             {
                 ["DatabaseSettings:DatabasePath"] = _databasePath,
                 ["DatabaseSettings:EnableSensitiveDataLogging"] = "false",
+                ["Wishlist:FitGirl:Enabled"] = "false",
                 ["JwtSettings:SecretKey"] = "TEST_ONLY_NOT_A_DEPLOYMENT_SECRET_32_CHARS_MINIMUM",
                 ["JwtSettings:Issuer"] = "GamesDatabase.Api.Tests",
                 ["JwtSettings:Audience"] = "GamesDatabase.Api.Tests.Client",

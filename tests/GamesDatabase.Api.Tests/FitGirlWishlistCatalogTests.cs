@@ -1,0 +1,114 @@
+using System.Text.Json;
+using GamesDatabase.Api.Application.Services;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
+using Xunit;
+
+namespace GamesDatabase.Api.Tests;
+
+public sealed class FitGirlWishlistCatalogTests
+{
+    [Fact]
+    public async Task Resolves_royal_edition_and_keeps_trilogies_and_DLC_distinct()
+    {
+        using var files = new FitGirlCatalogFixture();
+        files.Publish(
+            ("Kingdom Come: Deliverance II – Royal Edition, v1.5 + 7 DLCs/Bonuses", "kingdom-come-deliverance-2", "No"),
+            ("Kingdom Come: Deliverance – v1.9.7 + 13 DLCs/Bonuses", "kingdom-come-deliverance", "No"),
+            ("Apollo Justice: Ace Attorney Trilogy – Build 13820637", "apollo-justice-ace-attorney-trilogy", "No"),
+            ("Phoenix Wright: Ace Attorney Trilogy + Bonus Content", "phoenix-wright-ace-attorney-trilogy", "Sí"),
+            ("Standalone Game + DLC Named Chapter", "standalone-game", "No"),
+            ("Another Game – Enhanced Edition", "another-game", "No"),
+            ("Dark Souls 3- v1.15 + 2 DLCs", "dark-souls-3", "No"),
+             ("Prototype 2: RADNET Edition + 2 DLCs", "prototype-2", "No"),
+             ("The Surge: Complete Edition – ver.42854 (SVN) + 5 DLCs", "the-surge", "No"),
+            ("Aerial_Knight’s We Never Yield", "aerial_knights-we-never-yield", "No"));
+        var catalog = files.Catalog;
+
+        var royal = (await catalog.FindAsync("Kingdom Come: Deliverance II", default)).Observation!;
+        Assert.Equal("Royal Edition", royal.Edition);
+        Assert.Equal("fitgirlDaily", royal.CatalogSource);
+        Assert.Equal("without", royal.Hypervisor);
+        Assert.EndsWith("/kingdom-come-deliverance-2/", royal.SourceUrl);
+        Assert.Equal(files.Clock.Now.UtcDateTime,
+            (await catalog.FindAsync("Kingdom Come: Deliverance II Royal Edition", default)).Observation?.CheckedAt);
+        Assert.Null((await catalog.FindAsync("Kingdom Come: Deliverance II – Mysteria Ecclesiae", default)).Observation);
+        Assert.Null((await catalog.FindAsync("Ace Attorney Trilogy", default)).Observation);
+        Assert.Null((await catalog.FindAsync("Standalone Game", default)).Observation);
+        Assert.Null((await catalog.FindAsync("Another Game", default)).Observation);
+        Assert.Equal("with", (await catalog.FindAsync("Phoenix Wright: Ace Attorney Trilogy", default)).Observation?.Hypervisor);
+        Assert.Equal("without", (await catalog.FindAsync("Apollo Justice: Ace Attorney Trilogy", default)).Observation?.Hypervisor);
+        Assert.EndsWith("/dark-souls-3/", (await catalog.FindAsync("DARK SOULS™ III", default)).Observation?.SourceUrl);
+        var prototype = (await catalog.FindAsync("Prototype® 2", default)).Observation!;
+        Assert.EndsWith("/prototype-2/", prototype.SourceUrl);
+        Assert.Equal("https://images.example/cover.jpg", prototype.RepackDetails?.CoverUrl);
+        Assert.Equal(new[] { "Action", "Open world" }, prototype.RepackDetails?.Tags);
+        Assert.Equal(2, prototype.RepackDetails?.Magnets?.Length);
+        Assert.EndsWith("/the-surge/", (await catalog.FindAsync("The Surge", default)).Observation?.SourceUrl);
+        Assert.Empty((await catalog.FindAsync("Phoenix Wright: Ace Attorney Trilogy", default)).Observation!.RepackDetails!.Magnets!);
+        Assert.Null((await catalog.FindAsync("DARK SOULS™ II", default)).Observation);
+    }
+
+    [Fact]
+    public async Task Refreshes_for_new_titles_and_fails_open_for_ambiguous_stale_or_corrupt_publications()
+    {
+        using var files = new FitGirlCatalogFixture();
+        files.Publish(("New Game", "new-game", "No"), ("New-Game", "new-game-release", "Sí"));
+        var catalog = files.Catalog;
+        Assert.Equal((null, "catalogNeedsReview"), await catalog.FindAsync("New Game", default));
+        Assert.Equal((null, "catalogNoCandidate"), await catalog.FindAsync("Future Game", default));
+
+        files.Clock.Now = files.Clock.Now.AddDays(90);
+        Assert.Equal((null, null), await catalog.FindAsync("New Game", default));
+        files.Clock.Now = files.Clock.Now.AddMinutes(2);
+        files.Publish(("Future Game – v9.1", "future-game", "No"));
+        Assert.Equal("without", (await catalog.FindAsync("Future Game", default)).Observation?.Hypervisor);
+
+        files.Clock.Now = files.Clock.Now.AddMinutes(6);
+        File.AppendAllText(Path.Combine(files.DirectoryPath, "games.csv"), "\"truncated");
+        Assert.Equal((null, null), await catalog.FindAsync("Future Game", default));
+    }
+}
+
+internal sealed class FitGirlCatalogFixture : IDisposable
+{
+    public string DirectoryPath { get; } = Directory.CreateTempSubdirectory("gdb-fitgirl-").FullName;
+    public TestClock Clock { get; } = new();
+    private int run;
+
+    public IConfigurationRoot Configuration => new ConfigurationBuilder().AddInMemoryCollection(
+        new Dictionary<string, string?> { ["Wishlist:FitGirl:Directory"] = DirectoryPath }).Build();
+    public FitGirlWishlistCatalog Catalog => new(Configuration, Clock, NullLogger<FitGirlWishlistCatalog>.Instance);
+
+    public void Publish(params (string Title, string Slug, string Hypervisor)[] rows)
+    {
+        var now = Clock.Now;
+        var with = rows.Count(row => row.Hypervisor == "Sí");
+        File.WriteAllText(Path.Combine(DirectoryPath, "status.json"), JsonSerializer.Serialize(new
+        {
+            run_id = ++run, generado = now, estado = "ok", inicio = now.AddHours(-1), fin = now,
+            ultimo_exito_completo = now, hypervisor_lista_disponible = true, hypervisor_lista_count = with,
+            errores = Array.Empty<string>(), hypervisor_si = with, hypervisor_no = rows.Length - with,
+            hypervisor_desconocido = 0, juegos_activos = rows.Length
+        }));
+        var details = JsonSerializer.Serialize(new
+        {
+            cover_url = "https://images.example/cover.jpg",
+            wp_tags = new[] { "Action", "Open world", "Action" },
+            magnets = new[] { new { magnet = "magnet:?xt=urn:btih:" + new string('A', 40) },
+                new { magnet = "magnet:?xt=urn:btih:" + new string('B', 40) },
+                new { magnet = "magnet:?xt=urn:btih:" + new string('A', 40) + "&dn=Preferred" } }
+        }).Replace("\"", "\"\"");
+        File.WriteAllLines(Path.Combine(DirectoryPath, "games.csv"),
+            new[] { "Juego,Hypervisor,Slug,URL,Primera vez,Última vez,Detalles FitGirl (JSON)" }.Concat(rows.Select(row =>
+                $"\"{row.Title.Replace("\"", "\"\"")}\",{row.Hypervisor},{row.Slug},https://fitgirl-repacks.site/{row.Slug}/,{now:O},{now:O},\"{details}\"")));
+    }
+
+    public void Dispose() => Directory.Delete(DirectoryPath, recursive: true);
+
+    public sealed class TestClock : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = new(2026, 12, 19, 16, 15, 33, TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+}

@@ -33,6 +33,7 @@ public sealed class PublicGameMetadataProviderTests
         public SteamAppDetailsDto? Details { get; set; }
         public int Reads { get; private set; }
         public Task<SteamAppDetailsDto?> GetAppDetailsAsync(int appId, CancellationToken token = default) { Reads++; token.ThrowIfCancellationRequested(); return Task.FromResult(Details); }
+        public Task<SteamStoreAppData?> GetAppDetailsForCountryAsync(int appId, string country, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<SteamAppDetailsDto?> GetOrCacheAppDetailsAsync(int appId) => throw new InvalidOperationException("Metadata previews must not populate persistent Steam cache.");
         public Task<SteamReviewSummaryDto?> GetReviewSummaryAsync(int appId) => throw new InvalidOperationException("Player reviews are not game duration estimates.");
         public Task<List<SteamStoreSearchItemDto>> SearchStoreAsync(string query) => throw new InvalidOperationException("Use the bounded public metadata search.");
