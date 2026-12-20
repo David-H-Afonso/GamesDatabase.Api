@@ -168,6 +168,41 @@ public sealed class SteamWishlistTests(GamesDatabaseApiFactory factory) : IClass
     }
 
     [Fact]
+    public async Task Local_export_restores_market_observations_without_replaying_or_replacing_newer_prices()
+    {
+        await LinkUsersAsync();
+        using var owner = await ClientAsync();
+        using var other = await ClientAsync("HouseholdUserB");
+        var date = DateTime.UtcNow.AddDays(-1);
+        SteamWishlistImportRequest Backup(long amount, DateTime checkedAt) => new()
+        {
+            Source = "steam-browser", AnalysisCountry = "ES",
+            Items = [new()
+            {
+                AppId = 620, Name = "Portal 2", IsDlc = false,
+                Steam = new() { AppId = 620, Country = "ES", Status = "ok", Currency = "EUR",
+                    FinalMinor = amount, CheckedAt = checkedAt, DiscountPercent = 90 },
+                Akp = new() { Status = "ok", Currency = "EUR", FinalMinor = 199, CheckedAt = checkedAt,
+                    SourceUrl = "https://www.allkeyshop.com/blog/buy-portal-2-cd-key-compare-prices/" },
+                Fitgirl = new() { Status = "ok", Hypervisor = "standard", CheckedAt = checkedAt,
+                    SourceUrl = "https://untrusted.example/portal-2/" }
+            }]
+        };
+        const string endpoint = "/api/steam/wishlist";
+        (await owner.PostAsJsonAsync($"{endpoint}/import", Backup(99, date))).EnsureSuccessStatusCode();
+        (await owner.PostAsJsonAsync($"{endpoint}/import", Backup(999, date.AddHours(-1)))).EnsureSuccessStatusCode();
+        (await owner.PostAsJsonAsync($"{endpoint}/import", Backup(99, date))).EnsureSuccessStatusCode();
+        var price = Assert.Single((await owner.GetFromJsonAsync<List<SteamWishlistPriceDto>>($"{endpoint}/prices?country=ES"))!);
+        Assert.Equal(99, price.FinalMinor);
+        Assert.Equal(date, price.CheckedAt);
+        Assert.Empty((await other.GetFromJsonAsync<List<SteamWishlistPriceDto>>($"{endpoint}/prices?country=ES"))!);
+        Assert.Empty((await owner.GetFromJsonAsync<List<SteamWishlistPriceDto>>($"{endpoint}/prices?country=US"))!);
+        var item = Assert.Single((await owner.GetFromJsonAsync<List<SteamWishlistAnalysisItemDto>>($"{endpoint}/observations?country=ES"))!);
+        Assert.Equal(199, item.Sources!["akp"].FinalMinor);
+        Assert.False(item.Sources.ContainsKey("fitgirl"));
+    }
+
+    [Fact]
     public async Task Single_game_analysis_freezes_only_the_selected_wishlist_entry()
     {
         await LinkUsersAsync();

@@ -363,6 +363,7 @@ public class SteamImportRequest
 
 public sealed class SteamWishlistImportRequest
 {
+    public string? AnalysisCountry { get; set; }
     public bool Complete { get; set; }
     public string Source { get; set; } = string.Empty;
     public string? SteamId { get; set; }
@@ -371,6 +372,11 @@ public sealed class SteamWishlistImportRequest
 
 public sealed class SteamWishlistImportItem
 {
+    public SteamWishlistPriceDto? Steam { get; set; }
+    public SteamWishlistBrowserObservation? Akp { get; set; }
+    public SteamWishlistBrowserObservation? Fitgirl { get; set; }
+    public bool? IsDlc { get; set; }
+    public bool? OnlineHeavy { get; set; }
     public int AppId { get; set; }
     public string Name { get; set; } = string.Empty;
     public int Position { get; set; }

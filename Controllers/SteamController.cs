@@ -190,6 +190,7 @@ public class SteamController : BaseApiController
             request.Items.Any(item => item.AppId <= 0 || string.IsNullOrWhiteSpace(item.Name) || item.Name.Length > 300 || item.Position < 0) ||
             request.Items.Select(item => item.AppId).Distinct().Count() != request.Items.Count ||
             request.Source is not ("steam-browser" or "steam-extension") ||
+            request.AnalysisCountry is { } market && (request.Complete || market.Length != 2 || !market.All(char.IsAsciiLetterUpper)) ||
             request.SteamId is { } submitted && (submitted.Length != 17 || !submitted.All(char.IsAsciiDigit)))
             return BadRequest(new { code = "invalidWishlistImport" });
 
@@ -291,6 +292,8 @@ public class SteamController : BaseApiController
             }
         }
 
+        if (request.AnalysisCountry is { } market)
+            await RestoreWishlistAnalysisAsync(userId, market, request.Items, now, cancellationToken);
         await _db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return new SteamWishlistImportResult
@@ -304,6 +307,83 @@ public class SteamController : BaseApiController
             Source = request.Source
         };
     }
+
+    private async Task RestoreWishlistAnalysisAsync(int userId, string country, List<SteamWishlistImportItem> incoming,
+        DateTime now, CancellationToken token)
+    {
+        var ids = incoming.Select(item => item.AppId).ToArray();
+        var priceDates = await _db.SteamWishlistPriceSnapshots.AsNoTracking()
+            .Where(price => price.UserId == userId && price.Country == country && price.Provider == "steam" && ids.Contains(price.SteamAppId))
+            .GroupBy(price => price.SteamAppId)
+            .Select(group => new { AppId = group.Key, CheckedAt = group.Max(price => price.CheckedAt) })
+            .ToDictionaryAsync(price => price.AppId, price => price.CheckedAt, token);
+        var saved = (await _wishlistJobs.GetObservationsAsync(userId, country, token)).ToDictionary(item => item.AppId);
+        var observations = new List<SteamWishlistAnalysisItemDto>();
+        foreach (var item in incoming)
+        {
+            if (item.Steam is { } price && price.AppId == item.AppId && price.Country == country &&
+                price.Provider == "steam" && price.Status == "ok" && ValidImportDate(price.CheckedAt, now) &&
+                price.CheckedAt > priceDates.GetValueOrDefault(item.AppId) &&
+                (price.IsFree == true && price.FinalMinor is null or 0 ||
+                    price.FinalMinor is > 0 and <= 10000000 && price.Currency is { Length: 3 } currency && currency.All(char.IsAsciiLetterUpper)))
+            {
+                _db.SteamWishlistPriceSnapshots.Add(new()
+                {
+                    UserId = userId, SteamAppId = item.AppId, Country = country, Provider = "steam", Status = "ok",
+                    FinalMinor = price.FinalMinor, Currency = price.Currency, IsFree = price.IsFree,
+                    InitialMinor = price.InitialMinor is >= 0 and <= 10000000 ? price.InitialMinor : null,
+                    DiscountPercent = price.DiscountPercent is >= 0 and <= 100 ? price.DiscountPercent : null,
+                    CheckedAt = price.CheckedAt, SourceUrl = $"https://store.steampowered.com/app/{item.AppId}/"
+                });
+            }
+            var old = saved.GetValueOrDefault(item.AppId);
+            var restored = new SteamWishlistAnalysisItemDto
+            {
+                AppId = item.AppId, Name = item.Name.Trim(), Status = "ok",
+                IsDlc = old?.IsDlc ?? item.IsDlc, OnlineHeavy = old?.OnlineHeavy ?? item.OnlineHeavy, Sources = new()
+            };
+            foreach (var (provider, source, host) in new[] {
+                ("akp", item.Akp, "www.allkeyshop.com"), ("fitgirl", item.Fitgirl, "fitgirl-repacks.site") })
+            {
+                if (source?.CheckedAt is not { } checkedAt || !ValidImportDate(checkedAt, now) ||
+                    old?.Sources?.GetValueOrDefault(provider)?.CheckedAt is { } prior && checkedAt <= prior ||
+                    source.Status is not ("ok" or "unknown" or "blocked" or "unavailable" or "skipped") ||
+                    source.SourceUrl is { } address && (address.Length > 500 || !Uri.TryCreate(address, UriKind.Absolute, out var url) ||
+                        url.Scheme != "https" || url.Host != host || !url.IsDefaultPort || url.UserInfo.Length != 0)) continue;
+                if (source.Status == "ok" && (source.SourceUrl is null || (provider == "akp"
+                    ? source.FinalMinor is not (> 0 and <= 10000000) || source.Currency is not ("EUR" or "USD" or "GBP")
+                    : source.Hypervisor is not ("with" or "without" or "standard" or "unknown")))) continue;
+                if (new[] { source.Edition, source.Region, source.Merchant, source.Reason, source.CatalogCoverage }
+                    .Any(text => text?.Length > 120)) continue;
+                restored.Sources[provider] = new()
+                {
+                    Status = source.Status, Reason = source.Reason, CheckedAt = checkedAt, SourceUrl = source.SourceUrl,
+                    FinalMinor = provider == "akp" && source.Status == "ok" ? source.FinalMinor : null,
+                    Currency = provider == "akp" && source.Status == "ok" ? source.Currency : null,
+                    Edition = source.Edition, Region = source.Region, Merchant = source.Merchant,
+                    Hypervisor = provider == "fitgirl" ? source.Hypervisor : null,
+                    CatalogCoverage = provider == "fitgirl" ? source.CatalogCoverage : null,
+                    UnverifiedGift = provider == "akp" && source.UnverifiedGift is { } gift &&
+                        gift.FinalMinor is > 0 and <= 10000000 && gift.Currency is "EUR" or "USD" or "GBP" &&
+                        gift.Merchant is { Length: > 0 and <= 120 } &&
+                        (source.FinalMinor is null || gift.Currency == source.Currency && gift.FinalMinor < source.FinalMinor)
+                        ? gift : null
+                };
+            }
+            if (restored.Sources.Count > 0 || old is null && (restored.IsDlc.HasValue || restored.OnlineHeavy.HasValue))
+                observations.Add(restored);
+        }
+        if (observations.Count > 0)
+            _db.SteamWishlistAnalysisJobs.Add(new()
+            {
+                UserId = userId, Country = country, ClientRequestId = Guid.NewGuid(), RequestHash = "import",
+                State = "completed", CreatedAt = now, UpdatedAt = now, FinishedAt = now,
+                ItemsJson = System.Text.Json.JsonSerializer.Serialize(observations, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))
+            });
+    }
+
+    private static bool ValidImportDate(DateTime date, DateTime now) =>
+        date >= now.AddYears(-2) && date <= now;
 
     [HttpGet("wishlist/prices")]
     public async Task<IActionResult> GetWishlistPrices([FromQuery] string country = "ES", CancellationToken cancellationToken = default)
