@@ -168,6 +168,30 @@ public sealed class SteamWishlistTests(GamesDatabaseApiFactory factory) : IClass
     }
 
     [Fact]
+    public async Task Manual_source_review_is_owner_scoped_and_can_be_cleared()
+    {
+        await LinkUsersAsync();
+        using var owner = await ClientAsync();
+        using var other = await ClientAsync("HouseholdUserB");
+        const string endpoint = "/api/steam/wishlist";
+        (await owner.PostAsJsonAsync($"{endpoint}/import", new SteamWishlistImportRequest
+        {
+            Source = "steam-browser", Items = [new() { AppId = 620, Name = "Portal 2" }]
+        })).EnsureSuccessStatusCode();
+        const string review = $"{endpoint}/620/source-override";
+        var found = new SteamWishlistSourceOverride("ES", "fitgirl", "found", "https://fitgirl-repacks.site/portal-2/");
+        Assert.Equal(HttpStatusCode.NotFound, (await other.PutAsJsonAsync(review, found)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await owner.PutAsJsonAsync(review, found with { SourceUrl = "https://untrusted.example/test/" })).StatusCode);
+        (await owner.PutAsJsonAsync(review, found)).EnsureSuccessStatusCode();
+        var rows = await owner.GetFromJsonAsync<List<SteamWishlistAnalysisItemDto>>($"{endpoint}/observations?country=ES");
+        var source = Assert.Single(rows!).Sources!["fitgirl"];
+        Assert.Equal("manualFound", source.Reason);
+        Assert.Equal("manual", source.CorrectionSource);
+        (await owner.PutAsJsonAsync(review, found with { Decision = "auto", SourceUrl = null })).EnsureSuccessStatusCode();
+        Assert.Empty((await owner.GetFromJsonAsync<List<SteamWishlistAnalysisItemDto>>($"{endpoint}/observations?country=ES"))!);
+    }
+
+    [Fact]
     public async Task Local_export_restores_market_observations_without_replaying_or_replacing_newer_prices()
     {
         await LinkUsersAsync();

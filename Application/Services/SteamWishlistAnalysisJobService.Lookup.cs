@@ -11,7 +11,7 @@ public sealed partial class SteamWishlistAnalysisJobService
     {
         var sources = new Dictionary<string, SteamWishlistBrowserObservation>(StringComparer.Ordinal);
         var history = await db.SteamWishlistAnalysisJobs.AsNoTracking()
-            .Where(job => job.UserId == owner && job.Country == country)
+            .Where(job => job.UserId == owner && job.Country == country && job.State != "manual")
             .OrderByDescending(job => job.CreatedAt).ThenByDescending(job => job.Id)
             .Select(job => job.ItemsJson).Take(100).ToListAsync(token);
         Entry? known = null;
@@ -46,6 +46,9 @@ public sealed partial class SteamWishlistAnalysisJobService
             }
         }
 
+        var overrides = await ReadManualObservationsAsync(owner, country, token, appId);
+        foreach (var entry in overrides)
+            foreach (var (provider, source) in entry.Sources ?? []) sources[provider] = source;
         if (isDlc == true || comingSoon == true)
         {
             sources.Remove("fitgirl");
@@ -53,6 +56,7 @@ public sealed partial class SteamWishlistAnalysisJobService
         }
 
         var savedFitGirl = sources.GetValueOrDefault("fitgirl");
+        if (savedFitGirl?.CorrectionSource == "manual") return new(sources);
         var usableFitGirl = savedFitGirl?.Status == "ok" ? savedFitGirl : savedFitGirl?.Previous;
         var steamName = await db.SteamAppCaches.AsNoTracking().Where(app => app.AppId == appId)
             .Select(app => app.Name).FirstOrDefaultAsync(token);

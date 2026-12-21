@@ -37,7 +37,7 @@ public sealed partial class SteamWishlistAnalysisJobService(
     public async Task<List<SteamWishlistAnalysisItemDto>> GetObservationsAsync(int userId, string country, CancellationToken token)
     {
         var saved = await db.SteamWishlistAnalysisJobs.AsNoTracking()
-            .Where(job => job.UserId == userId && job.Country == country)
+            .Where(job => job.UserId == userId && job.Country == country && job.State != "manual")
             .OrderByDescending(job => job.CreatedAt).ThenByDescending(job => job.Id)
             .Select(job => job.ItemsJson).Take(100).ToListAsync(token);
         var results = new Dictionary<int, SteamWishlistAnalysisItemDto>();
@@ -52,7 +52,11 @@ public sealed partial class SteamWishlistAnalysisJobService(
                 foreach (var (provider, source) in item.Sources ?? [])
                 {
                     if (source.Status is "pending" or "cancelled") continue;
-                    output.Sources!.TryAdd(provider, source);
+                    if (!output.Sources!.TryAdd(provider, source) && output.Sources[provider] is
+                        { Status: "blocked" or "unavailable", Previous: null } latest &&
+                        source is { Status: "ok", CheckedAt: { } priorAt } &&
+                        latest.CheckedAt is { } latestAt && priorAt <= latestAt)
+                        latest.Previous = source;
                 }
             }
         }
@@ -70,7 +74,26 @@ public sealed partial class SteamWishlistAnalysisJobService(
                     verified.CatalogSource ??= catalog.CatalogSource;
                 }
             }));
+        foreach (var item in await ReadManualObservationsAsync(userId, country, token))
+        {
+            if (!results.TryGetValue(item.AppId, out var output))
+                results[item.AppId] = output = new() { AppId = item.AppId, Name = item.Name, Sources = new() };
+            foreach (var (provider, source) in item.Sources ?? []) output.Sources![provider] = source;
+        }
         return results.Values.ToList();
+    }
+
+    private async Task<List<Entry>> ReadManualObservationsAsync(int userId, string country, CancellationToken token, int? appId = null)
+    {
+        var jobs = db.SteamWishlistAnalysisJobs.AsNoTracking()
+            .Where(job => job.UserId == userId && job.Country == country && job.State == "manual");
+        if (appId is int id)
+        {
+            var prefix = $"manual:{id}:";
+            jobs = jobs.Where(job => job.RequestHash.StartsWith(prefix));
+        }
+        var records = await jobs.Select(job => job.ItemsJson).ToListAsync(token);
+        return records.SelectMany(json => JsonSerializer.Deserialize<List<Entry>>(json, Json) ?? []).ToList();
     }
     private static DateTime Utc(DateTime date) => DateTime.SpecifyKind(date, DateTimeKind.Utc);
 
@@ -242,7 +265,7 @@ public sealed partial class SteamWishlistAnalysisJobService(
     public async Task<SteamWishlistAnalysisJobDto?> GetCurrentAsync(int userId, CancellationToken token = default)
     {
         var job = await db.SteamWishlistAnalysisJobs.AsNoTracking()
-            .Where(job => job.UserId == userId)
+            .Where(job => job.UserId == userId && job.State != "manual")
             .OrderByDescending(job => job.ActiveUserId != null)
             .ThenByDescending(job => job.CreatedAt)
             .FirstOrDefaultAsync(token);

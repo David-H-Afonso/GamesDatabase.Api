@@ -15,7 +15,7 @@ public sealed class FitGirlWishlistCatalog(IConfiguration configuration, TimePro
     private const string DefaultDirectory = @"\\192.168.0.32\4tb\hdd\FitGirl-Magnet-List\current";
     private static readonly TimeSpan MaxAge = TimeSpan.FromHours(36);
     private static readonly Regex RepackSuffix = new(
-        @"\s*[,–—-]\s*(?:v(?:er(?:sion)?\.?)?\s*\d|build\s+#?\d|update\s+\d)|\s+\+\s+(?:(?:all|\d+)\s+)?(?:dlcs?(?:/bonuses)?|bonuses|bonus content)\s*$",
+        @"\s*[,–—-]\s*(?:v(?:er(?:sion)?\.?)?\s*(?:patch\s+)?\d|build\s+#?\d|update\s+\d)|\s+v\d+(?:\.\d+)+(?=\s+\+)|\s+\+\s+(?:(?:all|\d+)\s+)?(?:dlcs?(?:/bonuses)?|bonuses|bonus content|bonus soundtrack|crackfix(?:\s+\+\s+savefix)?)\s*$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex EditionSuffix = new(
         @"\s*(?:[:–—]|\s-\s)\s*(?<edition>(?:royal|complete|(?:digital |super )?deluxe|ultimate|gold|premium|explorer|radnet|supporter(?:['’]s)?|legacy|definitive|enhanced|standard|game of the year)\s+edition)$",

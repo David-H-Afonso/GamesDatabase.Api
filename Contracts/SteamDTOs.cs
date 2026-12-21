@@ -370,6 +370,8 @@ public sealed class SteamWishlistImportRequest
     public List<SteamWishlistImportItem> Items { get; set; } = [];
 }
 
+public sealed record SteamWishlistSourceOverride(string Country, string Provider, string Decision, string? SourceUrl);
+
 public sealed class SteamWishlistImportItem
 {
     public SteamWishlistPriceDto? Steam { get; set; }

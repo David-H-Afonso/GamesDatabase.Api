@@ -473,6 +473,55 @@ public class SteamController : BaseApiController
         return Ok(await _wishlistJobs.GetObservationsAsync(owner, country.ToUpperInvariant(), cancellationToken));
     }
 
+    [HttpPut("wishlist/{appId:int}/source-override")]
+    public async Task<IActionResult> OverrideWishlistSource(int appId, [FromBody] SteamWishlistSourceOverride request,
+        CancellationToken token)
+    {
+        if (CurrentUserId is not int owner) return Unauthorized();
+        if (request.Country is not ("ES" or "DE" or "FR" or "GB" or "US") ||
+            request.Provider is not ("akp" or "fitgirl") || request.Decision is not ("found" or "missing" or "auto"))
+            return BadRequest(new { code = "invalidWishlistOverride" });
+        var host = request.Provider == "akp" ? "www.allkeyshop.com" : "fitgirl-repacks.site";
+        if (request.Decision == "found" && (request.SourceUrl is not { Length: > 0 and <= 500 } address ||
+            !Uri.TryCreate(address, UriKind.Absolute, out var url) || url.Scheme != "https" ||
+            url.Host != host || !url.IsDefaultPort || url.UserInfo.Length != 0 || url.AbsolutePath == "/"))
+            return BadRequest(new { code = "invalidWishlistOverride" });
+        await using var transaction = await _db.Database.BeginTransactionAsync(token);
+        var game = await _db.SteamWishlistItems.SingleOrDefaultAsync(item =>
+            item.UserId == owner && item.SteamAppId == appId && item.RemovedAt == null, token);
+        if (game is null) return NotFound();
+        var key = $"manual:{appId}:{request.Provider}";
+        var existing = await _db.SteamWishlistAnalysisJobs.Where(job =>
+            job.UserId == owner && job.Country == request.Country && job.State == "manual" && job.RequestHash == key).ToListAsync(token);
+        _db.SteamWishlistAnalysisJobs.RemoveRange(existing);
+        if (request.Decision != "auto")
+        {
+            var now = DateTime.UtcNow;
+            var found = request.Decision == "found";
+            var row = new SteamWishlistAnalysisItemDto
+            {
+                AppId = appId, Name = game.Name, Status = "ok", Sources = new()
+                {
+                    [request.Provider] = new()
+                    {
+                        Status = "unknown", Reason = found ? "manualFound" : "noExactMatch", CheckedAt = now,
+                        SourceUrl = found ? request.SourceUrl : null, CorrectionSource = "manual"
+                    }
+                }
+            };
+            _db.SteamWishlistAnalysisJobs.Add(new()
+            {
+                UserId = owner, Country = request.Country, State = "manual", RequestHash = key,
+                ClientRequestId = Guid.NewGuid(), CreatedAt = now, UpdatedAt = now, FinishedAt = now,
+                ItemsJson = System.Text.Json.JsonSerializer.Serialize(new[] { row },
+                    new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))
+            });
+        }
+        await _db.SaveChangesAsync(token);
+        await transaction.CommitAsync(token);
+        return Ok(new { saved = true });
+    }
+
     [HttpGet("wishlist/analysis-jobs/{jobId:guid}")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<IActionResult> GetWishlistAnalysis(Guid jobId, CancellationToken cancellationToken)

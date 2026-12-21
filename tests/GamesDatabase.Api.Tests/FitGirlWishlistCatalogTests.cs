@@ -22,6 +22,8 @@ public sealed class FitGirlWishlistCatalogTests
             ("Dark Souls 3- v1.15 + 2 DLCs", "dark-souls-3", "No"),
              ("Prototype 2: RADNET Edition + 2 DLCs", "prototype-2", "No"),
              ("The Surge: Complete Edition – ver.42854 (SVN) + 5 DLCs", "the-surge", "No"),
+             ("Dying Light v1.6.0 + All DLCs", "dying-light-v1-6-0-all-dlcs", "No"),
+             ("Dying Light: Platinum Edition – v1.42.0 + 52 DLCs", "dying-light-platinum-edition", "No"),
             ("Aerial_Knight’s We Never Yield", "aerial_knights-we-never-yield", "No"));
         var catalog = files.Catalog;
 
@@ -45,6 +47,7 @@ public sealed class FitGirlWishlistCatalogTests
         Assert.Equal(new[] { "Action", "Open world" }, prototype.RepackDetails?.Tags);
         Assert.Equal(2, prototype.RepackDetails?.Magnets?.Length);
         Assert.EndsWith("/the-surge/", (await catalog.FindAsync("The Surge", default)).Observation?.SourceUrl);
+        Assert.EndsWith("/dying-light-v1-6-0-all-dlcs/", (await catalog.FindAsync("Dying Light", default)).Observation?.SourceUrl);
         Assert.Empty((await catalog.FindAsync("Phoenix Wright: Ace Attorney Trilogy", default)).Observation!.RepackDetails!.Magnets!);
         Assert.Null((await catalog.FindAsync("DARK SOULS™ II", default)).Observation);
     }
