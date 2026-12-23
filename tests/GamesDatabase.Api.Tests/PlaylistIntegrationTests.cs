@@ -62,6 +62,34 @@ public sealed class PlaylistIntegrationTests : IClassFixture<GamesDatabaseApiFac
     }
 
     [Fact]
+    public async Task Automatic_playlist_summary_preview_and_detail_agree_on_order_count_and_artwork()
+    {
+        var client = await CreateClientAsync("HouseholdUserA");
+        foreach (var (name, grade) in new[] { ("Tie alpha", 70), ("Tie beta", 90), ("Tie gamma", 70), ("Tie delta", 90) })
+        {
+            var game = await CreateGameAsync(client, name);
+            (await client.PutAsJsonAsync($"/api/games/{game.Id}", new { grade, cover = $"https://images.test/{game.Id}.jpg" })).EnsureSuccessStatusCode();
+        }
+        var created = await client.PostAsJsonAsync("/api/playlists", new { name = "Ties", isAutomatic = true, maxLength = 3, rules = new { sortBy = "grade", sortDescending = true, search = "Tie " } });
+        created.EnsureSuccessStatusCode();
+        var id = (await created.Content.ReadFromJsonAsync<PlaylistDto>())!.Id;
+
+        var detail = (await client.GetFromJsonAsync<PlaylistDto>($"/api/playlists/{id}"))!;
+        var summary = (await client.GetFromJsonAsync<List<PlaylistSummaryDto>>("/api/playlists"))!.Single(item => item.Id == id);
+        var response = await client.PostAsJsonAsync("/api/home/rows/resolve", new { rows = new[] { new { id = "ties", source = new { kind = "playlist", playlistId = id }, presentation = "covers", previewCount = 2, enabled = true } } });
+        response.EnsureSuccessStatusCode();
+        var row = Assert.Single((await response.Content.ReadFromJsonAsync<List<HomeRowResultDto>>())!);
+
+        Assert.Equal(3, detail.Items.Count);
+        // Equal grades keep the reverse of their ID order when sorted descending.
+        Assert.Equal(new[] { "Tie delta", "Tie beta", "Tie gamma" }, detail.Items.Select(item => item.Game.Name));
+        Assert.Equal(detail.GameCount, summary.GameCount);
+        Assert.Equal(detail.CoverUrl, summary.CoverUrl);
+        Assert.Equal(3, row.TotalMatches);
+        Assert.Equal(detail.Items.Take(2).Select(item => item.GameId), row.Items.Select(game => game.Id));
+    }
+
+    [Fact]
     public async Task Playlist_capacity_blocks_addition_preserves_items_and_can_be_cleared()
     {
         var client = await CreateClientAsync("HouseholdUserA");

@@ -121,6 +121,40 @@ public sealed class ImageThumbnailTests : IDisposable
         Assert.False(Directory.Exists(cache));
     }
 
+    [Fact]
+    public async Task ICO_with_a_bitmap_frame_is_resized_instead_of_served_whole()
+    {
+        Directory.CreateDirectory(root);
+        await File.WriteAllBytesAsync(Path.Combine(root, "logo.ico"), BitmapIcon(64));
+        var response = Assert.IsType<FileStreamResult>(await Controller().GetOptimizedImage("logo.ico", 16));
+        Assert.Equal("image/webp", response.ContentType);
+        await using var stream = response.FileStream;
+        using var decoded = SKBitmap.Decode(stream);
+        Assert.Equal(16, decoded.Width);
+    }
+
+    [Fact]
+    public void AVIF_is_left_to_the_browser() =>
+        Assert.Throws<NotSupportedException>(() => ImageThumbnailEncoder.EncodeWebp([0, 0, 0, 32, .. "ftypavif"u8, 0, 0, 0, 0], 40, 0));
+
+    // ICONDIR, one entry and a 32 bpp DIB (colour rows followed by the transparency mask).
+    private static byte[] BitmapIcon(int size)
+    {
+        var mask = (size + 31) / 32 * 4 * size;
+        var image = 40 + size * size * 4 + mask;
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        writer.Write((short)0); writer.Write((short)1); writer.Write((short)1);
+        writer.Write((byte)size); writer.Write((byte)size); writer.Write((byte)0); writer.Write((byte)0);
+        writer.Write((short)1); writer.Write((short)32); writer.Write(image); writer.Write(22);
+        writer.Write(40); writer.Write(size); writer.Write(size * 2); writer.Write((short)1); writer.Write((short)32);
+        writer.Write(new byte[24]);
+        for (var pixel = 0; pixel < size * size; pixel++) writer.Write(0xFF336699u);
+        writer.Write(new byte[mask]);
+        writer.Flush();
+        return stream.ToArray();
+    }
+
     private ImageProxyController Controller(string? cache = null) => new(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
     {
         ["NetworkSync:NetworkPath"] = root,

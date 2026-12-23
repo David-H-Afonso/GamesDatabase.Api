@@ -326,7 +326,10 @@ public class ImageProxyController : ControllerBase
             bestOffset = offset;
             bestSize = size;
         }
-        return bestSize > 0 ? bytes.Slice(bestOffset, bestSize) : bytes;
+        // Only a PNG frame is a complete image by itself. A BMP frame lacks its file header, so
+        // the whole ICO goes to the decoder instead.
+        ReadOnlySpan<byte> png = [0x89, 0x50, 0x4E, 0x47];
+        return bestSize > 0 && bytes.Slice(bestOffset, bestSize).StartsWith(png) ? bytes.Slice(bestOffset, bestSize) : bytes;
     }
 
     private void SetCacheHeaders(string eTag, DateTime lastModified)

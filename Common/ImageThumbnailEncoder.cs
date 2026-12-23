@@ -12,6 +12,9 @@ public static class ImageThumbnailEncoder
 
     public static byte[] EncodeWebp(ReadOnlySpan<byte> source, int requestedWidth, int requestedHeight)
     {
+        // Some providers store AVIF under a .jpg name. Skia cannot decode it; browsers can.
+        if (source.Length > 12 && source[4..11].SequenceEqual("ftypavi"u8))
+            throw new NotSupportedException("AVIF images are served unchanged.");
         using var encoded = SKData.CreateCopy(source);
         using var codec = SKCodec.Create(encoded) ?? throw new InvalidDataException("Unsupported image.");
         var info = codec.Info;

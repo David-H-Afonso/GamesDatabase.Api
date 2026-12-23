@@ -277,9 +277,11 @@ public sealed class CollectionService(GamesDbContext context, IGameService gameS
     private static string Period(int year, int? month) => year.ToString(CultureInfo.InvariantCulture) + (month.HasValue ? $"-{month:00}" : "-");
     private static long? EffectiveMinutes(GameDto game) => GamePlaytime.Effective(game.ManualPlaytimeMinutes, game.SteamPlaytimeForever, game.ManualPlaytimeIsAdditive);
 
-    private static CollectionTotalsDto Totals(CollectionData data, int unknownAchievementDates)
+    private static int Closures(IEnumerable<Game> entities) =>
+        entities.Count(game => IsoDate(game.Finished) is not null || game.GameReplays.Any(replay => IsoDate(replay.Finished) is not null));
+
+    private static CollectionTotalsDto Totals(IReadOnlyCollection<GameDto> games, int closureGames, int unknownAchievementDates)
     {
-        var games = data.Games;
         var tracked = games.Where(game => game.SteamAchievementsTotal > 0).ToList();
         return new()
         {
@@ -287,18 +289,31 @@ public sealed class CollectionService(GamesDbContext context, IGameService gameS
             SteamMinutes = games.Where(game => game.SteamAppId.HasValue).Sum(game => (long)(game.SteamPlaytimeForever ?? 0)),
             ManualMinutes = games.Sum(game => (long)(game.ManualPlaytimeMinutes ?? 0)), TimedGames = games.Count(game => EffectiveMinutes(game).HasValue), MissingTimeGames = games.Count(game => !EffectiveMinutes(game).HasValue),
             CompletedGames = games.Count(game => game.IsCompleted), FullyCompletedGames = games.Count(game => game.IsFullyCompleted),
-            ClosureGames = data.Entities.Count(game => IsoDate(game.Finished) is not null || game.GameReplays.Any(replay => IsoDate(replay.Finished) is not null)),
+            ClosureGames = closureGames,
             MissingFinishGames = games.Count(game => game.IsCompleted && IsoDate(game.Finished) is null), MissingStoryGames = games.Count(game => !game.Story.HasValue),
             AchievementsUnlocked = tracked.Sum(game => game.SteamAchievementsUnlocked), AchievementsTotal = tracked.Sum(game => game.SteamAchievementsTotal), AchievementGames = tracked.Count, UnknownAchievementDates = unknownAchievementDates
         };
     }
 
+    // Home only shows totals: read the columns they use instead of hydrating the library.
     private async Task<CollectionTotalsDto> GetHomeTotalsAsync(int userId)
     {
-        var data = await LoadAsync(userId);
-        var dates = await SteamAchievementProgress.RequiredAchievements(context, userId).AsNoTracking().Where(value => value.Achieved)
-            .Select(value => value.UnlockTime).ToListAsync();
-        return Totals(data, dates.Count(date => !date.HasValue || date.Value.Year is < 2000 or > 2100));
+        var entities = await context.Games.AsNoTracking().Where(game => game.UserId == userId).Select(game => new Game
+        {
+            Id = game.Id, SteamAppId = game.SteamAppId, SteamPlaytimeForever = game.SteamPlaytimeForever,
+            ManualPlaytimeMinutes = game.ManualPlaytimeMinutes, ManualPlaytimeIsAdditive = game.ManualPlaytimeIsAdditive,
+            IsManuallyCompleted = game.IsManuallyCompleted, ManualCompletion = game.ManualCompletion,
+            SteamCompletionPreserved = game.SteamCompletionPreserved, Story = game.Story, Finished = game.Finished
+        }).ToListAsync();
+        var replayFinishes = (await context.Set<GameReplay>().AsNoTracking().Where(replay => replay.Game.UserId == userId && replay.Finished != null)
+            .Select(replay => new { replay.GameId, replay.Finished }).ToListAsync()).ToLookup(replay => replay.GameId);
+        foreach (var entity in entities)
+            entity.GameReplays = replayFinishes[entity.Id].Select(replay => new GameReplay { Finished = replay.Finished }).ToList();
+        var games = entities.Select(game => game.ToDto()).ToList();
+        await SteamAchievementProgress.FillGamesAsync(context, games, userId);
+        var unknownDates = await SteamAchievementProgress.RequiredAchievements(context, userId)
+            .CountAsync(value => value.Achieved && (value.UnlockTime == null || value.UnlockTime.Value.Year < 2000 || value.UnlockTime.Value.Year > 2100));
+        return Totals(games, Closures(entities), unknownDates);
     }
 
     public async Task<CollectionStatisticsDto> GetStatisticsAsync(int userId, int year, int? month, string dateKind, bool allRanking)
@@ -318,7 +333,7 @@ public sealed class CollectionService(GamesDbContext context, IGameService gameS
         return new()
         {
             Year = year, Month = month, DateKind = dateKind, Years = years,
-            Totals = Totals(data, unlocks.Count - dated.Count),
+            Totals = Totals(data.Games, Closures(data.Entities), unlocks.Count - dated.Count),
             ByStatus = data.Entities.GroupBy(game => game.StatusId).Select(group => new CollectionStatusCountDto(group.Key, group.First().Status.Name, group.First().Status.Color, group.Count())).OrderByDescending(value => value.Count).ToList(),
             Months = Enumerable.Range(1, 12).Select(value =>
             {
