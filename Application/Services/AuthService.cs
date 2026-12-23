@@ -113,11 +113,12 @@ public class AuthService : IAuthService
             };
 
             _context.RefreshTokens.Add(entity);
+            // Also persists a revocation staged by the caller, so rotation is all or nothing.
             await _context.SaveChangesAsync();
 
             return rawToken;
         }
-        catch (Microsoft.Data.Sqlite.SqliteException)
+        catch (Microsoft.Data.Sqlite.SqliteException error) when (error.SqliteErrorCode == 1)
         {
             // Table may not exist yet (migration pending). Return empty so login still works
             // with just the access token — refresh will be available after next deployment.
@@ -139,14 +140,15 @@ public class AuthService : IAuthService
             // Rotate: revoke old, issue new
             entity.Revoked = true;
             entity.RevokedAt = DateTime.UtcNow;
-            await _context.SaveChangesAsync();
 
             var newAccessToken = GenerateToken(entity.User);
             var newRefreshToken = await GenerateAndStoreRefreshTokenAsync(entity.UserId);
 
             return (newAccessToken, newRefreshToken);
         }
-        catch (Microsoft.Data.Sqlite.SqliteException)
+        // Only a missing table means "no session". A busy database must surface as 503,
+        // never as 401, which would sign the user out.
+        catch (Microsoft.Data.Sqlite.SqliteException error) when (error.SqliteErrorCode == 1)
         {
             return null;
         }

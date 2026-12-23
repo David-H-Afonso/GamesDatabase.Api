@@ -141,6 +141,8 @@ public class CatalogService : ICatalogService
             return CatalogServiceResult.ConflictResult("Ya existe un estado con este nombre");
         }
 
+        // Moving the default takes two saves; neither is valid on its own.
+        await using var transaction = await _context.Database.BeginTransactionAsync();
         if (updateDto.IsDefault.HasValue && updateDto.IsDefault.Value && !gameStatus.IsDefault)
         {
             var targetStatusType = gameStatus.StatusType != SpecialStatusType.None
@@ -172,6 +174,7 @@ public class CatalogService : ICatalogService
         try
         {
             await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
         }
         catch (DbUpdateConcurrencyException)
         {

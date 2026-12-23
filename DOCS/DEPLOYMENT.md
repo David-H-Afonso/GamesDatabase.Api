@@ -91,6 +91,16 @@ Verify exact date-save receipts and a stable saved finish after later sync. Bulk
 contention returns503 `databaseBusy`/`Retry-After`; retain an import's successful receipt
 and retry only unfinished settings instead of duplicating the import.
 
+## SQLite journal and busy handling
+
+The API stores the database in WAL mode (`DatabaseSettings__JournalMode`, default
+`WAL`) and sets a 5 s busy timeout on every connection. The first start converts an
+existing file; `gamesdatabase.db-wal` and `-shm` then live next to it and belong to the
+database, so any file-level backup must use SQLite's backup API or a stopped service.
+WAL needs a local filesystem, never a network share. To return to the rollback
+journal set `DatabaseSettings__JournalMode=DELETE` and restart. A previous image reads
+and writes a WAL database without conversion.
+
 ## Rollback
 
 Prefer a rehearsed prior compatible image with additive columns/data retained.

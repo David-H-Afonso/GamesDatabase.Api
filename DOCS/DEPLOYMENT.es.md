@@ -85,6 +85,16 @@ de lote devuelven `503 databaseBusy` con `Retry-After`; conserva el recibo de un
 importación correcta y reintenta solo ajustes pendientes. Reiniciar pierde estado
 temporal de jobs, no juegos guardados; iniciar otro sync siempre es explícito.
 
+## Journal de SQLite y bloqueos
+
+La API guarda la base en modo WAL (`DatabaseSettings__JournalMode`, por defecto `WAL`)
+y fija una espera de 5 s en cada conexión. El primer arranque convierte el fichero
+existente; `gamesdatabase.db-wal` y `-shm` quedan a su lado y forman parte de la base,
+así que cualquier copia de ficheros debe usar la API de copia de SQLite o hacerse con el
+servicio parado. WAL exige un sistema de ficheros local, nunca un recurso de red. Para
+volver al journal anterior, define `DatabaseSettings__JournalMode=DELETE` y reinicia.
+Una imagen anterior lee y escribe una base en WAL sin convertirla.
+
 ## Reversión
 
 Prefiere una imagen anterior compatible manteniendo esquema/datos aditivos. Down de

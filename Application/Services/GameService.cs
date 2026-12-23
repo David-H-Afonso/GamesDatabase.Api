@@ -710,6 +710,9 @@ public class GameService : IGameService
 
         if (gameDto.TryGetProperty("critic", out _) || gameDto.TryGetProperty("story", out _)) game.CalculateScore();
 
+        // The change and its history entry are one operation: a failed history write must not
+        // leave a saved game behind an error response. Status and metadata callers own theirs.
+        await using var transaction = _context.Database.CurrentTransaction is null ? await _context.Database.BeginTransactionAsync() : null;
         try
         {
             await _context.SaveChangesAsync();
@@ -731,6 +734,7 @@ public class GameService : IGameService
             oldStatusName, newStatusName,
             oldPlatformName, newPlatformName,
             oldPlayedStatusName, newPlayedStatusName);
+        if (transaction is not null) await transaction.CommitAsync();
 
         return GameServiceResult.Ok();
     }
@@ -743,10 +747,12 @@ public class GameService : IGameService
         if (game == null)
             return false;
 
+        await using var transaction = await _context.Database.BeginTransactionAsync();
         await _historyService.RecordDeletedAsync(game, userId);
 
         _context.Games.Remove(game);
         await _context.SaveChangesAsync();
+        await transaction.CommitAsync();
 
         return true;
     }
