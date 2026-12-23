@@ -1,6 +1,5 @@
 namespace GamesDatabase.Api.Contracts;
 
-// ─── Export DTOs ──────────────────────────────────────────────────────────────
 
 public class SelectiveExportRequest
 {
@@ -37,7 +36,6 @@ public class ExportPropertyOverride
     public string Mode { get; set; } = "asStored";
 }
 
-// ─── Import DTOs ──────────────────────────────────────────────────────────────
 
 public class SelectiveImportConfig
 {
@@ -74,7 +72,6 @@ public class ImportPropertyOverride
     public string? CustomValue { get; set; }
 }
 
-// ─── Result ───────────────────────────────────────────────────────────────────
 
 public class SelectiveImportResult
 {

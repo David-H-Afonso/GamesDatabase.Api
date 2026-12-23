@@ -61,7 +61,6 @@ public class GameHistoryService : IGameHistoryService
         await _context.SaveChangesAsync();
     }
 
-    // ─── private helpers ────────────────────────────────────────────────────────
 
     private static List<GameHistoryEntry> BuildCreatedEntries(Game game, int userId)
     {

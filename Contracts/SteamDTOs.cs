@@ -3,7 +3,6 @@ using System.Text.Json.Serialization;
 
 namespace GamesDatabase.Api.Contracts.Steam;
 
-// ─── Steam Web API Response Models ───────────────────────────────────────────
 
 public class SteamOwnedGamesResponse
 {
@@ -152,7 +151,6 @@ public class SteamPlayerRaw
     public int CommunityVisibilityState { get; set; }
 }
 
-// ─── Store API Response Models ────────────────────────────────────────────────
 
 public class SteamStoreAppDetailsWrapper
 {
@@ -252,7 +250,6 @@ public class SteamStorePriceOverview
     public string? FinalFormatted { get; set; }
 }
 
-// ─── DTOs for consumption ─────────────────────────────────────────────────────
 
 public class SteamOwnedGameDto
 {
@@ -315,7 +312,6 @@ public class SteamAssetUrlsDto
 public sealed record SteamHeroOptionDto(string Kind, string Url);
 public sealed record SteamLogoOptionDto(string Kind, string Url);
 
-// ─── Sync/Import results ──────────────────────────────────────────────────────
 
 public class SteamSyncResult
 {
@@ -352,7 +348,6 @@ public class SteamImportedGameDto
     public string Action { get; set; } = string.Empty; // "created" | "linked" | "skipped"
 }
 
-// ─── Request DTOs ─────────────────────────────────────────────────────────────
 
 public class SteamImportRequest
 {
@@ -539,7 +534,6 @@ public class SteamDismissMatchSuggestionRequestItem
     public int GdbGameId { get; set; }
 }
 
-// ─── Response DTOs ───────────────────────────────────────────────────────────
 
 public class SteamProfileResponse
 {
@@ -600,7 +594,6 @@ public class SteamReviewSummaryDto
     public int ScorePercent => TotalReviews > 0 ? (int)Math.Round(100.0 * TotalPositive / TotalReviews) : 0;
 }
 
-// ─── Store Search ─────────────────────────────────────────────────────────────
 
 public class SteamStoreSearchResponse
 {
