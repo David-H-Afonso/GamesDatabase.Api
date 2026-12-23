@@ -322,11 +322,13 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
             .FirstOrDefaultAsync(candidate => candidate.Id == itemId && candidate.PlaylistId == id && candidate.Playlist.UserId == userId);
         if (item is null) return CatalogServiceResult<PlaylistDto>.NotFoundResult("Elemento de playlist no encontrado.");
         if (item.Playlist.IsAutomatic) return CatalogServiceResult<PlaylistDto>.BadRequest("Las playlists automáticas se llenan mediante sus reglas.");
+        await using var transaction = await context.Database.BeginTransactionAsync();
         context.PlaylistItems.Remove(item);
         item.Playlist.UpdatedAt = DateTime.UtcNow;
         item.Playlist.ModifiedSinceExport = true;
         await context.SaveChangesAsync();
         await NormalizeItemPositionsAsync(id);
+        await transaction.CommitAsync();
         return CatalogServiceResult<PlaylistDto>.Ok((await GetPlaylistByIdAsync(id, userId))!);
     }
 

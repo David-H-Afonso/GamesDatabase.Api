@@ -119,6 +119,7 @@ public static class ServiceCollectionExtensions
         services.AddDbContext<GamesDbContext>(options =>
         {
             options.UseSqlite(connectionString);
+            options.AddInterceptors(new SqliteBusyTimeoutInterceptor());
             // SQLite reports native cancellation as a command error; request diagnostics
             // classify it once the cancelled statement has unwound.
             options.ConfigureWarnings(warnings => warnings.Log(

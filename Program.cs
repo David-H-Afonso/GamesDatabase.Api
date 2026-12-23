@@ -71,6 +71,8 @@ using (var scope = app.Services.CreateScope())
         startupLogger.LogError(ex, "Schema repair failed - startup will continue, but some features may not work correctly.");
     }
 
+    SqliteJournal.Apply(context, app.Configuration["DatabaseSettings:JournalMode"] ?? "WAL", startupLogger);
+
     try
     {
         await dbHelper.SeedDefaultDataAsync(context);
