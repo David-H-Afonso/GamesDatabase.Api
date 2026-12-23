@@ -85,6 +85,17 @@ public sealed class CollectionExperienceTests(GamesDatabaseApiFactory factory) :
         response.EnsureSuccessStatusCode(); return (await response.Content.ReadFromJsonAsync<GameDto>())!;
     }
 
+    private static async Task AssertHomeTotalsMatchStatistics(HttpClient client, CollectionTotalsDto totals)
+    {
+        var response = await client.PostAsJsonAsync("/api/home/rows/resolve", new HomeResolveRequest
+        {
+            Rows = [new() { Id = "summary-comparison", Source = new() { Kind = "summary" } }]
+        });
+        response.EnsureSuccessStatusCode();
+        var summary = Assert.Single((await response.Content.ReadFromJsonAsync<List<HomeRowResultDto>>())!).Summary;
+        Assert.Equal(JsonSerializer.Serialize(totals), JsonSerializer.Serialize(summary));
+    }
+
     [Fact]
     public async Task All_new_collection_routes_require_authentication()
     {
@@ -171,6 +182,47 @@ public sealed class CollectionExperienceTests(GamesDatabaseApiFactory factory) :
         Assert.Equal(2, rows[0].TotalMatches); Assert.Equal(first.Id, Assert.Single(rows[0].Items).Id); Assert.True(rows[0].HasMore);
         Assert.Equal("unavailable", rows[1].State); Assert.Empty(rows[1].Items);
         var after = (await client.GetFromJsonAsync<PlaylistDto>($"/api/playlists/{list.Id}"))!; Assert.Null(after.MaxLength); Assert.Equal(2, after.Items.Count);
+    }
+
+    [Fact]
+    public async Task Home_playlist_previews_preserve_order_counts_limits_and_owner_isolation()
+    {
+        var owner = await Client(); var other = await Client("HouseholdUserB");
+        var prefix = "Home preview " + Guid.NewGuid().ToString("N");
+        var games = new List<GameDto>();
+        for (var index = 0; index < 6; index++) games.Add(await CreateGame(owner, $"{prefix} {index}"));
+
+        var manualResponse = await owner.PostAsJsonAsync("/api/playlists", new PlaylistCreateDto { Name = prefix });
+        manualResponse.EnsureSuccessStatusCode();
+        var manual = (await manualResponse.Content.ReadFromJsonAsync<PlaylistDto>())!;
+        foreach (var game in games)
+            (await owner.PostAsJsonAsync($"/api/playlists/{manual.Id}/items", new { gameId = game.Id })).EnsureSuccessStatusCode();
+
+        var automaticResponse = await owner.PostAsJsonAsync("/api/playlists", new PlaylistCreateDto
+        {
+            Name = prefix + " automatic", IsAutomatic = true, MaxLength = 4,
+            Rules = new PlaylistRulesDto { Search = prefix, SortBy = "Name", SortDescending = true }
+        });
+        automaticResponse.EnsureSuccessStatusCode();
+        var automatic = (await automaticResponse.Content.ReadFromJsonAsync<PlaylistDto>())!;
+        var request = new HomeResolveRequest
+        {
+            Rows = [
+                new() { Id = "manual", PreviewCount = 2, Source = new() { Kind = "playlist", PlaylistId = manual.Id } },
+                new() { Id = "automatic", PreviewCount = 2, Source = new() { Kind = "playlist", PlaylistId = automatic.Id } }
+            ]
+        };
+        var resolved = await owner.PostAsJsonAsync("/api/home/rows/resolve", request);
+        resolved.EnsureSuccessStatusCode();
+        var rows = (await resolved.Content.ReadFromJsonAsync<List<HomeRowResultDto>>())!;
+        Assert.Equal(6, rows[0].TotalMatches);
+        Assert.Equal(games.Take(2).Select(game => game.Id), rows[0].Items.Select(game => game.Id));
+        Assert.Equal(4, rows[1].TotalMatches);
+        Assert.Equal(automatic.Items.OrderBy(item => item.Position).Take(2).Select(item => item.Game.Id), rows[1].Items.Select(game => game.Id));
+
+        var foreign = await other.PostAsJsonAsync("/api/home/rows/resolve", request);
+        foreign.EnsureSuccessStatusCode();
+        Assert.All((await foreign.Content.ReadFromJsonAsync<List<HomeRowResultDto>>())!, row => Assert.Equal("unavailable", row.State));
     }
 
     [Fact]
@@ -335,6 +387,7 @@ public sealed class CollectionExperienceTests(GamesDatabaseApiFactory factory) :
         Assert.Equal(90, Assert.Single(stats.Ranking, value => value.Game.Id == game.Id).Grade);
         Assert.Equal(stats.Records.Select(value => value.Game.Id).Distinct().Count(), stats.DistinctGames);
         Assert.Equal("accumulated-only", stats.TimeBasis); Assert.Equal("stored-records-not-sessions", stats.DateBasis);
+        await AssertHomeTotalsMatchStatistics(client, stats.Totals);
         Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/api/collection/statistics?month=13")).StatusCode);
     }
 
@@ -369,6 +422,7 @@ public sealed class CollectionExperienceTests(GamesDatabaseApiFactory factory) :
         Assert.Equal(2, Assert.Single(stats.UnlocksByGame, value => value.Game.Id == game.Id).Count);
         var detail = (await client.GetFromJsonAsync<GameDto>($"/api/games/{game.Id}"))!; Assert.Equal(4, detail.SteamAchievementsTotal); Assert.Equal(3, detail.SteamAchievementsUnlocked); Assert.True(detail.IsCompleted); Assert.False(detail.IsFullyCompleted);
         Assert.True(stats.Totals.UnknownAchievementDates >= 1);
+        await AssertHomeTotalsMatchStatistics(client, stats.Totals);
         var december = (await client.GetFromJsonAsync<CollectionStatisticsDto>("/api/collection/statistics?year=2026&month=12"))!;
         Assert.DoesNotContain(december.UnlocksByGame, value => value.Game.Id == game.Id);
     }

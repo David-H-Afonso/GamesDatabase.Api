@@ -120,11 +120,11 @@ public sealed class CollectionService(GamesDbContext context, IGameService gameS
             switch (row.Source.Kind)
             {
                 case "playlist":
-                    var list = await playlists.GetPlaylistByIdAsync(row.Source.PlaylistId!.Value, userId);
+                    var list = await playlists.GetHomePreviewAsync(row.Source.PlaylistId!.Value, userId, row.PreviewCount);
                     if (list is null) { result.State = "unavailable"; result.ErrorCode = "sourceUnavailable"; break; }
-                    result.SourceName = list.Name;
-                    result.TotalMatches = list.Items.Count;
-                    result.Items = list.Items.OrderBy(item => item.Position).Take(row.PreviewCount).Select(item => item.Game).ToList();
+                    result.SourceName = list.Value.Name;
+                    result.TotalMatches = list.Value.Total;
+                    result.Items = list.Value.Games;
                     break;
                 case "view":
                     var view = await context.GameViews.AsNoTracking().SingleOrDefaultAsync(value => value.UserId == userId && value.Id == row.Source.ViewId);
@@ -157,7 +157,7 @@ public sealed class CollectionService(GamesDbContext context, IGameService gameS
                     result.ServerTime = recommendations.ServerTime;
                     break;
                 case "summary":
-                    result.Summary = (await GetStatisticsAsync(userId, DateTime.UtcNow.Year, null, "finished", false)).Totals;
+                    result.Summary = await GetHomeTotalsAsync(userId);
                     break;
             }
             result.ReturnedCount = result.Items.Count;
@@ -277,6 +277,30 @@ public sealed class CollectionService(GamesDbContext context, IGameService gameS
     private static string Period(int year, int? month) => year.ToString(CultureInfo.InvariantCulture) + (month.HasValue ? $"-{month:00}" : "-");
     private static long? EffectiveMinutes(GameDto game) => GamePlaytime.Effective(game.ManualPlaytimeMinutes, game.SteamPlaytimeForever, game.ManualPlaytimeIsAdditive);
 
+    private static CollectionTotalsDto Totals(CollectionData data, int unknownAchievementDates)
+    {
+        var games = data.Games;
+        var tracked = games.Where(game => game.SteamAchievementsTotal > 0).ToList();
+        return new()
+        {
+            TotalGames = games.Count, EffectiveMinutes = games.Sum(game => (long)(EffectiveMinutes(game) ?? 0)),
+            SteamMinutes = games.Where(game => game.SteamAppId.HasValue).Sum(game => (long)(game.SteamPlaytimeForever ?? 0)),
+            ManualMinutes = games.Sum(game => (long)(game.ManualPlaytimeMinutes ?? 0)), TimedGames = games.Count(game => EffectiveMinutes(game).HasValue), MissingTimeGames = games.Count(game => !EffectiveMinutes(game).HasValue),
+            CompletedGames = games.Count(game => game.IsCompleted), FullyCompletedGames = games.Count(game => game.IsFullyCompleted),
+            ClosureGames = data.Entities.Count(game => IsoDate(game.Finished) is not null || game.GameReplays.Any(replay => IsoDate(replay.Finished) is not null)),
+            MissingFinishGames = games.Count(game => game.IsCompleted && IsoDate(game.Finished) is null), MissingStoryGames = games.Count(game => !game.Story.HasValue),
+            AchievementsUnlocked = tracked.Sum(game => game.SteamAchievementsUnlocked), AchievementsTotal = tracked.Sum(game => game.SteamAchievementsTotal), AchievementGames = tracked.Count, UnknownAchievementDates = unknownAchievementDates
+        };
+    }
+
+    private async Task<CollectionTotalsDto> GetHomeTotalsAsync(int userId)
+    {
+        var data = await LoadAsync(userId);
+        var dates = await SteamAchievementProgress.RequiredAchievements(context, userId).AsNoTracking().Where(value => value.Achieved)
+            .Select(value => value.UnlockTime).ToListAsync();
+        return Totals(data, dates.Count(date => !date.HasValue || date.Value.Year is < 2000 or > 2100));
+    }
+
     public async Task<CollectionStatisticsDto> GetStatisticsAsync(int userId, int year, int? month, string dateKind, bool allRanking)
     {
         var data = await LoadAsync(userId); var games = data.Games;
@@ -294,14 +318,7 @@ public sealed class CollectionService(GamesDbContext context, IGameService gameS
         return new()
         {
             Year = year, Month = month, DateKind = dateKind, Years = years,
-            Totals = new()
-            {
-                TotalGames = games.Count, EffectiveMinutes = games.Sum(game => (long)(EffectiveMinutes(game) ?? 0)),
-                SteamMinutes = games.Where(game => game.SteamAppId.HasValue).Sum(game => (long)(game.SteamPlaytimeForever ?? 0)),
-                ManualMinutes = games.Sum(game => (long)(game.ManualPlaytimeMinutes ?? 0)), TimedGames = games.Count(game => EffectiveMinutes(game).HasValue), MissingTimeGames = games.Count(game => !EffectiveMinutes(game).HasValue),
-                CompletedGames = games.Count(game => game.IsCompleted), FullyCompletedGames = games.Count(game => game.IsFullyCompleted), ClosureGames = finishes.Select(record => record.Game.Id).Distinct().Count(), MissingFinishGames = games.Count(game => game.IsCompleted && IsoDate(game.Finished) is null), MissingStoryGames = games.Count(game => !game.Story.HasValue),
-                AchievementsUnlocked = tracked.Sum(game => game.SteamAchievementsUnlocked), AchievementsTotal = tracked.Sum(game => game.SteamAchievementsTotal), AchievementGames = tracked.Count, UnknownAchievementDates = unlocks.Count - dated.Count
-            },
+            Totals = Totals(data, unlocks.Count - dated.Count),
             ByStatus = data.Entities.GroupBy(game => game.StatusId).Select(group => new CollectionStatusCountDto(group.Key, group.First().Status.Name, group.First().Status.Color, group.Count())).OrderByDescending(value => value.Count).ToList(),
             Months = Enumerable.Range(1, 12).Select(value =>
             {
