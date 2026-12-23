@@ -35,6 +35,15 @@ public sealed class GamesDatabaseApiFactory : WebApplicationFactory<Program>
         Environment.SetEnvironmentVariable("HOUSEHOLD_REDIRECT_URIS", RedirectUri);
     }
 
+    /// <summary>
+    /// Call before the host starts: EnsureCreated then fills an existing rollback-journal file,
+    /// like an installation from before WAL, instead of creating a new WAL database.
+    /// </summary>
+    public void StartFromExistingDatabaseFile()
+    {
+        if (!File.Exists(_databasePath)) File.WriteAllBytes(_databasePath, []);
+    }
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
