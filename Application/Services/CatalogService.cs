@@ -17,9 +17,7 @@ public class CatalogService : ICatalogService
         _context = context;
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════
     // STATUSES
-    // ═══════════════════════════════════════════════════════════════════════════
 
     public async Task<PagedResult<GameStatusDto>> GetStatusesAsync(QueryParameters parameters, int userId)
     {
@@ -355,9 +353,7 @@ public class CatalogService : ICatalogService
         });
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════
     // PLATFORMS
-    // ═══════════════════════════════════════════════════════════════════════════
 
     public async Task<PagedResult<GamePlatformDto>> GetPlatformsAsync(QueryParameters parameters, int userId)
     {
@@ -560,9 +556,7 @@ public class CatalogService : ICatalogService
         return CatalogServiceResult.Ok();
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════
     // PLAYWITH
-    // ═══════════════════════════════════════════════════════════════════════════
 
     public async Task<PagedResult<GamePlayWithDto>> GetPlayWithsAsync(QueryParameters parameters, int userId)
     {
@@ -747,9 +741,7 @@ public class CatalogService : ICatalogService
         return CatalogServiceResult.Ok();
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════
     // PLAYED STATUSES
-    // ═══════════════════════════════════════════════════════════════════════════
 
     public async Task<PagedResult<GamePlayedStatusDto>> GetPlayedStatusesAsync(QueryParameters parameters, int userId)
     {
@@ -930,9 +922,7 @@ public class CatalogService : ICatalogService
         return CatalogServiceResult.Ok();
     }
 
-    // ═══════════════════════════════════════════════════════════════════════════
     // REPLAY TYPES
-    // ═══════════════════════════════════════════════════════════════════════════
 
     public async Task<PagedResult<GameReplayTypeDto>> GetReplayTypesAsync(QueryParameters parameters, int userId)
     {

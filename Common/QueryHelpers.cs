@@ -64,7 +64,6 @@ public class GameQueryParameters : QueryParameters
     /// </summary>
     public string? ViewName { get; set; }
 
-    // ─── Replay filters ─────────────────────────────────────────────────
 
     public string? ReplayStartedFrom { get; set; }
     public string? ReplayStartedTo { get; set; }

@@ -5,7 +5,6 @@ namespace GamesDatabase.Api.Application.Interfaces;
 
 public interface ICatalogService
 {
-    // ─── Statuses ──────────────────────────────────────────────────────────────
     Task<PagedResult<GameStatusDto>> GetStatusesAsync(QueryParameters parameters, int userId);
     Task<IEnumerable<GameStatusDto>> GetActiveStatusesAsync(int userId);
     Task<IEnumerable<object>> GetOrderedStatusesAsync(int userId);
@@ -18,7 +17,6 @@ public interface ICatalogService
     Task<CatalogServiceResult<object>> ReassignSpecialStatusAsync(ReassignDefaultStatusDto dto, int userId);
     Task<CatalogServiceResult<object>> DeleteSpecialStatusAsync(int id, int userId);
 
-    // ─── Platforms ─────────────────────────────────────────────────────────────
     Task<PagedResult<GamePlatformDto>> GetPlatformsAsync(QueryParameters parameters, int userId);
     Task<IEnumerable<GamePlatformDto>> GetActivePlatformsAsync(int userId);
     Task<GamePlatformDto?> GetPlatformByIdAsync(int id, int userId);
@@ -27,7 +25,6 @@ public interface ICatalogService
     Task<CatalogServiceResult> ReorderPlatformsAsync(ReorderStatusesDto dto, int userId);
     Task<CatalogServiceResult> DeletePlatformAsync(int id, int userId);
 
-    // ─── PlayWith ──────────────────────────────────────────────────────────────
     Task<PagedResult<GamePlayWithDto>> GetPlayWithsAsync(QueryParameters parameters, int userId);
     Task<IEnumerable<GamePlayWithDto>> GetActivePlayWithsAsync(int userId);
     Task<GamePlayWithDto?> GetPlayWithByIdAsync(int id, int userId);
@@ -36,7 +33,6 @@ public interface ICatalogService
     Task<CatalogServiceResult> ReorderPlayWithsAsync(ReorderStatusesDto dto, int userId);
     Task<CatalogServiceResult> DeletePlayWithAsync(int id, int userId);
 
-    // ─── PlayedStatuses ────────────────────────────────────────────────────────
     Task<PagedResult<GamePlayedStatusDto>> GetPlayedStatusesAsync(QueryParameters parameters, int userId);
     Task<IEnumerable<GamePlayedStatusDto>> GetActivePlayedStatusesAsync(int userId);
     Task<GamePlayedStatusDto?> GetPlayedStatusByIdAsync(int id, int userId);
@@ -45,7 +41,6 @@ public interface ICatalogService
     Task<CatalogServiceResult> ReorderPlayedStatusesAsync(ReorderStatusesDto dto, int userId);
     Task<CatalogServiceResult> DeletePlayedStatusAsync(int id, int userId);
 
-    // ─── ReplayTypes ───────────────────────────────────────────────────────────
     Task<PagedResult<GameReplayTypeDto>> GetReplayTypesAsync(QueryParameters parameters, int userId);
     Task<IEnumerable<GameReplayTypeDto>> GetActiveReplayTypesAsync(int userId);
     Task<GameReplayTypeDto?> GetReplayTypeByIdAsync(int id, int userId);

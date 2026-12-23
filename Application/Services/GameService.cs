@@ -846,7 +846,6 @@ public class GameService : IGameService
         });
     }
 
-    // ─── Private helpers ──────────────────────────────────────────────────────
 
     private IQueryable<Game> ApplyTraditionalFilters(IQueryable<Game> query, GameQueryParameters parameters, int userId)
     {
@@ -1014,7 +1013,6 @@ public class GameService : IGameService
             };
         }
 
-        // ─── Replay filters ─────────────────────────────────────────────
         var hasReplayFilter =
             !string.IsNullOrEmpty(parameters.ReplayStartedFrom) ||
             !string.IsNullOrEmpty(parameters.ReplayStartedTo) ||

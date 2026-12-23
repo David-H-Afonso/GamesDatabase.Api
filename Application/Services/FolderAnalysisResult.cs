@@ -49,7 +49,6 @@ public class MissingGameFolder
     public string ExpectedFullPath { get; set; } = string.Empty;
 }
 
-// ─── Database Duplicate Detection ────────────────────────────────────────────
 
 public class DatabaseDuplicatesResult
 {

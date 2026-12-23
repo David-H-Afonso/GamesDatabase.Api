@@ -1,6 +1,5 @@
 namespace GamesDatabase.Api.Contracts;
 
-// ─── GameReplayType ────────────────────────────────────────────────────────────
 
 public class GameReplayTypeDto
 {
@@ -35,7 +34,6 @@ public class ReorderReplayTypesDto
     public List<int> OrderedIds { get; set; } = new List<int>();
 }
 
-// ─── GameReplay ────────────────────────────────────────────────────────────────
 
 public class GameReplayDto
 {
@@ -73,7 +71,6 @@ public class GameReplayUpdateDto
     public string? Released { get; set; }
 }
 
-// ─── GameHistoryEntry ─────────────────────────────────────────────────────────
 
 public class GameHistoryEntryDto
 {
