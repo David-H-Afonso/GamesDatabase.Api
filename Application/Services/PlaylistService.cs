@@ -98,6 +98,39 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
         return dto;
     }
 
+    public async Task<(string Name, int Total, List<GameDto> Games)?> GetHomePreviewAsync(int id, int userId, int previewCount)
+    {
+        var playlist = await context.Playlists.AsNoTracking()
+            .Where(item => item.Id == id && item.UserId == userId)
+            .Select(item => new { item.Name, item.IsAutomatic })
+            .SingleOrDefaultAsync();
+        if (playlist is null) return null;
+
+        // Automatic playlists need their existing rule ordering and limits until
+        // those semantics can be pushed into SQL without changing results.
+        if (playlist.IsAutomatic)
+        {
+            var automatic = await context.Playlists.AsNoTracking().SingleOrDefaultAsync(item => item.Id == id && item.UserId == userId);
+            if (automatic is null) return null;
+            await HydrateAutomaticItemsAsync(automatic, userId);
+            var preview = automatic.Items.OrderBy(item => item.Position).Take(previewCount).Select(item => item.Game.ToDto()).ToList();
+            await SteamAchievementProgress.FillGamesAsync(context, preview, userId);
+            return (automatic.Name, automatic.Items.Count, preview);
+        }
+
+        var items = context.PlaylistItems.AsNoTracking().Where(item => item.PlaylistId == id && item.Playlist.UserId == userId);
+        var total = await items.CountAsync();
+        var selected = await items.OrderBy(item => item.Position).Take(previewCount)
+            .Include(item => item.Game).ThenInclude(game => game.Status)
+            .Include(item => item.Game).ThenInclude(game => game.Platform)
+            .Include(item => item.Game).ThenInclude(game => game.PlayedStatus)
+            .Include(item => item.Game).ThenInclude(game => game.GamePlayWiths).ThenInclude(mapping => mapping.PlayWith)
+            .AsSplitQuery().ToListAsync();
+        var games = selected.Select(item => item.Game.ToDto()).ToList();
+        await SteamAchievementProgress.FillGamesAsync(context, games, userId);
+        return (playlist.Name, total, games);
+    }
+
     public async Task<CatalogServiceResult<PlaylistDto>> CreatePlaylistAsync(PlaylistCreateDto dto, int userId)
     {
         if (dto.IsAutomatic && ValidateRules(dto.Rules ?? new()) is { } ruleError) return CatalogServiceResult<PlaylistDto>.BadRequest(ruleError);
