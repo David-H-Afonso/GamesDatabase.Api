@@ -80,14 +80,29 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
     }
     public async Task<IEnumerable<PlaylistSummaryDto>> GetPlaylistsAsync(int userId)
     {
-        var playlists = await PlaylistQuery()
+        var playlists = await context.Playlists.AsNoTracking()
             .Where(playlist => playlist.UserId == userId)
             .OrderBy(playlist => playlist.SortOrder)
             .ThenBy(playlist => playlist.Name)
+            .ThenBy(playlist => playlist.Id)
             .ToListAsync();
-        foreach (var playlist in playlists) await HydrateAutomaticItemsAsync(playlist, userId);
+        var manual = (await context.PlaylistItems.AsNoTracking()
+            .Where(item => item.Playlist.UserId == userId && !item.Playlist.IsAutomatic)
+            .OrderBy(item => item.PlaylistId).ThenBy(item => item.Id)
+            .Select(item => new { item.PlaylistId, item.Position, item.Game.Hero, item.Game.Cover, item.Game.Logo })
+            .ToListAsync()).ToLookup(item => item.PlaylistId);
+        foreach (var playlist in playlists)
+        {
+            playlist.Items = playlist.IsAutomatic
+                ? (await RankAutomaticAsync(playlist, userId))
+                    .Select((game, position) => SummaryItem(position, game.Hero, game.Cover, game.Logo)).ToList()
+                : manual[playlist.Id].Select(item => SummaryItem(item.Position, item.Hero, item.Cover, item.Logo)).ToList();
+        }
         return playlists.Select(playlist => playlist.ToSummaryDto()).ToList();
     }
+
+    private static PlaylistItem SummaryItem(int position, string? hero, string? cover, string? logo) =>
+        new() { Position = position, Game = new Game { Hero = hero, Cover = cover, Logo = logo } };
 
     public async Task<PlaylistDto?> GetPlaylistByIdAsync(int id, int userId)
     {
@@ -106,16 +121,14 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
             .SingleOrDefaultAsync();
         if (playlist is null) return null;
 
-        // Automatic playlists need their existing rule ordering and limits until
-        // those semantics can be pushed into SQL without changing results.
         if (playlist.IsAutomatic)
         {
             var automatic = await context.Playlists.AsNoTracking().SingleOrDefaultAsync(item => item.Id == id && item.UserId == userId);
             if (automatic is null) return null;
-            await HydrateAutomaticItemsAsync(automatic, userId);
-            var preview = automatic.Items.OrderBy(item => item.Position).Take(previewCount).Select(item => item.Game.ToDto()).ToList();
+            var ranked = await RankAutomaticAsync(automatic, userId);
+            var preview = (await LoadGamesAsync(ranked.Take(previewCount).Select(game => game.Id), userId)).Select(game => game.ToDto()).ToList();
             await SteamAchievementProgress.FillGamesAsync(context, preview, userId);
-            return (automatic.Name, automatic.Items.Count, preview);
+            return (automatic.Name, ranked.Count, preview);
         }
 
         var items = context.PlaylistItems.AsNoTracking().Where(item => item.PlaylistId == id && item.Playlist.UserId == userId);
@@ -342,11 +355,11 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
             // Automatic entries are virtual: do not attach them to the tracked
             // collection that SaveChanges would persist as manual items.
             var virtualPlaylist = new Playlist { Id = playlist.Id, IsAutomatic = true, RulesJson = playlist.RulesJson, MaxLength = playlist.MaxLength };
-            await HydrateAutomaticItemsAsync(virtualPlaylist, userId);
+            var members = await RankAutomaticAsync(virtualPlaylist, userId);
             var automaticRules = string.IsNullOrWhiteSpace(playlist.RulesJson)
                 ? new PlaylistRulesDto()
                 : JsonSerializer.Deserialize<PlaylistRulesDto>(playlist.RulesJson) ?? new PlaylistRulesDto();
-            var automaticGameIds = virtualPlaylist.Items.Select(item => item.GameId).ToHashSet();
+            var automaticGameIds = members.Select(game => game.Id).ToHashSet();
             if (dto.OrderedIds.Count != automaticGameIds.Count
                 || dto.OrderedIds.Distinct().Count() != dto.OrderedIds.Count
                 || dto.OrderedIds.Any(gameId => !automaticGameIds.Contains(gameId)))
@@ -474,10 +487,10 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
         if (ValidateRules(request.Rules) is { } error) return CatalogServiceResult<PlaylistPreviewDto>.BadRequest(error);
         var matches = await AutomaticQuery(request.Rules, userId).CountAsync();
         var transient = new Playlist { UserId = userId, IsAutomatic = true, MaxLength = request.MaxLength, RulesJson = JsonSerializer.Serialize(request.Rules) };
-        await HydrateAutomaticItemsAsync(transient, userId);
-        var games = transient.Items.OrderBy(item => item.Position).Take(request.PreviewCount).Select(item => item.Game.ToDto()).ToList();
+        var ranked = await RankAutomaticAsync(transient, userId);
+        var games = (await LoadGamesAsync(ranked.Take(request.PreviewCount).Select(game => game.Id), userId)).Select(game => game.ToDto()).ToList();
         await SteamAchievementProgress.FillGamesAsync(context, games, userId);
-        return CatalogServiceResult<PlaylistPreviewDto>.Ok(new() { TotalMatches = matches, ReturnedCount = transient.Items.Count, Games = games });
+        return CatalogServiceResult<PlaylistPreviewDto>.Ok(new() { TotalMatches = matches, ReturnedCount = ranked.Count, Games = games });
     }
 
     public static string? ValidateRules(PlaylistRulesDto rules)
@@ -499,17 +512,22 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
     {
         if (ValidateRules(rules) is { } error) return CatalogServiceResult<PagedResult<GameDto>>.BadRequest(error);
         var transient = new Playlist { UserId = userId, IsAutomatic = true, MaxLength = maxLength, RulesJson = JsonSerializer.Serialize(rules) };
-        await HydrateAutomaticItemsAsync(transient, userId);
         var phrase = new NameSearchDto { IncludeTerms = string.IsNullOrWhiteSpace(search) ? [] : [search] };
-        var candidates = transient.Items.OrderBy(item => item.Position).Where(item => NameSearchMatching.Matches(item.Game.Name, phrase)).ToList();
+        var candidates = (await RankAutomaticAsync(transient, userId)).Where(game => NameSearchMatching.Matches(game.Name, phrase)).ToList();
         page = Math.Clamp(page, 1, 1_000_000); pageSize = Math.Clamp(pageSize, 1, 200);
-        var games = candidates.Skip((page - 1) * pageSize).Take(pageSize).Select(item => item.Game.ToDto()).ToList();
+        var games = (await LoadGamesAsync(candidates.Skip((page - 1) * pageSize).Take(pageSize).Select(game => game.Id), userId)).Select(game => game.ToDto()).ToList();
         await SteamAchievementProgress.FillGamesAsync(context, games, userId);
         return CatalogServiceResult<PagedResult<GameDto>>.Ok(new() { Data = games, TotalCount = candidates.Count, Page = page, PageSize = pageSize });
     }
 
     // Automatic members are virtual read models, never tracked entity graphs.
     // A later save in the same scope must not attach or persist these members.
+    private static IQueryable<Game> WithGameGraph(IQueryable<Game> query) => query
+        .Include(game => game.Status)
+        .Include(game => game.Platform)
+        .Include(game => game.PlayedStatus)
+        .Include(game => game.GamePlayWiths).ThenInclude(mapping => mapping.PlayWith);
+
     private IQueryable<Playlist> PlaylistQuery() => context.Playlists.AsNoTracking()
         .Include(playlist => playlist.Items).ThenInclude(item => item.Game).ThenInclude(game => game.Status)
         .Include(playlist => playlist.Items).ThenInclude(item => item.Game).ThenInclude(game => game.Platform)
@@ -521,9 +539,31 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
         await SteamAchievementProgress.FillGamesAsync(context, playlist.Items.Select(item => item.Game), userId);
     }
 
+    // Only the columns that ordering and summaries read. Automatic lists can match the
+    // whole library, so the full game graph is loaded just for the games returned.
+    private sealed record RankedGame(int Id, int StatusId, string Name, int? Grade, int? Critic, string? CriticProvider,
+        int? Story, decimal? Score, string? Released, DateTime UpdatedAt, string? Hero, string? Cover, string? Logo);
+
     private async Task HydrateAutomaticItemsAsync(Playlist playlist, int userId)
     {
         if (!playlist.IsAutomatic) return;
+        var ranked = await RankAutomaticAsync(playlist, userId);
+        var games = await LoadGamesAsync(ranked.Select(game => game.Id), userId);
+        playlist.Items = games.Select((game, position) => new PlaylistItem { Id = game.Id, PlaylistId = playlist.Id, GameId = game.Id, Position = position, Game = game, Playlist = playlist }).ToList();
+    }
+
+    // Returns the games in the order of the ids; a game deleted in between is skipped.
+    private async Task<List<Game>> LoadGamesAsync(IEnumerable<int> orderedIds, int userId)
+    {
+        var ids = orderedIds.ToList();
+        if (ids.Count == 0) return [];
+        var games = await WithGameGraph(context.Games.AsNoTracking().Where(game => game.UserId == userId && ids.Contains(game.Id)))
+            .ToDictionaryAsync(game => game.Id);
+        return ids.Where(games.ContainsKey).Select(id => games[id]).ToList();
+    }
+
+    private async Task<List<RankedGame>> RankAutomaticAsync(Playlist playlist, int userId)
+    {
         var rules = ReadRules(playlist);
         var sortBy = rules.SortBy.ToLowerInvariant();
         var viewSort = sortBy switch
@@ -532,10 +572,14 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
             "effectiveplayeddate" when rules.PlayedYear.HasValue => SortField.EffectiveFinished,
             _ => (SortField?)null
         };
+        var query = AutomaticQuery(rules, userId, viewSort);
+        // Ties keep the ID order: every in-memory sort below is stable over this input.
+        if (!viewSort.HasValue) query = query.OrderBy(game => game.Id);
         // Owned game IDs are the playlist identity; overlapping or duplicate rows
         // must never produce the same PlaylistItem twice (shared titles stay distinct).
-        var games = (await AutomaticQuery(rules, userId, viewSort).ToListAsync()).DistinctBy(game => game.Id).ToList();
-        IEnumerable<Game> ordered = viewSort.HasValue ? games : sortBy switch
+        var games = (await query.Select(game => new RankedGame(game.Id, game.StatusId, game.Name, game.Grade, game.Critic, game.CriticProvider,
+            game.Story, game.Score, game.Released, game.UpdatedAt, game.Hero, game.Cover, game.Logo)).ToListAsync()).DistinctBy(game => game.Id).ToList();
+        IEnumerable<RankedGame> ordered = viewSort.HasValue ? games : sortBy switch
         {
             "name" => games.OrderBy(game => game.Name),
             "grade" => games.OrderBy(game => game.Grade),
@@ -559,15 +603,15 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
         }
         if (rules.Limit is > 0) ordered = ordered.Take(rules.Limit.Value);
         if (playlist.MaxLength is > 0) ordered = ordered.Take(playlist.MaxLength.Value);
-        playlist.Items = ordered.Select((game, position) => new PlaylistItem { Id = game.Id, PlaylistId = playlist.Id, GameId = game.Id, Position = position, Game = game, Playlist = playlist }).ToList();
+        return ordered.ToList();
     }
 
     // Games carrying the selected rating source are ranked first; games with another
     // source or no score remain in the playlist, after the ranked block by name.
-    private static IEnumerable<Game> OrderByProviderRating(IEnumerable<Game> games, string targetProvider, bool descending)
+    private static IEnumerable<RankedGame> OrderByProviderRating(IEnumerable<RankedGame> games, string targetProvider, bool descending)
     {
-        static string ResolveProvider(Game game) => string.IsNullOrWhiteSpace(game.CriticProvider) ? "Metacritic" : game.CriticProvider.Trim();
-        bool IsRanked(Game game) => game.Critic.HasValue && string.Equals(ResolveProvider(game), targetProvider, StringComparison.OrdinalIgnoreCase);
+        static string ResolveProvider(RankedGame game) => string.IsNullOrWhiteSpace(game.CriticProvider) ? "Metacritic" : game.CriticProvider.Trim();
+        bool IsRanked(RankedGame game) => game.Critic.HasValue && string.Equals(ResolveProvider(game), targetProvider, StringComparison.OrdinalIgnoreCase);
         var ranked = games.Where(IsRanked);
         var orderedRanked = descending
             ? ranked.OrderByDescending(game => game.Critic!.Value)
@@ -586,12 +630,7 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
 
     private IQueryable<Game> AutomaticQuery(PlaylistRulesDto rules, int userId, SortField? viewSort = null)
     {
-        var query = context.Games.AsNoTracking()
-            .Include(game => game.Status)
-            .Include(game => game.Platform)
-            .Include(game => game.PlayedStatus)
-            .Include(game => game.GamePlayWiths).ThenInclude(mapping => mapping.PlayWith)
-            .Where(game => game.UserId == userId);
+        var query = context.Games.AsNoTracking().Where(game => game.UserId == userId);
         if (rules.ExcludedGameIds.Count > 0) query = query.Where(game => !rules.ExcludedGameIds.Contains(game.Id));
         if (rules.NameSearch is not null)
         {
@@ -624,7 +663,11 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
         }
         if (rules.HasSteam.HasValue) query = rules.HasSteam.Value ? query.Where(game => game.SteamAppId.HasValue) : query.Where(game => !game.SteamAppId.HasValue);
         if ((rules.GotyYear ?? rules.PlayedYear) is int year)
+        {
             query = viewFilters.ApplyFilters(query, YearViewConfiguration(year, rules.GotyYear.HasValue, viewSort, rules.SortDescending), userId);
+            // Before the completion filters, while the query is still the ordered one.
+            if (viewSort.HasValue) query = ((IOrderedQueryable<Game>)query).ThenBy(game => game.Id);
+        }
         return SteamAchievementProgress.ApplyFilters(query, context, userId, rules.FullCompletion, rules.AllAchievements);
     }
 
