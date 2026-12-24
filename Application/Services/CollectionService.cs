@@ -145,6 +145,7 @@ public sealed class CollectionService(GamesDbContext context, IGameService gameS
                     var f0 = focus.ElementAtOrDefault(0); var f1 = focus.ElementAtOrDefault(1); var f2 = focus.ElementAtOrDefault(2); var f3 = focus.ElementAtOrDefault(3);
                     result.TotalMatches = await playing.CountAsync();
                     var playingGames = await playing.OrderBy(game => game.Id == f0 ? 0 : game.Id == f1 ? 1 : game.Id == f2 ? 2 : game.Id == f3 ? 3 : 4).ThenBy(game => game.Name).Take(row.PreviewCount).ToListAsync();
+                    await context.AttachPlatformsAsync(playingGames);
                     result.Items = playingGames.Select(game => game.ToDto()).ToList();
                     await SteamAchievementProgress.FillGamesAsync(context, result.Items, userId);
                     break;
@@ -231,7 +232,7 @@ public sealed class CollectionService(GamesDbContext context, IGameService gameS
     }
 
     private IQueryable<Game> QueryGames(int userId) => context.Games.AsNoTracking().AsSplitQuery().Where(game => game.UserId == userId)
-        .Include(game => game.Status).Include(game => game.Platform).Include(game => game.PlayedStatus)
+        .Include(game => game.Status).Include(game => game.PlayedStatus)
         .Include(game => game.GamePlayWiths).ThenInclude(mapping => mapping.PlayWith);
 
     private Task<CollectionData> LoadAsync(int userId)
@@ -243,6 +244,7 @@ public sealed class CollectionService(GamesDbContext context, IGameService gameS
     private async Task<CollectionData> LoadCoreAsync(int userId)
     {
         var entities = await QueryGames(userId).Include(game => game.GameReplays).ThenInclude(replay => replay.ReplayType).ToListAsync();
+        await context.AttachPlatformsAsync(entities);
         var games = entities.Select(game => game.ToDto()).ToList();
         await SteamAchievementProgress.FillGamesAsync(context, games, userId);
         return new(entities, games);

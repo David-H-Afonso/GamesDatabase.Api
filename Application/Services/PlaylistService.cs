@@ -107,7 +107,11 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
     public async Task<PlaylistDto?> GetPlaylistByIdAsync(int id, int userId)
     {
         var playlist = await PlaylistQuery().FirstOrDefaultAsync(item => item.Id == id && item.UserId == userId);
-        if (playlist is not null) await HydrateAutomaticItemsAsync(playlist, userId);
+        if (playlist is not null)
+        {
+            await HydrateAutomaticItemsAsync(playlist, userId);
+            if (!playlist.IsAutomatic) await context.AttachPlatformsAsync(playlist.Items.Select(item => item.Game).ToList());
+        }
         var dto = playlist?.ToDto();
         if (dto is not null) await FillSteamAchievementStatsAsync(dto, userId);
         return dto;
@@ -135,10 +139,10 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
         var total = await items.CountAsync();
         var selected = await items.OrderBy(item => item.Position).Take(previewCount)
             .Include(item => item.Game).ThenInclude(game => game.Status)
-            .Include(item => item.Game).ThenInclude(game => game.Platform)
             .Include(item => item.Game).ThenInclude(game => game.PlayedStatus)
             .Include(item => item.Game).ThenInclude(game => game.GamePlayWiths).ThenInclude(mapping => mapping.PlayWith)
             .AsSplitQuery().ToListAsync();
+        await context.AttachPlatformsAsync(selected.Select(item => item.Game).ToList());
         var games = selected.Select(item => item.Game.ToDto()).ToList();
         await SteamAchievementProgress.FillGamesAsync(context, games, userId);
         return (playlist.Name, total, games);
@@ -524,13 +528,11 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
     // A later save in the same scope must not attach or persist these members.
     private static IQueryable<Game> WithGameGraph(IQueryable<Game> query) => query
         .Include(game => game.Status)
-        .Include(game => game.Platform)
         .Include(game => game.PlayedStatus)
         .Include(game => game.GamePlayWiths).ThenInclude(mapping => mapping.PlayWith);
 
     private IQueryable<Playlist> PlaylistQuery() => context.Playlists.AsNoTracking()
         .Include(playlist => playlist.Items).ThenInclude(item => item.Game).ThenInclude(game => game.Status)
-        .Include(playlist => playlist.Items).ThenInclude(item => item.Game).ThenInclude(game => game.Platform)
         .Include(playlist => playlist.Items).ThenInclude(item => item.Game).ThenInclude(game => game.PlayedStatus)
         .Include(playlist => playlist.Items).ThenInclude(item => item.Game).ThenInclude(game => game.GamePlayWiths).ThenInclude(mapping => mapping.PlayWith);
 
@@ -559,6 +561,7 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
         if (ids.Count == 0) return [];
         var games = await WithGameGraph(context.Games.AsNoTracking().Where(game => game.UserId == userId && ids.Contains(game.Id)))
             .ToDictionaryAsync(game => game.Id);
+        await context.AttachPlatformsAsync(games.Values);
         return ids.Where(games.ContainsKey).Select(id => games[id]).ToList();
     }
 
