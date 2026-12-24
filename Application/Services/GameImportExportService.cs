@@ -318,6 +318,7 @@ public class GameImportExportService : IGameImportExportService
             if (transaction is not null) await transaction.CommitAsync();
             return SnapshotResponse(restored);
         }
+        BlankAsNull(allRecords);
         var warnings = new List<string>();
         var hasHeroHeader = csv.HeaderRecord?.Any(header => string.Equals(header, "Hero", StringComparison.OrdinalIgnoreCase)) == true;
         var hasFavoriteHeader = csv.HeaderRecord?.Any(header => string.Equals(header, "Favorite", StringComparison.OrdinalIgnoreCase)) == true;
@@ -912,6 +913,23 @@ public class GameImportExportService : IGameImportExportService
         return ReadWholeFile(csv);
     }
 
+    /// <summary>A CSV cannot tell "empty" from "no value"; store the latter, as the editor does.</summary>
+    private static void BlankAsNull(List<FullExportModel> records)
+    {
+        foreach (var record in records)
+        {
+            if (record.Released == "") record.Released = null;
+            if (record.Started == "") record.Started = null;
+            if (record.Finished == "") record.Finished = null;
+            if (record.Comment == "") record.Comment = null;
+            if (record.Logo == "") record.Logo = null;
+            if (record.Hero == "") record.Hero = null;
+            if (record.Cover == "") record.Cover = null;
+            if (record.CriticProvider == "") record.CriticProvider = null;
+            if (record.KeyStoreUrl == "") record.KeyStoreUrl = null;
+        }
+    }
+
     private static List<FullExportModel> ReadWholeFile(CsvReader csv)
     {
         try
@@ -1094,6 +1112,8 @@ public class GameImportExportService : IGameImportExportService
                 .Where(r => r.Type == "Game" && !string.IsNullOrWhiteSpace(r.Name))
                 .ToList();
         }
+
+        BlankAsNull(gameRows);
 
         var notFulfilledStatus = await _context.GameStatuses
             .FirstOrDefaultAsync(s => s.UserId == userId && s.StatusType == SpecialStatusType.NotFulfilled && s.IsDefault);
