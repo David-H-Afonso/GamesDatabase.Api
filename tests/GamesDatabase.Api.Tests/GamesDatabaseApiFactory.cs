@@ -4,6 +4,7 @@ using GamesDatabase.Api.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -147,6 +148,8 @@ public sealed class GamesDatabaseApiFactory : WebApplicationFactory<Program>
     {
         base.Dispose(disposing);
         _seedLock.Dispose();
+        // Pooled connections keep the file open on Windows, and it could not be deleted.
+        SqliteConnection.ClearAllPools();
         TryDelete(_databasePath);
         TryDelete(_databasePath + "-shm");
         TryDelete(_databasePath + "-wal");
