@@ -182,7 +182,7 @@ public sealed class CollectionService(GamesDbContext context, IGameService gameS
         {
             var list = await playlists.GetPlaylistByIdAsync(row.Source.PlaylistId ?? 0, userId);
             if (list is null) return null;
-            var games = list.Items.OrderBy(item => item.Position).Select(item => item.Game).Where(game => NameSearchMatching.Matches(game.Name, phrase)).ToList();
+            var games = list.Items.OrderBy(item => item.Position).Select(item => item.Game).Where(game => NameSearchMatching.Matches(game.Name, phrase, ignorePunctuation: true)).ToList();
             return new() { Data = games.Skip((page - 1) * pageSize).Take(pageSize), TotalCount = games.Count, Page = page, PageSize = pageSize };
         }
         if (row.Source.Kind == "view")
@@ -372,7 +372,7 @@ public sealed class CollectionService(GamesDbContext context, IGameService gameS
             _ => throw new ArgumentException("Unknown collection metric.")
         };
         var phrase = new NameSearchDto { IncludeTerms = string.IsNullOrWhiteSpace(search) ? [] : [search] };
-        var list = games.Where(game => NameSearchMatching.Matches(game.Name, phrase)).ToList(); page = Math.Clamp(page, 1, 1_000_000); pageSize = Math.Clamp(pageSize, 1, 200);
+        var list = games.Where(game => NameSearchMatching.Matches(game.Name, phrase, ignorePunctuation: true)).ToList(); page = Math.Clamp(page, 1, 1_000_000); pageSize = Math.Clamp(pageSize, 1, 200);
         return new() { Data = list.Skip((page - 1) * pageSize).Take(pageSize).ToList(), TotalCount = list.Count, Page = page, PageSize = pageSize };
     }
 }

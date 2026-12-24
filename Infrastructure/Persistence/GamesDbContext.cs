@@ -166,6 +166,7 @@ public class GamesDbContext : DbContext
         base.OnModelCreating(modelBuilder);
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(GamesDbContext).Assembly);
         modelBuilder.HasDbFunction(typeof(NameSearchMatching).GetMethod(nameof(NameSearchMatching.SqlMatch))!).HasName("gdb_name_match");
+        modelBuilder.HasDbFunction(typeof(NameSearchMatching).GetMethod(nameof(NameSearchMatching.SqlSearch))!).HasName("gdb_name_search");
         modelBuilder.HasDbFunction(typeof(ReleaseDateMatching).GetMethod(nameof(ReleaseDateMatching.OnOrAfter))!).HasName("gdb_release_on_or_after");
         modelBuilder.HasDbFunction(typeof(ReleaseDateMatching).GetMethod(nameof(ReleaseDateMatching.InYear))!).HasName("gdb_release_in_year");
     }

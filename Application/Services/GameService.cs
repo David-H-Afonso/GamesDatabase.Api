@@ -855,13 +855,13 @@ public class GameService : IGameService
         {
             var json = NameSearchMatching.Serialize(parameters.NameSearch);
             query = parameters.SearchMetadata
-                ? query.Where(game => NameSearchMatching.SqlMatch(game.Name + " · " + (game.Comment ?? "") + " · " + (game.Developer ?? ""), json))
-                : query.Where(game => NameSearchMatching.SqlMatch(game.Name, json));
+                ? query.Where(game => NameSearchMatching.SqlSearch(game.Name + " · " + (game.Comment ?? "") + " · " + (game.Developer ?? ""), json))
+                : query.Where(game => NameSearchMatching.SqlSearch(game.Name, json));
         }
         else if (!string.IsNullOrWhiteSpace(parameters.Search))
         {
             var json = NameSearchMatching.Serialize(new NameSearchDto { IncludeTerms = [parameters.Search] });
-            query = query.Where(game => NameSearchMatching.SqlMatch(game.Name + " · " + (game.Comment ?? "") + " · " + (game.Developer ?? ""), json));
+            query = query.Where(game => NameSearchMatching.SqlSearch(game.Name + " · " + (game.Comment ?? "") + " · " + (game.Developer ?? ""), json));
         }
 
         if (parameters.StatusId.HasValue)
