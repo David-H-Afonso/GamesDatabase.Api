@@ -391,6 +391,7 @@ public class GameImportExportService : IGameImportExportService
             {
                 Type = "Replay",
                 Name = r.Game?.Name ?? "",
+                GameId = r.GameId.ToString(CultureInfo.InvariantCulture),
                 Status = r.ReplayType?.Name ?? "",
                 Started = r.Started ?? "",
                 Finished = r.Finished ?? "",
@@ -410,6 +411,7 @@ public class GameImportExportService : IGameImportExportService
             {
                 Type = "History",
                 Name = h.GameName,
+                GameId = h.GameId?.ToString(CultureInfo.InvariantCulture) ?? "",
                 Status = h.ActionType,
                 Started = h.ChangedAt.ToString("O"),
                 HistoryField = h.Field,
@@ -428,8 +430,34 @@ public class GameImportExportService : IGameImportExportService
         return memoryStream.ToArray();
     }
 
+    // Two imports of one file at the same time would each create the same new games.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, SemaphoreSlim> ImportGates = new();
+
+    private static async Task<IDisposable> EnterImportAsync(int userId)
+    {
+        var gate = ImportGates.GetOrAdd(userId, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync();
+        return new ImportLease(gate);
+    }
+
+    private sealed class ImportLease(SemaphoreSlim gate) : IDisposable
+    {
+        public void Dispose() => gate.Release();
+    }
+
+    private async Task<int?[]> MatchImportedGamesAsync(IReadOnlyList<FullExportModel> rows, int userId)
+    {
+        var stored = await _context.Games.AsNoTracking().Where(game => game.UserId == userId)
+            .Select(game => new ImportGameIdentity(game.Id, game.Name, game.SteamAppId, game.Platform != null ? game.Platform.Name : null, game.Released))
+            .ToListAsync();
+        return ImportGameMatcher.Match(
+            rows.Select(row => new ImportGameIdentity(ParseNullableInt(row.GameId), row.Name ?? "", ParseNullableInt(row.SteamAppId), row.Platform, row.Released)).ToList(),
+            stored);
+    }
+
     public async Task<object> ImportFullDatabaseAsync(Stream csvStream, int userId)
     {
+        using var gate = await EnterImportAsync(userId);
         var results = new { platformsImported = 0, platformsUpdated = 0, statusesImported = 0, statusesUpdated = 0, playWithsImported = 0, playWithsUpdated = 0, playedStatusesImported = 0, playedStatusesUpdated = 0, viewsImported = 0, viewsUpdated = 0, gamesImported = 0, gamesUpdated = 0, replayTypesImported = 0, replayTypesUpdated = 0, replaysImported = 0, replaysUpdated = 0, playlistsImported = 0, playlistsUpdated = 0, historyImported = 0, errors = new List<string>() };
         using var reader = new StreamReader(csvStream, Encoding.UTF8);
         using var csv = new CsvReader(reader, new CsvConfiguration(CultureInfo.InvariantCulture) { Delimiter = _exportSettings.CsvDelimiter, HeaderValidated = null, MissingFieldFound = null });
@@ -439,6 +467,7 @@ public class GameImportExportService : IGameImportExportService
         var hasFavoriteHeader = csv.HeaderRecord?.Any(header => string.Equals(header, "Favorite", StringComparison.OrdinalIgnoreCase)) == true;
         var hasDeveloperHeader = csv.HeaderRecord?.Any(header => string.Equals(header, "Developer", StringComparison.OrdinalIgnoreCase)) == true;
         var hasAdditiveHeader = csv.HeaderRecord?.Any(header => string.Equals(header, "ManualPlaytimeIsAdditive", StringComparison.OrdinalIgnoreCase)) == true;
+        var columns = new HashSet<string>(csv.HeaderRecord ?? [], StringComparer.OrdinalIgnoreCase);
         var allRecords = csv.GetRecords<FullExportModel>().ToList();
         var platforms = allRecords.Where(r => r.Type == "Platform").ToList();
         var statuses = allRecords.Where(r => r.Type == "Status").ToList();
@@ -562,7 +591,16 @@ public class GameImportExportService : IGameImportExportService
             await viewTransaction.CommitAsync();
         }
 
-        foreach (var record in games)
+        var targets = await MatchImportedGamesAsync(games, userId);
+        // Exported ID to stored ID: a title alone cannot tell two same-titled games apart.
+        var restoredIds = new Dictionary<int, int>();
+        async Task<Game?> ImportedGameAsync(FullExportModel row)
+        {
+            if (ParseNullableInt(row.GameId) is { } exported && restoredIds.TryGetValue(exported, out var id))
+                return await _context.Games.FirstOrDefaultAsync(game => game.Id == id && game.UserId == userId);
+            return await _context.Games.FirstOrDefaultAsync(game => game.Name.ToLower() == row.Name.ToLower() && game.UserId == userId);
+        }
+        foreach (var (record, targetId) in games.Zip(targets))
         {
             try
             {
@@ -584,7 +622,7 @@ public class GameImportExportService : IGameImportExportService
                 }
 
                 var playedStatus = string.IsNullOrWhiteSpace(record.PlayedStatus) ? null : await _context.GamePlayedStatuses.FirstOrDefaultAsync(p => p.Name.ToLower() == record.PlayedStatus.ToLower() && p.UserId == userId);
-                var existing = await _context.Games.Include(g => g.GamePlayWiths).FirstOrDefaultAsync(g => g.Name.ToLower() == record.Name.ToLower() && g.UserId == userId);
+                var existing = targetId is null ? null : await _context.Games.Include(g => g.GamePlayWiths).FirstOrDefaultAsync(g => g.Id == targetId && g.UserId == userId);
 
                 if (existing != null)
                 {
@@ -608,10 +646,11 @@ public class GameImportExportService : IGameImportExportService
                     existing.KeyStoreUrl = record.KeyStoreUrl;
                     if (hasFavoriteHeader)
                         existing.Favorite = bool.TryParse(record.Favorite, out var existingFavorite) && existingFavorite;
-                    existing.SteamAppId = ParseNullableInt(record.SteamAppId);
-                    existing.SteamPlaytimeForever = ParseNullableInt(record.SteamPlaytimeForever);
-                    existing.SteamPlaytime2Weeks = ParseNullableInt(record.SteamPlaytime2Weeks);
-                    existing.SteamLastSynced = ParseNullableDateTime(record.SteamLastSynced);
+                    // A file without one of these columns says nothing about that Steam value.
+                    if (columns.Contains("SteamAppId")) existing.SteamAppId = ParseNullableInt(record.SteamAppId);
+                    if (columns.Contains("SteamPlaytimeForever")) existing.SteamPlaytimeForever = ParseNullableInt(record.SteamPlaytimeForever);
+                    if (columns.Contains("SteamPlaytime2Weeks")) existing.SteamPlaytime2Weeks = ParseNullableInt(record.SteamPlaytime2Weeks);
+                    if (columns.Contains("SteamLastSynced")) existing.SteamLastSynced = ParseNullableDateTime(record.SteamLastSynced);
                     existing.ManualPlaytimeMinutes = manualMinutes;
                     if (additiveMode.HasValue) existing.ManualPlaytimeIsAdditive = additiveMode.Value;
                     ApplyManualCompletion(existing, record);
@@ -630,6 +669,7 @@ public class GameImportExportService : IGameImportExportService
                     }
 
                     _context.Entry(existing).State = EntityState.Modified;
+                    if (ParseNullableInt(record.GameId) is { } updatedId) restoredIds[updatedId] = existing.Id;
 
                     results = results with { gamesUpdated = results.gamesUpdated + 1 };
                 }
@@ -671,6 +711,7 @@ public class GameImportExportService : IGameImportExportService
                     newGame.CalculateScore();
                     _context.Games.Add(newGame);
                     await _context.SaveChangesAsync();
+                    if (ParseNullableInt(record.GameId) is { } createdId) restoredIds[createdId] = newGame.Id;
 
                     foreach (var pwId in playWithIds)
                     {
@@ -740,7 +781,11 @@ public class GameImportExportService : IGameImportExportService
                 {
                     Game? game = null;
                     var exportedGameId = ParseNullableInt(itemRecord.GameId);
-                    if (exportedGameId.HasValue)
+                    if (exportedGameId.HasValue && restoredIds.ContainsKey(exportedGameId.Value))
+                    {
+                        game = await ImportedGameAsync(itemRecord);
+                    }
+                    else if (exportedGameId.HasValue)
                     {
                         game = await _context.Games.FirstOrDefaultAsync(candidate => candidate.UserId == userId
                             && candidate.Id == exportedGameId.Value
@@ -839,7 +884,7 @@ public class GameImportExportService : IGameImportExportService
             try
             {
                 if (string.IsNullOrWhiteSpace(record.Name)) continue;
-                var game = await _context.Games.FirstOrDefaultAsync(g => g.Name.ToLower() == record.Name.ToLower() && g.UserId == userId);
+                var game = await ImportedGameAsync(record);
                 if (game == null) { results.errors.Add($"Replay: Game '{record.Name}' not found"); continue; }
 
                 var replayTypeName = record.Status ?? "";
@@ -912,7 +957,7 @@ public class GameImportExportService : IGameImportExportService
 
                 if (!exists)
                 {
-                    var game = await _context.Games.FirstOrDefaultAsync(g => g.Name.ToLower() == record.Name.ToLower() && g.UserId == userId);
+                    var game = await ImportedGameAsync(record);
                     _context.GameHistoryEntries.Add(new GameHistoryEntry
                     {
                         UserId = userId,
@@ -1053,6 +1098,7 @@ public class GameImportExportService : IGameImportExportService
 
     public async Task<SelectiveImportResult> SelectiveImportGamesAsync(Stream? csvFileStream, string? csvText, string? configJson, int userId)
     {
+        using var gate = await EnterImportAsync(userId);
         var config = new SelectiveImportConfig();
         if (!string.IsNullOrWhiteSpace(configJson))
         {
@@ -1086,6 +1132,7 @@ public class GameImportExportService : IGameImportExportService
         bool hasFavoriteHeader;
         bool hasDeveloperHeader;
         bool hasAdditiveHeader;
+        HashSet<string> columns;
         var csvConfig = new CsvConfiguration(CultureInfo.InvariantCulture)
         {
             Delimiter = _exportSettings.CsvDelimiter,
@@ -1103,6 +1150,7 @@ public class GameImportExportService : IGameImportExportService
             hasFavoriteHeader = csvReader.HeaderRecord?.Any(header => string.Equals(header, "Favorite", StringComparison.OrdinalIgnoreCase)) == true;
             hasDeveloperHeader = csvReader.HeaderRecord?.Any(header => string.Equals(header, "Developer", StringComparison.OrdinalIgnoreCase)) == true;
             hasAdditiveHeader = csvReader.HeaderRecord?.Any(header => string.Equals(header, "ManualPlaytimeIsAdditive", StringComparison.OrdinalIgnoreCase)) == true;
+            columns = new HashSet<string>(csvReader.HeaderRecord ?? [], StringComparer.OrdinalIgnoreCase);
             gameRows = csvReader.GetRecords<FullExportModel>()
                 .Where(r => r.Type == "Game" && !string.IsNullOrWhiteSpace(r.Name))
                 .ToList();
@@ -1117,6 +1165,7 @@ public class GameImportExportService : IGameImportExportService
             hasFavoriteHeader = csvReader.HeaderRecord?.Any(header => string.Equals(header, "Favorite", StringComparison.OrdinalIgnoreCase)) == true;
             hasDeveloperHeader = csvReader.HeaderRecord?.Any(header => string.Equals(header, "Developer", StringComparison.OrdinalIgnoreCase)) == true;
             hasAdditiveHeader = csvReader.HeaderRecord?.Any(header => string.Equals(header, "ManualPlaytimeIsAdditive", StringComparison.OrdinalIgnoreCase)) == true;
+            columns = new HashSet<string>(csvReader.HeaderRecord ?? [], StringComparer.OrdinalIgnoreCase);
             gameRows = csvReader.GetRecords<FullExportModel>()
                 .Where(r => r.Type == "Game" && !string.IsNullOrWhiteSpace(r.Name))
                 .ToList();
@@ -1127,7 +1176,8 @@ public class GameImportExportService : IGameImportExportService
 
         var result = new SelectiveImportResult();
 
-        foreach (var record in gameRows)
+        var targets = await MatchImportedGamesAsync(gameRows, userId);
+        foreach (var (record, targetId) in gameRows.Zip(targets))
         {
             try
             {
@@ -1138,8 +1188,8 @@ public class GameImportExportService : IGameImportExportService
 
                 if (string.Equals(effectiveConfig.Mode, "priceOnly", StringComparison.OrdinalIgnoreCase))
                 {
-                    var existingPriceGame = await _context.Games
-                        .FirstOrDefaultAsync(g => g.Name.ToLower() == record.Name.ToLower() && g.UserId == userId);
+                    var existingPriceGame = targetId is null ? null : await _context.Games
+                        .FirstOrDefaultAsync(g => g.Id == targetId && g.UserId == userId);
 
                     if (existingPriceGame == null)
                         continue;
@@ -1228,9 +1278,9 @@ public class GameImportExportService : IGameImportExportService
                 if (hasFavoriteHeader && !string.IsNullOrWhiteSpace(resolvedFavorite))
                     favorite = bool.TryParse(resolvedFavorite, out var favoriteVal) && favoriteVal;
 
-                var existing = await _context.Games
+                var existing = targetId is null ? null : await _context.Games
                     .Include(g => g.GamePlayWiths)
-                    .FirstOrDefaultAsync(g => g.Name.ToLower() == record.Name.ToLower() && g.UserId == userId);
+                    .FirstOrDefaultAsync(g => g.Id == targetId && g.UserId == userId);
 
                 if (existing != null)
                 {
@@ -1254,10 +1304,12 @@ public class GameImportExportService : IGameImportExportService
                     existing.KeyStoreUrl = resolvedKeyStoreUrl;
                     if (hasFavoriteHeader)
                         existing.Favorite = favorite;
-                    existing.SteamAppId = ParseNullableInt(resolvedSteamAppId);
-                    existing.SteamPlaytimeForever = ParseNullableInt(resolvedSteamPlaytimeForever);
-                    existing.SteamPlaytime2Weeks = ParseNullableInt(resolvedSteamPlaytime2Weeks);
-                    existing.SteamLastSynced = ParseNullableDateTime(resolvedSteamLastSynced);
+                    bool Provided(string column, string property) => columns.Contains(column)
+                        || effectiveConfig.Mode == "custom" && effectiveConfig.Properties?.ContainsKey(property) == true;
+                    if (Provided("SteamAppId", "steamAppId")) existing.SteamAppId = ParseNullableInt(resolvedSteamAppId);
+                    if (Provided("SteamPlaytimeForever", "steamPlaytimeForever")) existing.SteamPlaytimeForever = ParseNullableInt(resolvedSteamPlaytimeForever);
+                    if (Provided("SteamPlaytime2Weeks", "steamPlaytime2Weeks")) existing.SteamPlaytime2Weeks = ParseNullableInt(resolvedSteamPlaytime2Weeks);
+                    if (Provided("SteamLastSynced", "steamLastSynced")) existing.SteamLastSynced = ParseNullableDateTime(resolvedSteamLastSynced);
                     existing.ManualPlaytimeMinutes = manualMinutes;
                     if (additiveMode.HasValue) existing.ManualPlaytimeIsAdditive = additiveMode.Value;
                     ApplyManualCompletion(existing, record);

@@ -31,8 +31,13 @@ onboarding, sample provenance, random/daily discovery and metadata preview/Apply
 Each term is a literal phrase, never SQL, a wildcard or a regular expression.
 Inclusions combine with `any` or `all`; any matching exclusion rejects a result.
 Empty inclusions impose no inclusion restriction. Names are normalized without
-changing their stored/displayed value. The SQLite UDF `gdb_name_match` is registered
-per connection; SQLite `LOWER`/`NOCASE` alone is not used for accent matching.
+changing their stored/displayed value.
+
+What a person types (library, Ctrl+K, discovery and playlist searches) also ignores
+punctuation: apostrophes, quotes and acronym dots disappear and other punctuation
+separates words, so `dragons dogma` finds `Dragon's Dogma` and `stalker` finds
+`S.T.A.L.K.E.R.`. Automatic rules stay literal. The SQLite UDFs `gdb_name_search`
+(typed search) and `gdb_name_match` (saved rules) are registered per connection; SQLite `LOWER`/`NOCASE` alone is not used for accent matching.
 
 Limits: version 1, at most 20 terms in each group, 250 characters per term and a
 bounded serialized request. Invalid JSON, unsupported options and invalid bounds
@@ -47,6 +52,14 @@ Automatic playlist rules accept the same `nameSearch` object. When present it ta
 precedence over legacy `rules.search`. An untouched legacy rule is not rewritten
 by reading/cancelling its editor. The guided editor represents its original
 case/accent sensitivity when the owner explicitly saves it.
+
+## Which game an imported row belongs to
+
+Full and selective CSV imports match by Steam App ID first, even under another
+title. Otherwise they match by title ignoring only case, and never across two
+different App IDs. A stored game takes at most one row, so same-titled entries stay
+separate. `Replay` and `History` rows carry the exported `GameId` to stay with their
+own entry. Imports of one account run one at a time.
 
 ## Playlist preview and full results
 

@@ -143,7 +143,7 @@ public sealed class GameDiscoveryService(GamesDbContext context, TimeProvider cl
         page = Math.Clamp(page, 1, 1_000_000); pageSize = Math.Clamp(pageSize, 1, 200);
         var picks = await DailyAsync(userId, filters, count, cancellationToken);
         var phrase = new NameSearchDto { IncludeTerms = string.IsNullOrWhiteSpace(search) ? [] : [search] };
-        var items = picks.Items.Where(game => NameSearchMatching.Matches(game.Name, phrase)).ToList();
+        var items = picks.Items.Where(game => NameSearchMatching.Matches(game.Name, phrase, ignorePunctuation: true)).ToList();
         return new() { Page = page, PageSize = pageSize, TotalCount = items.Count, Data = items.Skip((page - 1) * pageSize).Take(pageSize) };
     }
 }

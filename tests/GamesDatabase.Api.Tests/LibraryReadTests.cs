@@ -96,17 +96,17 @@ public sealed class LibraryReadTests(GamesDatabaseApiFactory factory) : IClassFi
         public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command, CommandEventData eventData,
             InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
         {
-            if (command.CommandText.Contains("gdb_name_match", StringComparison.Ordinal) && Interlocked.Exchange(ref armed, 1) == 0)
+            if (command.CommandText.Contains("gdb_name_search", StringComparison.Ordinal) && Interlocked.Exchange(ref armed, 1) == 0)
             {
                 registration = cancellationToken.Register(() => RequestCancelled.TrySetResult());
-                ((SqliteConnection)command.Connection!).CreateFunction<string?, string, bool>("gdb_name_match", (value, json) =>
+                ((SqliteConnection)command.Connection!).CreateFunction<string?, string, bool>("gdb_name_search", (value, json) =>
                 {
                     if (Interlocked.Increment(ref RowsVisited) == 1)
                     {
                         StatementStarted.TrySetResult();
                         if (!ResumeStatement.Wait(Limit)) throw new TimeoutException("The synthetic query was never released.");
                     }
-                    return NameSearchMatching.SqlMatch(value, json);
+                    return NameSearchMatching.SqlSearch(value, json);
                 });
             }
             return ValueTask.FromResult(result);

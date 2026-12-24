@@ -513,7 +513,7 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
         if (ValidateRules(rules) is { } error) return CatalogServiceResult<PagedResult<GameDto>>.BadRequest(error);
         var transient = new Playlist { UserId = userId, IsAutomatic = true, MaxLength = maxLength, RulesJson = JsonSerializer.Serialize(rules) };
         var phrase = new NameSearchDto { IncludeTerms = string.IsNullOrWhiteSpace(search) ? [] : [search] };
-        var candidates = (await RankAutomaticAsync(transient, userId)).Where(game => NameSearchMatching.Matches(game.Name, phrase)).ToList();
+        var candidates = (await RankAutomaticAsync(transient, userId)).Where(game => NameSearchMatching.Matches(game.Name, phrase, ignorePunctuation: true)).ToList();
         page = Math.Clamp(page, 1, 1_000_000); pageSize = Math.Clamp(pageSize, 1, 200);
         var games = (await LoadGamesAsync(candidates.Skip((page - 1) * pageSize).Take(pageSize).Select(game => game.Id), userId)).Select(game => game.ToDto()).ToList();
         await SteamAchievementProgress.FillGamesAsync(context, games, userId);
