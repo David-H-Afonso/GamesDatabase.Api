@@ -56,6 +56,29 @@ public sealed class LegacyCopyImportTests : IDisposable
         Assert.Equal(["Smith, John", "Solo"], names.Order(StringComparer.Ordinal));
     }
 
+    [Theory]
+    [InlineData("/api/DataExport/full")]
+    [InlineData("/api/DataExport/selective-games-import")]
+    public async Task An_empty_cell_is_stored_as_no_value(string route)
+    {
+        var client = await ClientAsync(factory, "Blanks");
+        const string csv = "Type,Name,Color,IsActive,SortOrder,Status,Released,Started,Finished,Comment\n"
+            + "Status,Doing,#1,True,1,,,,,\n"
+            + "Game,Blank game,,,,Doing,,,,\n";
+        await WithUserAsync(factory, "Blanks", async (db, userId) =>
+        {
+            db.GameStatuses.Add(new GameStatus { UserId = userId, Name = "Doing" });
+            return await db.SaveChangesAsync();
+        });
+        using var form = new MultipartFormDataContent { { new ByteArrayContent(System.Text.Encoding.UTF8.GetBytes(csv)), "csvFile", "blanks.csv" } };
+
+        var response = await client.PostImportAsync(route, form);
+
+        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+        var game = await WithUserAsync(factory, "Blanks", (db, userId) => db.Games.AsNoTracking().SingleAsync(item => item.UserId == userId));
+        Assert.Equal([null, null, null, null], new[] { game.Released, game.Started, game.Finished, game.Comment });
+    }
+
     [Fact]
     public async Task Hidden_views_and_inactive_catalog_values_stay_that_way()
     {
