@@ -144,7 +144,10 @@ public sealed partial class SteamWishlistAnalysisJobService
 
     private static SteamWishlistBrowserObservation RejectDifferentRelease(SteamWishlistBrowserObservation offer) => new()
     {
-        Status = "unknown", Reason = "differentRelease", CheckedAt = offer.CheckedAt,
-        Attempts = offer.Attempts, ReleaseYear = offer.ReleaseYear
+        Status = "unknown",
+        Reason = "differentRelease",
+        CheckedAt = offer.CheckedAt,
+        Attempts = offer.Attempts,
+        ReleaseYear = offer.ReleaseYear
     };
 }

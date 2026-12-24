@@ -9,9 +9,13 @@ internal static class GameViewArchive
 {
     public static FullExportModel Export(GameView view) => new()
     {
-        Type = "View", Name = view.Name, Description = view.Description ?? "",
-        FiltersJson = view.FiltersJson, SortingJson = view.SortingJson ?? "",
-        IsPublic = view.IsPublic.ToString(), CreatedBy = view.CreatedBy ?? "",
+        Type = "View",
+        Name = view.Name,
+        Description = view.Description ?? "",
+        FiltersJson = view.FiltersJson,
+        SortingJson = view.SortingJson ?? "",
+        IsPublic = view.IsPublic.ToString(),
+        CreatedBy = view.CreatedBy ?? "",
         SortOrder = view.SortOrder.ToString(CultureInfo.InvariantCulture),
         ViewPinnedSlot = view.PinnedSlot?.ToString(CultureInfo.InvariantCulture) ?? "",
         ViewLastUsedAt = view.LastUsedAt.HasValue ? DateTime.SpecifyKind(view.LastUsedAt.Value, DateTimeKind.Utc).ToString("O", CultureInfo.InvariantCulture) : ""

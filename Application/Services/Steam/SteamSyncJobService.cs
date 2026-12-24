@@ -16,7 +16,8 @@ public sealed class SteamSyncJobService(IServiceScopeFactory scopeFactory, ILogg
     private bool stopping;
     private readonly Channel<Job> queue = Channel.CreateBounded<Job>(new BoundedChannelOptions(16)
     {
-        SingleReader = true, FullMode = BoundedChannelFullMode.Wait
+        SingleReader = true,
+        FullMode = BoundedChannelFullMode.Wait
     });
 
     public async Task<SteamSyncJobStartResult> StartAsync(int userId, CancellationToken cancellationToken = default)
@@ -63,9 +64,13 @@ public sealed class SteamSyncJobService(IServiceScopeFactory scopeFactory, ILogg
                         job.Result = result;
                         job.Progress = new SteamSyncProgress
                         {
-                            TotalGames = result.TotalGames, ProcessedGames = result.ProcessedGames,
-                            GamesUpdated = result.GamesUpdated, AchievementsUpdated = result.AchievementsUpdated,
-                            FailedGames = result.FailedGames, WarningCount = result.WarningCount, InfoCount = result.InfoCount,
+                            TotalGames = result.TotalGames,
+                            ProcessedGames = result.ProcessedGames,
+                            GamesUpdated = result.GamesUpdated,
+                            AchievementsUpdated = result.AchievementsUpdated,
+                            FailedGames = result.FailedGames,
+                            WarningCount = result.WarningCount,
+                            InfoCount = result.InfoCount,
                             ReasonCounts = new Dictionary<string, int>(result.ReasonCounts)
                         };
                         job.Issues.Clear();
@@ -141,21 +146,36 @@ public sealed class SteamSyncJobService(IServiceScopeFactory scopeFactory, ILogg
         {
             lock (Gate) return new()
             {
-                Id = Id, State = State, CreatedAt = CreatedAt, StartedAt = StartedAt, FinishedAt = FinishedAt,
-                TotalGames = Progress.TotalGames, ProcessedGames = Progress.ProcessedGames,
-                GamesUpdated = Progress.GamesUpdated, AchievementsUpdated = Progress.AchievementsUpdated,
-                FailedGames = Progress.FailedGames, WarningCount = Progress.WarningCount,
-                InfoCount = Progress.InfoCount, ReasonCounts = new Dictionary<string, int>(Progress.ReasonCounts),
+                Id = Id,
+                State = State,
+                CreatedAt = CreatedAt,
+                StartedAt = StartedAt,
+                FinishedAt = FinishedAt,
+                TotalGames = Progress.TotalGames,
+                ProcessedGames = Progress.ProcessedGames,
+                GamesUpdated = Progress.GamesUpdated,
+                AchievementsUpdated = Progress.AchievementsUpdated,
+                FailedGames = Progress.FailedGames,
+                WarningCount = Progress.WarningCount,
+                InfoCount = Progress.InfoCount,
+                ReasonCounts = new Dictionary<string, int>(Progress.ReasonCounts),
                 Issues = Active(State) ? Issues.AsEnumerable().Reverse().OrderBy(issue => issue.Severity == "error" ? 0 : issue.Severity == "warning" ? 1 : 2).Take(5).ToList() : [.. Issues],
                 IssuesTruncated = (Active(State) ? Math.Min(Issues.Count, 5) : Issues.Count) < Progress.InfoCount + Progress.WarningCount + Progress.FailedGames,
-                CurrentGameName = Progress.CurrentGameName, Error = Error,
+                CurrentGameName = Progress.CurrentGameName,
+                Error = Error,
                 Result = Result == null ? null : new SteamSyncResult
                 {
-                    Success = Result.Success, Error = Result.Error, TotalGames = Result.TotalGames,
-                    ProcessedGames = Result.ProcessedGames, GamesUpdated = Result.GamesUpdated,
-                    AchievementsUpdated = Result.AchievementsUpdated, FailedGames = Result.FailedGames,
-                    WarningCount = Result.WarningCount, InfoCount = Result.InfoCount,
-                    ReasonCounts = new Dictionary<string, int>(Result.ReasonCounts), AchievementsSyncSucceeded = Result.AchievementsSyncSucceeded,
+                    Success = Result.Success,
+                    Error = Result.Error,
+                    TotalGames = Result.TotalGames,
+                    ProcessedGames = Result.ProcessedGames,
+                    GamesUpdated = Result.GamesUpdated,
+                    AchievementsUpdated = Result.AchievementsUpdated,
+                    FailedGames = Result.FailedGames,
+                    WarningCount = Result.WarningCount,
+                    InfoCount = Result.InfoCount,
+                    ReasonCounts = new Dictionary<string, int>(Result.ReasonCounts),
+                    AchievementsSyncSucceeded = Result.AchievementsSyncSucceeded,
                     Warnings = [.. Result.Warnings]
                 }
             };

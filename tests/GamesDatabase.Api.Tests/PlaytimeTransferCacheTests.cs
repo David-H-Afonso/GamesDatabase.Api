@@ -63,7 +63,8 @@ public sealed class PlaytimeTransferCacheTests(GamesDatabaseApiFactory factory) 
     }
 
     [Theory]
-    [InlineData(false)] [InlineData(true)]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Incremental_ZIP_refreshes_old_metadata_without_a_fake_game_edit_then_skips_current_cache(bool additive)
     {
         await using var scope = factory.Services.CreateAsyncScope(); var db = scope.ServiceProvider.GetRequiredService<GamesDbContext>(); var game = await Seed(db, additive); var updatedAt = game.UpdatedAt;
@@ -77,7 +78,8 @@ public sealed class PlaytimeTransferCacheTests(GamesDatabaseApiFactory factory) 
     }
 
     [Theory]
-    [InlineData(false)] [InlineData(true)]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Network_metadata_upgrade_is_not_consumed_by_a_previous_ZIP_export(bool zipFirst)
     {
         await using var scope = factory.Services.CreateAsyncScope(); var db = scope.ServiceProvider.GetRequiredService<GamesDbContext>(); var game = await Seed(db, true); var updatedAt = game.UpdatedAt;
@@ -105,7 +107,8 @@ public sealed class PlaytimeTransferCacheTests(GamesDatabaseApiFactory factory) 
     }
 
     [Theory]
-    [InlineData(false)] [InlineData(true)]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task One_shot_local_backup_retains_raw_sources_and_mode_without_starting_a_scheduler(bool additive)
     {
         await using var scope = factory.Services.CreateAsyncScope(); var db = scope.ServiceProvider.GetRequiredService<GamesDbContext>(); var game = await Seed(db, additive);

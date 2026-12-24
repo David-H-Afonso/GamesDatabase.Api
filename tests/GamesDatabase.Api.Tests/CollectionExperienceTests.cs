@@ -200,7 +200,9 @@ public sealed class CollectionExperienceTests(GamesDatabaseApiFactory factory) :
 
         var automaticResponse = await owner.PostAsJsonAsync("/api/playlists", new PlaylistCreateDto
         {
-            Name = prefix + " automatic", IsAutomatic = true, MaxLength = 4,
+            Name = prefix + " automatic",
+            IsAutomatic = true,
+            MaxLength = 4,
             Rules = new PlaylistRulesDto { Search = prefix, SortBy = "Name", SortDescending = true }
         });
         automaticResponse.EnsureSuccessStatusCode();
@@ -257,8 +259,13 @@ public sealed class CollectionExperienceTests(GamesDatabaseApiFactory factory) :
         {
             version = 1,
             home = new HomeConfigDto { Rows = [new HomeRowDto { Id = "invalid-archived-row", Source = new() { Kind = "filter", Rules = new() { OrderedGameIds = [foreign.Id] } } }] },
-            goty = new Dictionary<int, int>(), games = new Dictionary<int, string> { [foreign.Id] = foreign.Name },
-            playlists = new Dictionary<int, string>(), views = new Dictionary<int, string>(), statuses = new Dictionary<int, string>(), platforms = new Dictionary<int, string>(), playedStatuses = new Dictionary<int, string>()
+            goty = new Dictionary<int, int>(),
+            games = new Dictionary<int, string> { [foreign.Id] = foreign.Name },
+            playlists = new Dictionary<int, string>(),
+            views = new Dictionary<int, string>(),
+            statuses = new Dictionary<int, string>(),
+            platforms = new Dictionary<int, string>(),
+            playedStatuses = new Dictionary<int, string>()
         });
         var csv = "Type,Name,CollectionPreferencesJson\nCollectionPreferences,Invalid archive,\"" + archive.Replace("\"", "\"\"") + "\"\n";
         using var form = new MultipartFormDataContent(); form.Add(new StringContent(csv, System.Text.Encoding.UTF8, "text/csv"), "csvFile", "invalid-preferences.csv");

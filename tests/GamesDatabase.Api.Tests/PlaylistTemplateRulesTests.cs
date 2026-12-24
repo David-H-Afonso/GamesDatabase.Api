@@ -135,7 +135,12 @@ public sealed class PlaylistTemplateRulesTests(GamesDatabaseApiFactory factory) 
         var prefix = "GOTY template " + Guid.NewGuid().ToString("N");
         Game New(string label, string released, string? started, int grade) => new()
         {
-            UserId = owner.UserId, StatusId = owner.StatusId, Name = $"{prefix} {label}", Released = released, Started = started, Grade = grade
+            UserId = owner.UserId,
+            StatusId = owner.StatusId,
+            Name = $"{prefix} {label}",
+            Released = released,
+            Started = started,
+            Grade = grade
         };
         var replay = New("replay", "2020-05-01", "2020-06-01", 50);
         var alpha = New("alpha", "2025-01-01", "2025-12-31", 90);
@@ -178,8 +183,13 @@ public sealed class PlaylistTemplateRulesTests(GamesDatabaseApiFactory factory) 
         var prefix = "Played year " + Guid.NewGuid().ToString("N");
         Game New(string label, string? started, string? finished, int? grade) => new()
         {
-            UserId = owner.UserId, StatusId = owner.StatusId, Name = $"{prefix} {label}",
-            Released = "2001-01-01", Started = started, Finished = finished, Grade = grade
+            UserId = owner.UserId,
+            StatusId = owner.StatusId,
+            Name = $"{prefix} {label}",
+            Released = "2001-01-01",
+            Started = started,
+            Finished = finished,
+            Grade = grade
         };
         var start = New("started", "2025-01-01", null, null);
         var finish = New("finished", "2024-12-01", "2025-04-04", 95);
@@ -192,8 +202,12 @@ public sealed class PlaylistTemplateRulesTests(GamesDatabaseApiFactory factory) 
         await context.SaveChangesAsync();
         context.GameReplays.Add(new()
         {
-            UserId = owner.UserId, GameId = replay.Id, ReplayTypeId = type.Id,
-            Started = "2025-11-01", Finished = "2025-12-31", Grade = 85
+            UserId = owner.UserId,
+            GameId = replay.Id,
+            ReplayTypeId = type.Id,
+            Started = "2025-11-01",
+            Finished = "2025-12-31",
+            Grade = 85
         });
         await context.SaveChangesAsync();
 
@@ -222,8 +236,12 @@ public sealed class PlaylistTemplateRulesTests(GamesDatabaseApiFactory factory) 
         var prefix = "Release year template " + Guid.NewGuid().ToString("N");
         Game New(string label, string? released, int? critic, string? provider, bool foreign = false) => new()
         {
-            UserId = foreign ? other.UserId : owner.UserId, StatusId = foreign ? other.StatusId : owner.StatusId,
-            Name = $"{prefix} {label}", Released = released, Critic = critic, CriticProvider = provider
+            UserId = foreign ? other.UserId : owner.UserId,
+            StatusId = foreign ? other.StatusId : owner.StatusId,
+            Name = $"{prefix} {label}",
+            Released = released,
+            Critic = critic,
+            CriticProvider = provider
         };
         var a = New("a metacritic high", "2025-03-01", 92, "Metacritic");
         var b = New("b legacy metacritic", "2025-07-01", 88, null);

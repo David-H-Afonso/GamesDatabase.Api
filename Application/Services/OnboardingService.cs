@@ -29,11 +29,17 @@ public sealed class OnboardingService(GamesDbContext context, TimeProvider clock
         var exampleViews = await context.GameViews.AsNoTracking().Where(view => view.UserId == userId && view.CreatedBy == TutorialViewCreator).OrderBy(view => view.SortOrder).ThenBy(view => view.Id).Take(64).ToListAsync(cancellationToken);
         return new()
         {
-            Version = CurrentVersion, Revision = stored?.Revision ?? 0, Enabled = user?.TutorialEnabled ?? false, RequiresPassword = user?.RequiresPassword ?? false,
-            Step = stored is not null && Steps.Contains(stored.Step) ? stored.Step : "welcome", CompletedVersion = stored?.CompletedVersion,
+            Version = CurrentVersion,
+            Revision = stored?.Revision ?? 0,
+            Enabled = user?.TutorialEnabled ?? false,
+            RequiresPassword = user?.RequiresPassword ?? false,
+            Step = stored is not null && Steps.Contains(stored.Step) ? stored.Step : "welcome",
+            CompletedVersion = stored?.CompletedVersion,
             HasSamples = stored?.SampleBatchId != null,
             SampleGames = games.Select(game => game.ToDto()).ToList(),
-            SamplePlaylists = sampleLists.Count, SampleLists = sampleLists, ExampleViews = exampleViews.Select(view => view.ToSummaryDto()).ToList()
+            SamplePlaylists = sampleLists.Count,
+            SampleLists = sampleLists,
+            ExampleViews = exampleViews.Select(view => view.ToSummaryDto()).ToList()
         };
     }
 
@@ -107,12 +113,17 @@ public sealed class OnboardingService(GamesDbContext context, TimeProvider clock
         var names = new[] { "Amber Trail", "Orbit Shift", "Clockwork Harbor", "Quiet Grove", "Paper Horizon", "Signal Valley" };
         var games = names.Select((name, index) => new Game
         {
-            UserId = userId, Name = name, StatusId = index == 1 ? playing.Id : regular.Id, PlatformId = platform,
-            SampleBatchId = batch, SampleArtworkKey = index % 3 == 0 ? "amber" : index % 3 == 1 ? "orbit" : "harbor",
+            UserId = userId,
+            Name = name,
+            StatusId = index == 1 ? playing.Id : regular.Id,
+            PlatformId = platform,
+            SampleBatchId = batch,
+            SampleArtworkKey = index % 3 == 0 ? "amber" : index % 3 == 1 ? "orbit" : "harbor",
             Hero = $"/sample-artwork/{(index % 3 == 0 ? "amber" : index % 3 == 1 ? "orbit" : "harbor")}-hero.svg",
             Cover = $"/sample-artwork/{(index % 3 == 0 ? "amber" : index % 3 == 1 ? "orbit" : "harbor")}-cover.svg",
             Logo = $"/sample-artwork/{(index % 3 == 0 ? "amber" : index % 3 == 1 ? "orbit" : "harbor")}-logo.svg",
-            Favorite = index == 2, ManualPlaytimeMinutes = index == 1 ? 0 : null,
+            Favorite = index == 2,
+            ManualPlaytimeMinutes = index == 1 ? 0 : null,
             Story = new[] { 4, 12, 8, 2, 18, 6 }[index],
             Comment = "Tutorial example. This fictional game is safe to edit or remove."
         }).ToList();
@@ -221,7 +232,10 @@ public sealed class OnboardingService(GamesDbContext context, TimeProvider clock
         catch (DbUpdateException) { return CatalogServiceResult<TutorialSampleChangeDto>.ConflictResult("Examples changed. Reload before retrying."); }
         return CatalogServiceResult<TutorialSampleChangeDto>.Ok(new()
         {
-            RemovedGames = removeIds.Count, KeptGames = kept.Count, RemovedPlaylists = removeLists.Count, KeptPlaylists = lists.Count - removeLists.Count,
+            RemovedGames = removeIds.Count,
+            KeptGames = kept.Count,
+            RemovedPlaylists = removeLists.Count,
+            KeptPlaylists = lists.Count - removeLists.Count,
             State = await GetAsync(userId, cancellationToken)
         });
     }

@@ -38,7 +38,8 @@ public sealed class PlaytimeRoundtripTests(GamesDatabaseApiFactory factory) : IC
     }
 
     [Theory]
-    [InlineData(false)] [InlineData(true)]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Raw_sources_and_additive_mode_roundtrip_and_missing_legacy_mode_does_not_clear_it(bool selective)
     {
         var owner = await Owner(); var game = await Create(owner.Client, owner.Status, "Roundtrip fixture");
@@ -60,9 +61,12 @@ public sealed class PlaytimeRoundtripTests(GamesDatabaseApiFactory factory) : IC
     }
 
     [Theory]
-    [InlineData(false, "-1", "True")] [InlineData(true, "-1", "True")]
-    [InlineData(false, "600001", "True")] [InlineData(true, "600001", "True")]
-    [InlineData(false, "90", "not-a-boolean")] [InlineData(true, "90", "not-a-boolean")]
+    [InlineData(false, "-1", "True")]
+    [InlineData(true, "-1", "True")]
+    [InlineData(false, "600001", "True")]
+    [InlineData(true, "600001", "True")]
+    [InlineData(false, "90", "not-a-boolean")]
+    [InlineData(true, "90", "not-a-boolean")]
     public async Task Invalid_import_time_or_mode_does_not_partially_rewrite_the_game(bool selective, string minutes, string mode)
     {
         var owner = await Owner(); var game = await Create(owner.Client, owner.Status, "Reject fixture");

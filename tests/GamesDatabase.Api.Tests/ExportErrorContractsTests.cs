@@ -24,7 +24,8 @@ public sealed class ExportErrorContractsTests
             new Claim(ClaimTypes.NameIdentifier, "7001"), new Claim(ClaimTypes.Role, admin ? "Admin" : "Standard")
         }, "Synthetic test identity"));
         return new ExportController(new FailingZip(), new FailingNetwork(), NullLogger<ExportController>.Instance,
-            new ConfigurationBuilder().AddInMemoryCollection().Build(), new NetworkSyncJobService(null!, NullLogger<NetworkSyncJobService>.Instance)) { ControllerContext = new ControllerContext { HttpContext = http } };
+            new ConfigurationBuilder().AddInMemoryCollection().Build(), new NetworkSyncJobService(null!, NullLogger<NetworkSyncJobService>.Instance))
+        { ControllerContext = new ControllerContext { HttpContext = http } };
     }
 
     [Theory]

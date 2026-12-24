@@ -38,8 +38,14 @@ public sealed partial class GameArtworkProvider
         var product = products[0];
         if (Text(product, "name") is not { } title || !MetadataEditionMatching.SameTitle(title, edition.Name)) return null;
         var platform = product.TryGetProperty("platform", out var platformData) ? Text(platformData, "label") : null;
-        var identity = new GameMetadataIdentityDto { Source = "nintendo", Name = edition.Name, Url = url,
-            ReleaseYear = MetadataEditionMatching.Year(Text(product, "releaseDate")), Platforms = platform is null ? [] : [platform] };
+        var identity = new GameMetadataIdentityDto
+        {
+            Source = "nintendo",
+            Name = edition.Name,
+            Url = url,
+            ReleaseYear = MetadataEditionMatching.Year(Text(product, "releaseDate")),
+            Platforms = platform is null ? [] : [platform]
+        };
         if (MetadataEditionMatching.Conflicts(identity, edition) || edition.ReleaseYear.HasValue && !identity.ReleaseYear.HasValue) return null;
         var result = new PublicGameMetadata { Identity = identity };
         if (roles.Contains("hero") && product.TryGetProperty("productImage", out var hero) && (Text(hero, "url") ?? NintendoAsset(hero, "f_png,c_limit,w_1600")) is { } heroUrl

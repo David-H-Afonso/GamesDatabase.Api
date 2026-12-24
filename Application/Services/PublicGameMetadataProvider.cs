@@ -211,8 +211,19 @@ public sealed class PublicGameMetadataProvider(IHttpClientFactory clients, IStea
             var published = Claims(entity, "P577").Where(value => value.ValueKind == JsonValueKind.Object && value.TryGetProperty("precision", out var precision) && precision.TryGetInt32(out var number) && number >= 9)
                 .Select(value => (Time: Text(value, "time")?.TrimStart('+'), Precision: value.GetProperty("precision").GetInt32())).ToList();
             var years = published.Select(value => MetadataEditionMatching.Year(value.Time)).OfType<int>().ToList();
-            var result = new PublicGameMetadata { Identity = new() { Source = "wikidata", WikidataId = match.Id, SteamAppId = appId, Name = title, Url = $"https://www.wikidata.org/wiki/{match.Id}", ReleaseYear = years.Count > 0 ? years.Min() : null,
-                Platforms = ClaimIds(entity, "P400").Where(labels.ContainsKey).Select(id => labels[id]).ToList() } };
+            var result = new PublicGameMetadata
+            {
+                Identity = new()
+                {
+                    Source = "wikidata",
+                    WikidataId = match.Id,
+                    SteamAppId = appId,
+                    Name = title,
+                    Url = $"https://www.wikidata.org/wiki/{match.Id}",
+                    ReleaseYear = years.Count > 0 ? years.Min() : null,
+                    Platforms = ClaimIds(entity, "P400").Where(labels.ContainsKey).Select(id => labels[id]).ToList()
+                }
+            };
             result.Fields["name"] = title;
             result.Aliases = aliases;
             var developer = string.Join(", ", ClaimIds(entity, "P178").Where(labels.ContainsKey).Select(id => labels[id]).Distinct().Order(StringComparer.Ordinal));

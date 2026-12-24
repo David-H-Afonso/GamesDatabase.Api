@@ -131,8 +131,12 @@ public sealed class HouseholdIntegrationTests : IClassFixture<GamesDatabaseApiFa
         using var client = CreateClient();
         using var exchange = await client.PostAsJsonAsync("/api/integrations/household/v1/token", new HouseholdTokenRequest
         {
-            GrantType = "authorization_code", ClientId = "household", Code = code,
-            CodeVerifier = Verifier, RedirectUri = GamesDatabaseApiFactory.RedirectUri, PersistentRefreshGrant = true,
+            GrantType = "authorization_code",
+            ClientId = "household",
+            Code = code,
+            CodeVerifier = Verifier,
+            RedirectUri = GamesDatabaseApiFactory.RedirectUri,
+            PersistentRefreshGrant = true,
         });
         exchange.EnsureSuccessStatusCode();
         var pair = (await exchange.Content.ReadFromJsonAsync<HouseholdTokenResponse>())!;
@@ -155,7 +159,10 @@ public sealed class HouseholdIntegrationTests : IClassFixture<GamesDatabaseApiFa
         using var client = CreateClient();
         var promotionRequest = new HouseholdTokenRequest
         {
-            GrantType = "refresh_token", ClientId = "household", RefreshToken = pair.RefreshToken, PersistentRefreshGrant = true,
+            GrantType = "refresh_token",
+            ClientId = "household",
+            RefreshToken = pair.RefreshToken,
+            PersistentRefreshGrant = true,
         };
         using var promotion = await client.PostAsJsonAsync("/api/integrations/household/v1/token", promotionRequest);
         promotion.EnsureSuccessStatusCode();

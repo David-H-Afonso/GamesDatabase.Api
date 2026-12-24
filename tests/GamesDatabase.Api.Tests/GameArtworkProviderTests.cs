@@ -102,7 +102,8 @@ public sealed class GameArtworkProviderTests
     public async Task Keyless_fallback_supplies_three_distinct_verified_roles_without_a_Steam_release(string name, string platform, int year)
     {
         var requests = new List<Uri>();
-        using var http = new HttpClient(new Handler((request, _) => {
+        using var http = new HttpClient(new Handler((request, _) =>
+        {
             Assert.Equal(HttpMethod.Get, request.Method); Assert.Null(request.Headers.Authorization); Assert.False(request.Headers.Contains("Cookie")); requests.Add(request.RequestUri!);
             if (request.RequestUri!.AbsolutePath.StartsWith("/games/results/", StringComparison.Ordinal)) Assert.Equal(Uri.UnescapeDataString(request.RequestUri.AbsolutePath).ToLowerInvariant(), Uri.UnescapeDataString(request.RequestUri.AbsolutePath));
             return Task.FromResult(request.RequestUri!.Host == "gamesdb.launchbox-app.com" ? Html(request.RequestUri.AbsolutePath.StartsWith("/games/results/", StringComparison.Ordinal) ? Search(Card(name, 10, platform, year)) : Page(name, platform, year)) : Artwork(request));
@@ -116,7 +117,8 @@ public sealed class GameArtworkProviderTests
     public async Task Same_title_different_year_or_platform_never_supplies_the_other_editions_images()
     {
         var paths = new List<string>(); const string name = "The Legend of Zelda: Ocarina of Time";
-        using var http = new HttpClient(new Handler((request, _) => {
+        using var http = new HttpClient(new Handler((request, _) =>
+        {
             paths.Add(request.RequestUri!.AbsolutePath);
             return Task.FromResult(request.RequestUri.Host != "gamesdb.launchbox-app.com" ? Artwork(request) : Html(request.RequestUri.AbsolutePath.StartsWith("/games/results/", StringComparison.Ordinal) ? Search(Card(name, 1, "Nintendo 64", 1998), Card(name, 2, "Nintendo Switch 2"), Card(name + " (Remake)", 3, "Windows")) : Page(name, "Nintendo Switch 2")));
         })); using var cache = new MemoryCache(new MemoryCacheOptions());
@@ -128,7 +130,8 @@ public sealed class GameArtworkProviderTests
     public async Task Ambiguous_platforms_require_an_explicit_in_search_choice_and_arbitrary_ids_are_not_requested()
     {
         const string name = "Grand Theft Auto VI"; var paths = new List<string>();
-        using var http = new HttpClient(new Handler((request, _) => {
+        using var http = new HttpClient(new Handler((request, _) =>
+        {
             paths.Add(request.RequestUri!.AbsolutePath);
             return Task.FromResult(request.RequestUri.Host != "gamesdb.launchbox-app.com" ? Artwork(request) : Html(request.RequestUri.AbsolutePath.StartsWith("/games/results/", StringComparison.Ordinal) ? Search(Card(name, 1, "Microsoft Xbox Series X/S"), Card(name, 2, "Sony Playstation 5")) : Page(name, "Sony Playstation 5")));
         })); using var cache = new MemoryCache(new MemoryCacheOptions()); var provider = Provider(http, cache); var evidence = new[] { Edition(name, 2026, "PS5", "Xbox Series X/S") };
@@ -155,7 +158,8 @@ public sealed class GameArtworkProviderTests
     public async Task Invalid_or_wrong_role_content_is_not_a_verified_image(string failure)
     {
         var cover = failure == "untrusted-host" ? "https://127.0.0.1/private.png" : Cover;
-        using var http = new HttpClient(new Handler((request, _) => {
+        using var http = new HttpClient(new Handler((request, _) =>
+        {
             Assert.NotEqual("127.0.0.1", request.RequestUri!.Host);
             if (request.RequestUri.Host == "gamesdb.launchbox-app.com") return Task.FromResult(Html(request.RequestUri.AbsolutePath.StartsWith("/games/results/", StringComparison.Ordinal) ? Search(Card("Verified game", 1, "PS5")) : Page("Verified game", "PS5", cover: cover)));
             if (failure == "landscape-cover") return Task.FromResult(Image(1280, 720));
@@ -180,7 +184,8 @@ public sealed class GameArtworkProviderTests
     {
         const string key = "SYNTHETIC_KEY_NOT_A_REAL_CREDENTIAL"; const string name = "Verified game";
         var apiReads = 0; var imageReads = 0;
-        using var http = new HttpClient(new Handler((request, _) => {
+        using var http = new HttpClient(new Handler((request, _) =>
+        {
             if (request.RequestUri!.Host == "www.steamgriddb.com")
             {
                 apiReads++; Assert.Equal("Bearer", request.Headers.Authorization?.Scheme); Assert.Equal(key, request.Headers.Authorization?.Parameter);
@@ -309,7 +314,8 @@ public sealed class GameArtworkProviderTests
     [Fact]
     public async Task An_independent_image_failure_keeps_the_other_verified_roles_and_reports_partial_availability()
     {
-        using var http = new HttpClient(new Handler((request, _) => {
+        using var http = new HttpClient(new Handler((request, _) =>
+        {
             if (request.RequestUri!.Host == "gamesdb.launchbox-app.com") return Task.FromResult(Html(request.RequestUri.AbsolutePath.StartsWith("/games/results/", StringComparison.Ordinal) ? Search(Card("Verified game", 1, "PS5")) : Page("Verified game", "PS5")));
             return Task.FromResult(request.RequestUri.AbsoluteUri == Cover ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) : Artwork(request));
         })); using var cache = new MemoryCache(new MemoryCacheOptions());

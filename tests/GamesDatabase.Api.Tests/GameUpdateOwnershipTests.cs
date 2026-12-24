@@ -41,8 +41,16 @@ public sealed class GameUpdateOwnershipTests
 
     private static Dictionary<string, object?> MixedPatch(Fixture fixture, string field, object? invalid)
     {
-        var patch = new Dictionary<string, object?> { ["name"] = "Must not be saved", ["comment"] = "Must not replace note", ["favorite"] = true,
-            ["statusId"] = fixture.Alternate.Status, ["platformId"] = fixture.Alternate.Platform, ["playedStatusId"] = fixture.Alternate.PlayedStatus, ["playWithIds"] = new[] { fixture.Alternate.PlayWith } };
+        var patch = new Dictionary<string, object?>
+        {
+            ["name"] = "Must not be saved",
+            ["comment"] = "Must not replace note",
+            ["favorite"] = true,
+            ["statusId"] = fixture.Alternate.Status,
+            ["platformId"] = fixture.Alternate.Platform,
+            ["playedStatusId"] = fixture.Alternate.PlayedStatus,
+            ["playWithIds"] = new[] { fixture.Alternate.PlayWith }
+        };
         patch[field] = invalid; return patch;
     }
 
@@ -108,8 +116,14 @@ public sealed class GameUpdateOwnershipTests
     public async Task Owned_relations_still_update_and_omitted_versus_null_optional_fields_keep_their_semantics()
     {
         using var factory = new GamesDatabaseApiFactory(); var fixture = await Seed(factory); using var client = fixture.Client;
-        (await client.PutAsJsonAsync($"/api/games/{fixture.GameId}", new { name = "Valid owned update", statusId = fixture.Alternate.Status,
-            platformId = fixture.Alternate.Platform, playedStatusId = fixture.Alternate.PlayedStatus, playWithIds = new[] { fixture.Alternate.PlayWith } })).EnsureSuccessStatusCode();
+        (await client.PutAsJsonAsync($"/api/games/{fixture.GameId}", new
+        {
+            name = "Valid owned update",
+            statusId = fixture.Alternate.Status,
+            platformId = fixture.Alternate.Platform,
+            playedStatusId = fixture.Alternate.PlayedStatus,
+            playWithIds = new[] { fixture.Alternate.PlayWith }
+        })).EnsureSuccessStatusCode();
         var game = (await client.GetFromJsonAsync<GameDto>($"/api/games/{fixture.GameId}"))!;
         Assert.Equal(fixture.Alternate.Status, game.StatusId); Assert.Equal(fixture.Alternate.Platform, game.PlatformId); Assert.Equal(fixture.Alternate.PlayedStatus, game.PlayedStatusId); Assert.Equal(new[] { fixture.Alternate.PlayWith }, game.PlayWithIds);
         (await client.PutAsJsonAsync($"/api/games/{fixture.GameId}", new { comment = "Optional fields omitted" })).EnsureSuccessStatusCode();

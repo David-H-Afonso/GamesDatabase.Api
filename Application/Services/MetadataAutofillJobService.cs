@@ -31,21 +31,39 @@ public sealed class MetadataAutofillJobService(GamesDbContext db, IGameMetadataS
         var items = Entries(job);
         return new()
         {
-            Id = job.Id, ClientRequestId = job.ClientRequestId, State = job.State, Overwrite = job.Overwrite,
-            AcceptListedPlatformCritic = job.AcceptListedPlatformCritic, Active = job.ActiveUserId.HasValue,
-            Dismissed = job.Dismissed, Revision = job.Revision, CreatedAt = Utc(job.CreatedAt), UpdatedAt = Utc(job.UpdatedAt),
-            FinishedAt = job.FinishedAt.HasValue ? Utc(job.FinishedAt.Value) : null, NextAttemptAt = job.NextAttemptAt.HasValue ? Utc(job.NextAttemptAt.Value) : null, TotalGames = items.Count,
+            Id = job.Id,
+            ClientRequestId = job.ClientRequestId,
+            State = job.State,
+            Overwrite = job.Overwrite,
+            AcceptListedPlatformCritic = job.AcceptListedPlatformCritic,
+            Active = job.ActiveUserId.HasValue,
+            Dismissed = job.Dismissed,
+            Revision = job.Revision,
+            CreatedAt = Utc(job.CreatedAt),
+            UpdatedAt = Utc(job.UpdatedAt),
+            FinishedAt = job.FinishedAt.HasValue ? Utc(job.FinishedAt.Value) : null,
+            NextAttemptAt = job.NextAttemptAt.HasValue ? Utc(job.NextAttemptAt.Value) : null,
+            TotalGames = items.Count,
             ProcessedGames = items.Count(item => !Pending(item) && item.Status != "cancelled"),
-            UpdatedGames = items.Count(item => item.Status == "updated"), UnchangedGames = items.Count(item => item.Status == "unchanged"),
-            ReviewGames = items.Count(item => item.Status == "review"), FailedGames = items.Count(item => item.Status == "failed"),
-            PartialGames = items.Count(item => item.Status == "partial"), CancelledGames = items.Count(item => item.Status == "cancelled"),
-            CurrentGameId = job.CurrentGameId, CurrentGameName = items.FirstOrDefault(item => item.GameId == job.CurrentGameId)?.Name,
+            UpdatedGames = items.Count(item => item.Status == "updated"),
+            UnchangedGames = items.Count(item => item.Status == "unchanged"),
+            ReviewGames = items.Count(item => item.Status == "review"),
+            FailedGames = items.Count(item => item.Status == "failed"),
+            PartialGames = items.Count(item => item.Status == "partial"),
+            CancelledGames = items.Count(item => item.Status == "cancelled"),
+            CurrentGameId = job.CurrentGameId,
+            CurrentGameName = items.FirstOrDefault(item => item.GameId == job.CurrentGameId)?.Name,
             Phase = job.CurrentPhase,
             // Project explicitly: persisted revisions/attempts are not a public mutation contract.
             Items = includeItems ? items.Select(item => new MetadataAutofillItemDto
             {
-                GameId = item.GameId, Name = item.Name, Status = item.Status, AppliedFields = item.AppliedFields,
-                UnchangedFields = item.UnchangedFields, Notices = item.Notices, Matches = item.Matches
+                GameId = item.GameId,
+                Name = item.Name,
+                Status = item.Status,
+                AppliedFields = item.AppliedFields,
+                UnchangedFields = item.UnchangedFields,
+                Notices = item.Notices,
+                Matches = item.Matches
             }).ToList() : []
         };
     }
@@ -89,9 +107,15 @@ public sealed class MetadataAutofillJobService(GamesDbContext db, IGameMetadataS
         var items = request.GameIds.Select(id => new Entry { GameId = id, Name = owned[id].Name.Length <= 500 ? owned[id].Name : owned[id].Name[..499] + "…", ExpectedUpdatedAt = owned[id].UpdatedAt }).ToList();
         var job = new MetadataAutofillJob
         {
-            UserId = userId, ClientRequestId = request.ClientRequestId, RequestHash = hash, ActiveUserId = userId,
-            Overwrite = request.Overwrite, AcceptListedPlatformCritic = request.AcceptListedPlatformCritic,
-            ItemsJson = JsonSerializer.Serialize(items, Json), CreatedAt = Now, UpdatedAt = Now
+            UserId = userId,
+            ClientRequestId = request.ClientRequestId,
+            RequestHash = hash,
+            ActiveUserId = userId,
+            Overwrite = request.Overwrite,
+            AcceptListedPlatformCritic = request.AcceptListedPlatformCritic,
+            ItemsJson = JsonSerializer.Serialize(items, Json),
+            CreatedAt = Now,
+            UpdatedAt = Now
         };
         db.MetadataAutofillJobs.Add(job);
         await db.SaveChangesAsync(token);

@@ -72,9 +72,15 @@ public sealed partial class GameArtworkProvider
             if (!match.Success || title.Length is < 1 or > 250 || !MetadataEditionMatching.SameTitle(title, edition.Name)) continue;
             var platform = card.SelectSingleNode(".//*[contains(concat(' ',normalize-space(@class),' '),' cardTitle ')]/p");
             var release = card.SelectSingleNode(".//*[contains(concat(' ',normalize-space(@class),' '),' releaseDate ')]/h5");
-            var identity = new GameMetadataIdentityDto { Source = "launchbox", Name = title, Url = LaunchBoxOrigin + path,
-                LaunchBoxId = int.Parse(match.Groups["id"].Value, CultureInfo.InvariantCulture), Platforms = platform is null ? [] : [NodeText(platform)],
-                ReleaseYear = release is null ? null : LaunchBoxYear(NodeText(release)) };
+            var identity = new GameMetadataIdentityDto
+            {
+                Source = "launchbox",
+                Name = title,
+                Url = LaunchBoxOrigin + path,
+                LaunchBoxId = int.Parse(match.Groups["id"].Value, CultureInfo.InvariantCulture),
+                Platforms = platform is null ? [] : [NodeText(platform)],
+                ReleaseYear = release is null ? null : LaunchBoxYear(NodeText(release))
+            };
             if (!MetadataEditionMatching.Conflicts(identity, edition)) matches.Add(identity);
         }
         matches = matches.DistinctBy(identity => identity.LaunchBoxId).Take(10).ToList();

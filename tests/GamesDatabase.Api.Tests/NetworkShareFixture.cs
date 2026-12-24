@@ -43,7 +43,8 @@ public sealed class NetworkShareFixture : IDisposable
         {
             builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["NetworkSync:Enabled"] = "true", ["NetworkSync:NetworkPath"] = Root
+                ["NetworkSync:Enabled"] = "true",
+                ["NetworkSync:NetworkPath"] = Root
             }));
             builder.ConfigureTestServices(services =>
             {

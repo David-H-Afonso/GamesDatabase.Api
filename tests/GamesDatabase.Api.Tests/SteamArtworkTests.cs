@@ -212,9 +212,18 @@ public sealed class SteamArtworkProviderTests(GamesDatabaseApiFactory factory) :
             CancellationToken token, bool forceRefresh = false, int? selectedLaunchBoxId = null, int? selectedSteamGridDbId = null, string? selectedProvider = null, bool includeArtworkOptions = false, IReadOnlySet<string>? selectedProviders = null, bool includeWordmarks = false)
         {
             Requests.Add(fields.Order().ToArray());
-            var source = new PublicGameMetadata { Identity = new() { Source = "launchbox", Name = editionSources[0].Identity.Name,
-                LaunchBoxId = 409727, Platforms = ["Windows"], ReleaseYear = 2024,
-                Url = "https://gamesdb.launchbox-app.com/games/details/409727-dragon-ball-sparking-zero" } };
+            var source = new PublicGameMetadata
+            {
+                Identity = new()
+                {
+                    Source = "launchbox",
+                    Name = editionSources[0].Identity.Name,
+                    LaunchBoxId = 409727,
+                    Platforms = ["Windows"],
+                    ReleaseYear = 2024,
+                    Url = "https://gamesdb.launchbox-app.com/games/details/409727-dragon-ball-sparking-zero"
+                }
+            };
             if (fields.Contains("logo")) source.Fields["logo"] = logo;
             if (fields.Contains("cover")) source.Fields["cover"] = cover;
             return Task.FromResult(new GameArtworkLookup { Sources = [source] });
@@ -287,12 +296,15 @@ public sealed class SteamArtworkProviderTests(GamesDatabaseApiFactory factory) :
                 }),
                 "/IStoreBrowseService/GetItems/v1/" => JsonContent.Create(new
                 {
-                    response = new { store_items = new[] { new { appid = appId, assets = new
+                    response = new
+                    {
+                        store_items = new[] { new { appid = appId, assets = new
                     {
                         asset_url_format = "steam/apps/1790600/${FILENAME}?t=12345", header = "header.jpg",
                         main_capsule_2x = "fixture-hash/capsule_616x353_2x.jpg", library_hero = "library_hero.jpg",
                         library_hero_2x = "library_hero_2x.jpg", library_capsule_2x = "library_600x900_2x.jpg", community_icon = "fixture-icon"
-                    } } } }
+                    } } }
+                    }
                 }),
                 _ => throw new InvalidOperationException("Unexpected request outside the synthetic Steam fixture.")
             };
@@ -479,13 +491,29 @@ public sealed class SteamAppIdEditorIntegrationTests(GamesDatabaseApiFactory fac
             var owner = await db.Games.AsNoTracking().SingleAsync(game => game.Id == factory.UserAGameId);
             var game = new Game
             {
-                UserId = owner.UserId, StatusId = owner.StatusId, Name = $"Editor-{change}", SteamAppId = 100,
-                SteamPlaytimeForever = 600, SteamPlaytime2Weeks = 30, SteamLastSynced = syncedAt,
-                SteamCompletionPreserved = true, SteamAchievementsSource = "sets", SteamAchievementsSyncedAt = syncedAt,
-                SteamAchievementsLastError = "network", SteamAchievementSchemaVersion = 2, SteamAchievementSchemaHash = 123,
-                ManualPlaytimeMinutes = 0, IsManuallyCompleted = true, Favorite = true, Comment = "Personal note",
-                Released = "2020-01-01", Started = "2021-01-01", Finished = "2021-03-01",
-                Logo = "https://cdn.test/logo.jpg", Hero = "https://cdn.test/hero.jpg", Cover = "https://cdn.test/cover.jpg"
+                UserId = owner.UserId,
+                StatusId = owner.StatusId,
+                Name = $"Editor-{change}",
+                SteamAppId = 100,
+                SteamPlaytimeForever = 600,
+                SteamPlaytime2Weeks = 30,
+                SteamLastSynced = syncedAt,
+                SteamCompletionPreserved = true,
+                SteamAchievementsSource = "sets",
+                SteamAchievementsSyncedAt = syncedAt,
+                SteamAchievementsLastError = "network",
+                SteamAchievementSchemaVersion = 2,
+                SteamAchievementSchemaHash = 123,
+                ManualPlaytimeMinutes = 0,
+                IsManuallyCompleted = true,
+                Favorite = true,
+                Comment = "Personal note",
+                Released = "2020-01-01",
+                Started = "2021-01-01",
+                Finished = "2021-03-01",
+                Logo = "https://cdn.test/logo.jpg",
+                Hero = "https://cdn.test/hero.jpg",
+                Cover = "https://cdn.test/cover.jpg"
             };
             db.Games.Add(game); await db.SaveChangesAsync(); id = game.Id;
             db.SteamAchievements.Add(new() { UserId = game.UserId, GameId = id, SteamAppId = 100, ApiName = $"KEEP_UNLOCK_{change}", Achieved = true });

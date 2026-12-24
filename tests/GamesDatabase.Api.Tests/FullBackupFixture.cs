@@ -140,9 +140,14 @@ internal static class FullBackupFixture
         db.PlaylistItems.AddRange(new PlaylistItem { PlaylistId = manual.Id, GameId = second.Id, Position = 0 }, new PlaylistItem { PlaylistId = manual.Id, GameId = first.Id, Position = 1 });
         New<CollectionPreferences>(x =>
         {
-            x.HomeConfigJson = JsonSerializer.Serialize(new { version = 1, revision = 0, rows = new object[] {
+            x.HomeConfigJson = JsonSerializer.Serialize(new
+            {
+                version = 1,
+                revision = 0,
+                rows = new object[] {
                 new { id = "a", enabled = true, source = new { kind = "playlist", playlistId = automatic.Id }, presentation = "covers", previewCount = 12 },
-                new { id = "b", enabled = true, source = new { kind = "view", viewId = view.Id }, presentation = "covers", previewCount = 12 } } });
+                new { id = "b", enabled = true, source = new { kind = "view", viewId = view.Id }, presentation = "covers", previewCount = 12 } }
+            });
             x.GotySelectionsJson = $"{{\"2025\":{second.Id}}}";
         });
         New<SteamAchievementSet>(x => { x.GameId = second.Id; x.SteamAppId = 3195580; x.GroupId = 1; x.IsPublic = false; x.IsActive = false; });

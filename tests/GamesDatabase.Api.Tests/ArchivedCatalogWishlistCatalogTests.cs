@@ -89,10 +89,19 @@ internal sealed class ArchivedCatalogCatalogFixture : IDisposable
         var with = rows.Count(row => row.Variant == "Sí");
         File.WriteAllText(Path.Combine(DirectoryPath, "status.json"), JsonSerializer.Serialize(new
         {
-            run_id = ++run, generado = now, estado = "ok", inicio = now.AddHours(-1), fin = now,
-            ultimo_exito_completo = now, variant_lista_disponible = true, variant_lista_count = with,
-            errores = Array.Empty<string>(), variant_si = with, variant_no = rows.Length - with,
-            variant_desconocido = 0, juegos_activos = rows.Length
+            run_id = ++run,
+            generado = now,
+            estado = "ok",
+            inicio = now.AddHours(-1),
+            fin = now,
+            ultimo_exito_completo = now,
+            variant_lista_disponible = true,
+            variant_lista_count = with,
+            errores = Array.Empty<string>(),
+            variant_si = with,
+            variant_no = rows.Length - with,
+            variant_desconocido = 0,
+            juegos_activos = rows.Length
         }));
         var details = JsonSerializer.Serialize(new
         {

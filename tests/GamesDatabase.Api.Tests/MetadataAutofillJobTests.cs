@@ -65,11 +65,16 @@ public sealed class MetadataAutofillJobTests(GamesDatabaseApiFactory factory) : 
             if (NoData) return new() { Matches = [identity], IdentityConfirmed = true };
             return new()
             {
-                IdentityConfirmed = true, Matches = [identity], Metadata = new()
+                IdentityConfirmed = true,
+                Matches = [identity],
+                Metadata = new()
                 {
-                    Identity = identity, Fields = new() { ["story"] = 24, ["completion"] = 50, ["critic"] = 92 },
-                    SourceHours = new() { ["story"] = 23.5m, ["completion"] = 50m }, CriticProvider = "Metacritic",
-                    CriticScope = "listed-platform", CriticUrl = "https://www.metacritic.com/game/verified-fixture/"
+                    Identity = identity,
+                    Fields = new() { ["story"] = 24, ["completion"] = 50, ["critic"] = 92 },
+                    SourceHours = new() { ["story"] = 23.5m, ["completion"] = 50m },
+                    CriticProvider = "Metacritic",
+                    CriticScope = "listed-platform",
+                    CriticUrl = "https://www.metacritic.com/game/verified-fixture/"
                 }
             };
         }
@@ -83,9 +88,18 @@ public sealed class MetadataAutofillJobTests(GamesDatabaseApiFactory factory) : 
         var status = new GameStatus { UserId = user.Id, Name = "Fixture backlog" }; db.GameStatuses.Add(status); await db.SaveChangesAsync();
         var games = Enumerable.Range(0, count).Select(_ => new Game
         {
-            UserId = user.Id, StatusId = status.Id, Name = "Verified fixture", Comment = "Retain personal fixture note", Favorite = true, Grade = 12,
-            Critic = complete ? 92 : null, CriticProvider = complete ? "Metacritic" : null, Story = complete ? 24 : null,
-            Completion = complete ? 50 : null, Developer = complete ? "Verified studio" : null, Released = complete ? "2025-01-01" : null
+            UserId = user.Id,
+            StatusId = status.Id,
+            Name = "Verified fixture",
+            Comment = "Retain personal fixture note",
+            Favorite = true,
+            Grade = 12,
+            Critic = complete ? 92 : null,
+            CriticProvider = complete ? "Metacritic" : null,
+            Story = complete ? 24 : null,
+            Completion = complete ? 50 : null,
+            Developer = complete ? "Verified studio" : null,
+            Released = complete ? "2025-01-01" : null
         }).ToList();
         db.Games.AddRange(games); await db.SaveChangesAsync();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", scope.ServiceProvider.GetRequiredService<IAuthService>().GenerateToken(user));
