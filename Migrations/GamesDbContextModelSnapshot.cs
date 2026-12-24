@@ -2823,7 +2823,5 @@ namespace GamesDatabase.Api.Migrations
                 });
 #pragma warning restore 612, 618
         }
-        internal static void BuildCurrentModel(ModelBuilder modelBuilder) =>
-            new GamesDbContextModelSnapshot().BuildModel(modelBuilder);
     }
 }
