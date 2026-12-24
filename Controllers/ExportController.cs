@@ -1,4 +1,7 @@
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.AspNetCore.Mvc;
+using GamesDatabase.Api.Common;
 using GamesDatabase.Api.Application.Services;
 using GamesDatabase.Api.Application.Interfaces;
 using GamesDatabase.Api.Contracts;
@@ -209,17 +212,12 @@ public class ExportController : BaseApiController
     /// <param name="full">If true, performs full sync. If false, performs partial sync (default: false)</param>
     /// <returns>Sync operation result</returns>
     [HttpPost("auto-sync")]
-    public async Task<IActionResult> AutoSync([FromQuery] string apiKey, [FromQuery] bool full = false)
+    public async Task<IActionResult> AutoSync([FromQuery] string? apiKey = null, [FromQuery] bool full = false,
+        [FromHeader(Name = "X-Api-Key")] string? headerKey = null)
     {
-        // Only allow sync from localhost or specific local IP
-        var host = Request.Host.Host;
-        var isLocalHost = host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
-                          host.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase) ||
-                          host.Equals("192.168.0.32", StringComparison.OrdinalIgnoreCase);
-
-        if (!isLocalHost)
+        if (!LocalAutomationRequest.IsLocal(HttpContext))
         {
-            _logger.LogWarning("Auto-sync attempted from non-local host: {Host}", host);
+            _logger.LogWarning("Auto-sync attempted from outside the local network");
             return StatusCode(403, new { message = "Auto-sync is only available on local installations" });
         }
 
@@ -232,14 +230,19 @@ public class ExportController : BaseApiController
             if (string.IsNullOrWhiteSpace(configuredApiKey))
             {
                 _logger.LogWarning("Auto-sync attempted but API Key is not configured");
-                return Unauthorized(new { message = "API Key not configured. Please set AUTOMATION_API_KEY environment variable" });
+                return Unauthorized(new { message = "Invalid API Key" });
             }
 
-            if (string.IsNullOrWhiteSpace(apiKey) || apiKey != configuredApiKey)
+            var given = string.IsNullOrWhiteSpace(headerKey) ? apiKey : headerKey;
+            if (string.IsNullOrWhiteSpace(given) || !CryptographicOperations.FixedTimeEquals(
+                    Encoding.UTF8.GetBytes(given), Encoding.UTF8.GetBytes(configuredApiKey)))
             {
                 _logger.LogWarning("Auto-sync attempted with invalid API Key");
                 return Unauthorized(new { message = "Invalid API Key" });
             }
+
+            if (string.IsNullOrWhiteSpace(headerKey))
+                _logger.LogWarning("Auto-sync received its API Key in the address, where it can be logged. Send it in the X-Api-Key header");
 
             var userId = GetCurrentUserIdOrDefault(1);
             _logger.LogInformation("Starting automated network sync for user {UserId} (full: {Full})", userId, full);
@@ -251,7 +254,7 @@ public class ExportController : BaseApiController
                 return StatusCode(500, new
                 {
                     success = false,
-                    message = result.ErrorMessage,
+                    message = "Sync failed",
                     stats = new
                     {
                         elapsedSeconds = result.ElapsedTime.TotalSeconds,

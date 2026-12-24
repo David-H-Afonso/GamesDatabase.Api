@@ -39,7 +39,7 @@ public sealed class ExportMediaDestinationPolicy(ExportMediaOptions options)
         });
     }
 
-    private static bool IsPrivateNetwork(IPAddress address)
+    internal static bool IsPrivateNetwork(IPAddress address)
     {
         var bytes = address.GetAddressBytes();
         return address.AddressFamily == AddressFamily.InterNetwork
