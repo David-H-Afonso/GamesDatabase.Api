@@ -88,18 +88,18 @@ public sealed class PlaytimeTransferCacheTests(GamesDatabaseApiFactory factory) 
             var path = Path.Combine(folder, "info.json"); await File.WriteAllTextAsync(path, "{\"name\":\"legacy metadata\",\"manualPlaytimeMinutes\":\"90\",\"steamPlaytimeForever\":\"600\"}");
             var handler = new Handler(Csv(game)); using var http = new HttpClient(handler);
             if (zipFirst) Assert.Equal(1, (await Zip(game, db, http, scope.ServiceProvider).BuildZipAsync(null, false)).GamesExported);
-            var service = new NetworkSyncService(new Clients(http), Options.Create(new DataExportOptions { FullExportUrl = "https://transfer-fixture.invalid/api/DataExport/full" }), Options.Create(new NetworkSyncOptions { Enabled = true, NetworkPath = root }), db, NullLogger<NetworkSyncService>.Instance);
-            var result = await service.SyncToNetworkAsync(game.UserId, null, false); Assert.True(result.Success, result.ErrorMessage); Assert.Equal(1, result.GamesSynced);
+            var service = new NetworkSyncService(new Clients(http), new GamesDatabase.Api.Application.Services.Backup.FullExportBuilder(db, Options.Create(new ExportSettings())), Options.Create(new NetworkSyncOptions { Enabled = true, NetworkPath = root }), db, NullLogger<NetworkSyncService>.Instance);
+            var result = await service.SyncToNetworkAsync(game.UserId, false); Assert.True(result.Success, result.ErrorMessage); Assert.Equal(1, result.GamesSynced);
             using var info = JsonDocument.Parse(await File.ReadAllTextAsync(path)); AssertSources(info.RootElement, true);
             Assert.Equal(updatedAt, game.UpdatedAt); Assert.False(game.ModifiedSinceExport);
-            var current = await service.SyncToNetworkAsync(game.UserId, null, false); Assert.True(current.Success, current.ErrorMessage); Assert.Equal(0, current.GamesSynced); Assert.Equal(1, current.GamesSkipped);
+            var current = await service.SyncToNetworkAsync(game.UserId, false); Assert.True(current.Success, current.ErrorMessage); Assert.Equal(0, current.GamesSynced); Assert.Equal(1, current.GamesSkipped);
 
             // This must also work on later edits, not just a one-time version bump.
             game.ManualPlaytimeMinutes = 180; game.ManualPlaytimeIsAdditive = false; await db.SaveChangesAsync(); var editTime = game.UpdatedAt; handler.CsvData = Csv(game);
             Assert.Equal(1, (await Zip(game, db, http, scope.ServiceProvider).BuildZipAsync(null, false)).GamesExported); Assert.False(game.ModifiedSinceExport);
-            var changed = await service.SyncToNetworkAsync(game.UserId, null, false); Assert.True(changed.Success, changed.ErrorMessage); Assert.Equal(1, changed.GamesSynced);
+            var changed = await service.SyncToNetworkAsync(game.UserId, false); Assert.True(changed.Success, changed.ErrorMessage); Assert.Equal(1, changed.GamesSynced);
             using var revised = JsonDocument.Parse(await File.ReadAllTextAsync(path)); Assert.Equal("180", revised.RootElement.GetProperty("manualPlaytimeMinutes").GetString()); Assert.Equal("600", revised.RootElement.GetProperty("steamPlaytimeForever").GetString()); Assert.Equal("False", revised.RootElement.GetProperty("manualPlaytimeIsAdditive").GetString()); Assert.Equal(editTime, game.UpdatedAt);
-            File.Delete(path); var missing = await service.SyncToNetworkAsync(game.UserId, null, false); Assert.True(missing.Success, missing.ErrorMessage); Assert.Equal(1, missing.GamesSynced); Assert.True(File.Exists(path));
+            File.Delete(path); var missing = await service.SyncToNetworkAsync(game.UserId, false); Assert.True(missing.Success, missing.ErrorMessage); Assert.Equal(1, missing.GamesSynced); Assert.True(File.Exists(path));
         }
         finally { Directory.Delete(root, true); }
     }

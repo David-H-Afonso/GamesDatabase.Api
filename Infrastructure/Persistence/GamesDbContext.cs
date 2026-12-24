@@ -18,6 +18,9 @@ public class GamesDbContext : DbContext
         }
     }
 
+    /// <summary>Set while a copy is restored: dates and flags come from the copy, not from "now".</summary>
+    public bool PreserveStoredValues { get; set; }
+
     public override int SaveChanges()
     {
         UpdateTimestamps();
@@ -32,6 +35,7 @@ public class GamesDbContext : DbContext
 
     private void UpdateTimestamps()
     {
+        if (PreserveStoredValues) return;
         var entities = ChangeTracker.Entries()
             .Where(e => e.Entity is Game or GameView or Playlist or User or GameReplay);
 
@@ -160,6 +164,7 @@ public class GamesDbContext : DbContext
     public DbSet<OnboardingState> OnboardingStates { get; set; }
     public DbSet<MetadataAutofillJob> MetadataAutofillJobs { get; set; }
     public DbSet<SteamGridDbArtworkDismissal> SteamGridDbArtworkDismissals { get; set; }
+    public DbSet<NetworkSyncJob> NetworkSyncJobs { get; set; }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

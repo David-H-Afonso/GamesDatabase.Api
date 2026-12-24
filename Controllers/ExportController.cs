@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Mvc;
 using GamesDatabase.Api.Application.Services;
 using GamesDatabase.Api.Application.Interfaces;
+using GamesDatabase.Api.Contracts;
 
 namespace GamesDatabase.Api.Controllers;
 
@@ -12,13 +13,16 @@ public class ExportController : BaseApiController
     private readonly INetworkSyncService _networkSyncService;
     private readonly ILogger<ExportController> _logger;
     private readonly IConfiguration _configuration;
+    private readonly NetworkSyncJobService _networkJobs;
 
     public ExportController(
         IZipExportService zipExportService,
         INetworkSyncService networkSyncService,
         ILogger<ExportController> logger,
-        IConfiguration configuration)
+        IConfiguration configuration,
+        NetworkSyncJobService networkJobs)
     {
+        _networkJobs = networkJobs;
         _zipExportService = zipExportService;
         _networkSyncService = networkSyncService;
         _logger = logger;
@@ -91,10 +95,7 @@ public class ExportController : BaseApiController
             var userId = CurrentUserId.Value;
             _logger.LogInformation("Starting network sync for user {UserId} (full: {Full})", userId, request.FullExport);
 
-            // Get the Authorization header from the current request
-            var authHeader = Request.Headers["Authorization"].ToString();
-
-            var result = await _networkSyncService.SyncToNetworkAsync(userId, authHeader, request.FullExport);
+            var result = await _networkSyncService.SyncToNetworkAsync(userId, request.FullExport);
 
             if (!result.Success)
             {
@@ -171,6 +172,35 @@ public class ExportController : BaseApiController
         }
     }
 
+    /// <summary>Starts a network backup in the background, or returns the one already running.</summary>
+    [HttpPost("network-jobs")]
+    public async Task<IActionResult> StartNetworkJob([FromBody] SyncToNetworkRequest request, CancellationToken token)
+    {
+        if (CurrentUserId is not > 0) return Unauthorized();
+        return Accepted(new NetworkSyncCurrentJobResponse(await _networkJobs.QueueAsync(CurrentUserId.Value, request.FullExport, token)));
+    }
+
+    [HttpGet("network-jobs/current")]
+    public async Task<IActionResult> CurrentNetworkJob(CancellationToken token)
+    {
+        if (CurrentUserId is not > 0) return Unauthorized();
+        return Ok(new NetworkSyncCurrentJobResponse(await _networkJobs.GetCurrentAsync(CurrentUserId.Value, token)));
+    }
+
+    [HttpGet("network-jobs/{id:guid}")]
+    public async Task<IActionResult> GetNetworkJob(Guid id, CancellationToken token)
+    {
+        if (CurrentUserId is not > 0) return Unauthorized();
+        return await _networkJobs.GetAsync(CurrentUserId.Value, id, token) is { } job ? Ok(new NetworkSyncCurrentJobResponse(job)) : NotFound();
+    }
+
+    [HttpPost("network-jobs/{id:guid}/cancel")]
+    public async Task<IActionResult> CancelNetworkJob(Guid id, CancellationToken token)
+    {
+        if (CurrentUserId is not > 0) return Unauthorized();
+        return await _networkJobs.CancelAsync(CurrentUserId.Value, id, token) is { } job ? Ok(new NetworkSyncCurrentJobResponse(job)) : NotFound();
+    }
+
     /// <summary>
     /// Automated network sync endpoint for scheduled tasks (uses API Key authentication)
     /// </summary>
@@ -213,8 +243,7 @@ public class ExportController : BaseApiController
             var userId = GetCurrentUserIdOrDefault(1);
             _logger.LogInformation("Starting automated network sync for user {UserId} (full: {Full})", userId, full);
 
-            // No need for Authorization header in auto-sync (uses default user)
-            var result = await _networkSyncService.SyncToNetworkAsync(userId, null, full);
+            var result = await _networkSyncService.SyncToNetworkAsync(userId, full);
 
             if (!result.Success)
             {

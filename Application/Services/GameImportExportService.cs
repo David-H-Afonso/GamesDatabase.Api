@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using GamesDatabase.Api.Application.Interfaces;
 using GamesDatabase.Api.Application.Services;
+using GamesDatabase.Api.Application.Services.Backup;
 using GamesDatabase.Api.Common;
 using GamesDatabase.Api.Configuration;
 using GamesDatabase.Api.Contracts;
@@ -22,6 +23,7 @@ public class GameImportExportService : IGameImportExportService
     private readonly ExportSettings _exportSettings;
     private readonly ILogger<GameImportExportService> _logger;
     private readonly INetworkSyncService _networkSyncService;
+    private readonly FullExportBuilder _exporter;
 
     private readonly HttpClient? _imageProbeClient;
 
@@ -52,12 +54,14 @@ public class GameImportExportService : IGameImportExportService
         IOptions<ExportSettings> exportSettings,
         ILogger<GameImportExportService> logger,
         INetworkSyncService networkSyncService,
+        FullExportBuilder exporter,
         IHttpClientFactory? httpClientFactory = null)
     {
         _context = context;
         _exportSettings = exportSettings.Value;
         _logger = logger;
         _networkSyncService = networkSyncService;
+        _exporter = exporter;
         _imageProbeClient = httpClientFactory?.CreateClient(ExportMediaHttpClient.Name);
     }
 
@@ -265,170 +269,7 @@ public class GameImportExportService : IGameImportExportService
         return await _networkSyncService.AnalyzeDatabaseDuplicatesAsync(userId);
     }
 
-    public async Task<byte[]> ExportFullDatabaseAsync(int userId)
-    {
-        var allRecords = new List<FullExportModel>();
-        var platforms = await _context.GamePlatforms.Where(p => p.UserId == userId).OrderBy(p => p.SortOrder).ThenBy(p => EF.Functions.Collate(p.Name, "NOCASE")).ToListAsync();
-        foreach (var p in platforms)
-        {
-            allRecords.Add(new FullExportModel { Type = "Platform", Name = p.Name, Color = p.Color, Logo = p.Logo ?? "", IsActive = p.IsActive.ToString(), SortOrder = p.SortOrder.ToString() });
-        }
-        var statuses = await _context.GameStatuses.Where(s => s.UserId == userId).OrderBy(s => s.SortOrder).ThenBy(s => EF.Functions.Collate(s.Name, "NOCASE")).ToListAsync();
-        foreach (var s in statuses)
-        {
-            allRecords.Add(new FullExportModel { Type = "Status", Name = s.Name, Color = s.Color, IsActive = s.IsActive.ToString(), SortOrder = s.SortOrder.ToString(), IsDefault = s.IsDefault.ToString(), StatusType = s.StatusType.ToString() });
-        }
-        var playWiths = await _context.GamePlayWiths.Where(p => p.UserId == userId).OrderBy(p => p.SortOrder).ThenBy(p => EF.Functions.Collate(p.Name, "NOCASE")).ToListAsync();
-        foreach (var p in playWiths)
-        {
-            allRecords.Add(new FullExportModel { Type = "PlayWith", Name = p.Name, Color = p.Color, IsActive = p.IsActive.ToString(), SortOrder = p.SortOrder.ToString() });
-        }
-        var playedStatuses = await _context.GamePlayedStatuses.Where(p => p.UserId == userId).OrderBy(p => p.SortOrder).ThenBy(p => EF.Functions.Collate(p.Name, "NOCASE")).ToListAsync();
-        foreach (var p in playedStatuses)
-        {
-            allRecords.Add(new FullExportModel { Type = "PlayedStatus", Name = p.Name, Color = p.Color, IsActive = p.IsActive.ToString(), SortOrder = p.SortOrder.ToString() });
-        }
-        var views = await _context.GameViews.Where(v => v.UserId == userId).OrderBy(v => EF.Functions.Collate(v.Name, "NOCASE")).ToListAsync();
-        foreach (var v in views)
-        {
-            allRecords.Add(GameViewArchive.Export(v));
-        }
-
-        var playlists = await _context.Playlists
-            .Where(playlist => playlist.UserId == userId)
-            .Include(playlist => playlist.Items)
-                .ThenInclude(item => item.Game)
-            .OrderBy(playlist => playlist.SortOrder)
-            .ThenBy(playlist => EF.Functions.Collate(playlist.Name, "NOCASE"))
-            .ToListAsync();
-        foreach (var playlist in playlists)
-        {
-            allRecords.Add(new FullExportModel
-            {
-                Type = "Playlist",
-                Name = playlist.Name,
-                Description = playlist.Description ?? "",
-                PlaylistId = playlist.Id.ToString(CultureInfo.InvariantCulture),
-                PlaylistName = playlist.Name,
-                PlaylistHeroUrl = playlist.HeroUrl ?? "",
-                PlaylistCoverUrl = playlist.CoverUrl ?? "",
-                PlaylistLogoUrl = playlist.LogoUrl ?? "",
-                PlaylistMaxLength = playlist.MaxLength?.ToString(CultureInfo.InvariantCulture) ?? "",
-                SortOrder = playlist.SortOrder.ToString(CultureInfo.InvariantCulture)
-            });
-
-            foreach (var item in playlist.Items.OrderBy(item => item.Position).ThenBy(item => item.Id))
-            {
-                allRecords.Add(new FullExportModel
-                {
-                    Type = "PlaylistItem",
-                    Name = item.Game.Name,
-                    PlaylistId = playlist.Id.ToString(CultureInfo.InvariantCulture),
-                    PlaylistName = playlist.Name,
-                    GameId = item.GameId.ToString(CultureInfo.InvariantCulture),
-                    Position = item.Position.ToString(CultureInfo.InvariantCulture)
-                });
-            }
-        }
-
-        var games = await _context.Games
-            .Where(g => g.UserId == userId)
-            .Include(g => g.Status)
-            .Include(g => g.Platform)
-            .Include(g => g.GamePlayWiths)
-                .ThenInclude(gpw => gpw.PlayWith)
-            .Include(g => g.PlayedStatus)
-            .OrderBy(g => EF.Functions.Collate(g.Name, "NOCASE"))
-            .ToListAsync();
-        foreach (var g in games)
-        {
-            var playWithNames = g.GamePlayWiths != null && g.GamePlayWiths.Any()
-                ? string.Join(", ", g.GamePlayWiths.Select(gpw => gpw.PlayWith.Name))
-                : "";
-            allRecords.Add(new FullExportModel
-            {
-                Type = "Game", Name = g.Name, Developer = g.Developer, GameId = g.Id.ToString(CultureInfo.InvariantCulture),
-                Status = g.Status?.Name ?? "", Platform = g.Platform?.Name ?? "", PlayWith = playWithNames,
-                PlayedStatus = g.PlayedStatus?.Name ?? "", Released = g.Released ?? "", Started = g.Started ?? "", Finished = g.Finished ?? "",
-                Score = g.Score?.ToString() ?? "", Critic = g.Critic?.ToString() ?? "", CriticProvider = g.CriticProvider ?? "",
-                Grade = g.Grade?.ToString() ?? "", Completion = g.Completion?.ToString() ?? "", Story = g.Story?.ToString() ?? "",
-                Comment = g.Comment ?? "", Logo = g.Logo ?? "", Hero = g.Hero ?? "", Cover = g.Cover ?? "",
-                IsCheaperByKey = g.IsCheaperByKey?.ToString() ?? "", KeyStoreUrl = g.KeyStoreUrl ?? "", Favorite = g.Favorite.ToString(),
-                SteamAppId = g.SteamAppId?.ToString() ?? "", SteamPlaytimeForever = g.SteamPlaytimeForever?.ToString() ?? "",
-                SteamPlaytime2Weeks = g.SteamPlaytime2Weeks?.ToString() ?? "", SteamLastSynced = g.SteamLastSynced?.ToString("O") ?? "",
-                ManualPlaytimeMinutes = g.ManualPlaytimeMinutes?.ToString() ?? "",
-                ManualPlaytimeIsAdditive = g.ManualPlaytimeIsAdditive.ToString(),
-                IsManuallyCompleted = g.IsManuallyCompleted.ToString(), ManualCompletion = g.ManualCompletion,
-                SteamCompletionPreserved = g.SteamCompletionPreserved.ToString()
-            });
-        }
-
-        var replayTypes = await _context.GameReplayTypes.Where(r => r.UserId == userId).OrderBy(r => r.SortOrder).ThenBy(r => EF.Functions.Collate(r.Name, "NOCASE")).ToListAsync();
-        foreach (var rt in replayTypes)
-        {
-            allRecords.Add(new FullExportModel
-            {
-                Type = "ReplayType",
-                Name = rt.Name,
-                Color = rt.Color,
-                IsActive = rt.IsActive.ToString(),
-                SortOrder = rt.SortOrder.ToString(),
-                IsDefault = rt.IsDefault.ToString(),
-                StatusType = rt.ReplayType.ToString()
-            });
-        }
-
-        var replays = await _context.GameReplays
-            .Where(r => r.UserId == userId)
-            .Include(r => r.Game)
-            .Include(r => r.ReplayType)
-            .OrderBy(r => r.Game.Name)
-            .ThenBy(r => r.CreatedAt)
-            .ToListAsync();
-        foreach (var r in replays)
-        {
-            allRecords.Add(new FullExportModel
-            {
-                Type = "Replay",
-                Name = r.Game?.Name ?? "",
-                GameId = r.GameId.ToString(CultureInfo.InvariantCulture),
-                Status = r.ReplayType?.Name ?? "",
-                Started = r.Started ?? "",
-                Finished = r.Finished ?? "",
-                Grade = r.Grade?.ToString() ?? "",
-                Comment = r.Notes ?? ""
-            });
-        }
-
-        var historyEntries = await _context.GameHistoryEntries
-            .Where(h => h.UserId == userId)
-            .OrderBy(h => h.GameName)
-            .ThenBy(h => h.ChangedAt)
-            .ToListAsync();
-        foreach (var h in historyEntries)
-        {
-            allRecords.Add(new FullExportModel
-            {
-                Type = "History",
-                Name = h.GameName,
-                GameId = h.GameId?.ToString(CultureInfo.InvariantCulture) ?? "",
-                Status = h.ActionType,
-                Started = h.ChangedAt.ToString("O"),
-                HistoryField = h.Field,
-                HistoryOldValue = h.OldValue ?? "",
-                HistoryNewValue = h.NewValue ?? ""
-            });
-        }
-
-        if (await CollectionPreferencesArchive.ExportAsync(_context, userId) is { } preferences) allRecords.Add(preferences);
-
-        using var memoryStream = new MemoryStream();
-        using var writer = new StreamWriter(memoryStream, Encoding.UTF8);
-        using var csv = new CsvWriter(writer, new CsvConfiguration(CultureInfo.InvariantCulture) { Delimiter = _exportSettings.CsvDelimiter });
-        await csv.WriteRecordsAsync(allRecords);
-        await writer.FlushAsync();
-        return memoryStream.ToArray();
-    }
+    public Task<byte[]> ExportFullDatabaseAsync(int userId) => _exporter.BuildAsync(userId);
 
     // Two imports of one file at the same time would each create the same new games.
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, SemaphoreSlim> ImportGates = new();
@@ -461,14 +302,24 @@ public class GameImportExportService : IGameImportExportService
         var results = new { platformsImported = 0, platformsUpdated = 0, statusesImported = 0, statusesUpdated = 0, playWithsImported = 0, playWithsUpdated = 0, playedStatusesImported = 0, playedStatusesUpdated = 0, viewsImported = 0, viewsUpdated = 0, gamesImported = 0, gamesUpdated = 0, replayTypesImported = 0, replayTypesUpdated = 0, replaysImported = 0, replaysUpdated = 0, playlistsImported = 0, playlistsUpdated = 0, historyImported = 0, errors = new List<string>() };
         using var reader = new StreamReader(csvStream, Encoding.UTF8);
         using var csv = new CsvReader(reader, new CsvConfiguration(CultureInfo.InvariantCulture) { Delimiter = _exportSettings.CsvDelimiter, HeaderValidated = null, MissingFieldFound = null });
-        csv.Read();
-        csv.ReadHeader();
+        // The whole file is read and checked before anything is written.
+        var allRecords = ReadWholeFile(csv);
+        CopySeal.Verify(allRecords);
+        using var longWrite = SqliteBusyTimeoutInterceptor.LongWrite();
+        await using var transaction = await _context.Database.BeginTransactionAsync();
+        var snapshot = allRecords.Where(record => record.Type == AccountSnapshot.RowType).ToList();
+        if (snapshot.Count > 0)
+        {
+            var restored = await AccountSnapshot.RestoreAsync(_context, userId, snapshot, CancellationToken.None);
+            await transaction.CommitAsync();
+            return SnapshotResponse(restored);
+        }
+        var warnings = new List<string>();
         var hasHeroHeader = csv.HeaderRecord?.Any(header => string.Equals(header, "Hero", StringComparison.OrdinalIgnoreCase)) == true;
         var hasFavoriteHeader = csv.HeaderRecord?.Any(header => string.Equals(header, "Favorite", StringComparison.OrdinalIgnoreCase)) == true;
         var hasDeveloperHeader = csv.HeaderRecord?.Any(header => string.Equals(header, "Developer", StringComparison.OrdinalIgnoreCase)) == true;
         var hasAdditiveHeader = csv.HeaderRecord?.Any(header => string.Equals(header, "ManualPlaytimeIsAdditive", StringComparison.OrdinalIgnoreCase)) == true;
         var columns = new HashSet<string>(csv.HeaderRecord ?? [], StringComparer.OrdinalIgnoreCase);
-        var allRecords = csv.GetRecords<FullExportModel>().ToList();
         var platforms = allRecords.Where(r => r.Type == "Platform").ToList();
         var statuses = allRecords.Where(r => r.Type == "Status").ToList();
         var playWiths = allRecords.Where(r => r.Type == "PlayWith").ToList();
@@ -494,7 +345,9 @@ public class GameImportExportService : IGameImportExportService
             else { _context.GamePlatforms.Add(new GamePlatform { UserId = userId, Name = record.Name, Color = record.Color, Logo = PlatformLogoContent.Normalize(record.Logo), IsActive = bool.Parse(record.IsActive ?? "true"), SortOrder = int.Parse(record.SortOrder ?? "0") }); results = results with { platformsImported = results.platformsImported + 1 }; }
         }
         await _context.SaveChangesAsync();
-        foreach (var record in statuses)
+        // Special statuses claim their row first; a row answers for one line of the file.
+        var claimedStatuses = new HashSet<int>();
+        foreach (var record in statuses.OrderByDescending(record => IsSpecialDefault(record)))
         {
             if (string.IsNullOrWhiteSpace(record.Name)) continue;
 
@@ -513,7 +366,15 @@ public class GameImportExportService : IGameImportExportService
             else
             {
                 existing = await _context.GameStatuses.FirstOrDefaultAsync(s =>
-                    s.Name.ToLower() == record.Name.ToLower() && s.UserId == userId);
+                    s.Name.ToLower() == record.Name.ToLower() && s.UserId == userId && !claimedStatuses.Contains(s.Id));
+            }
+
+            // Another row may hold the name this one needs: it keeps its games under a suffixed name.
+            var holders = await _context.GameStatuses.Where(s => s.UserId == userId).ToListAsync();
+            if (holders.FirstOrDefault(s => s != existing && s.Name == record.Name) is { } holder)
+            {
+                holder.Name = AccountSnapshot.FreeName(holder.Name, holders.Select(s => s.Name).ToHashSet());
+                await _context.SaveChangesAsync();
             }
 
             if (existing != null)
@@ -539,8 +400,11 @@ public class GameImportExportService : IGameImportExportService
                     StatusType = statusType
                 };
                 _context.GameStatuses.Add(newStatus);
+                existing = newStatus;
                 results = results with { statusesImported = results.statusesImported + 1 };
             }
+            await _context.SaveChangesAsync();
+            claimedStatuses.Add(existing.Id);
         }
         await _context.SaveChangesAsync();
         foreach (var record in playWiths)
@@ -560,7 +424,6 @@ public class GameImportExportService : IGameImportExportService
         }
         await _context.SaveChangesAsync();
 
-        await using (var viewTransaction = await _context.Database.BeginTransactionAsync())
         {
             var ownedViews = await _context.GameViews.Where(view => view.UserId == userId).ToListAsync();
             var occupiedSlots = ownedViews.Where(view => view.PinnedSlot.HasValue).Select(view => view.PinnedSlot!.Value).ToHashSet();
@@ -585,10 +448,9 @@ public class GameImportExportService : IGameImportExportService
                     ownedViews.Add(existing);
                     results = results with { viewsImported = results.viewsImported + 1 };
                 }
-                GameViewArchive.MergePreferences(existing, record, occupiedSlots, results.errors);
+                GameViewArchive.MergePreferences(existing, record, occupiedSlots, warnings);
             }
             await _context.SaveChangesAsync();
-            await viewTransaction.CommitAsync();
         }
 
         var targets = await MatchImportedGamesAsync(games, userId);
@@ -613,7 +475,7 @@ public class GameImportExportService : IGameImportExportService
                 var playWithIds = new List<int>();
                 if (!string.IsNullOrWhiteSpace(record.PlayWith))
                 {
-                    var playWithNames = record.PlayWith.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                    var playWithNames = SplitNames(record.PlayWith, await _context.GamePlayWiths.Where(p => p.UserId == userId).Select(p => p.Name).ToListAsync());
                     foreach (var pwName in playWithNames)
                     {
                         var pw = await _context.GamePlayWiths.FirstOrDefaultAsync(p => p.Name.ToLower() == pwName.ToLower() && p.UserId == userId);
@@ -725,16 +587,7 @@ public class GameImportExportService : IGameImportExportService
             }
             catch (Exception ex)
             {
-                var errorMessage = ex.Message;
-                if (ex.InnerException != null)
-                {
-                    errorMessage += $" | Inner: {ex.InnerException.Message}";
-                    if (ex.InnerException.InnerException != null)
-                    {
-                        errorMessage += $" | Inner2: {ex.InnerException.InnerException.Message}";
-                    }
-                }
-                results.errors.Add($"Error procesando '{record.Name}': {errorMessage}");
+                results.errors.Add($"Error procesando '{record.Name}': revisa sus datos.");
                 _logger.LogError(ex, "Error processing game: {GameName}", record.Name);
                 _context.ChangeTracker.Clear();
             }
@@ -825,14 +678,15 @@ public class GameImportExportService : IGameImportExportService
             }
             catch (Exception exception)
             {
-                results.errors.Add($"Error procesando playlist '{record.Name}': {exception.Message}");
+                results.errors.Add($"Error procesando playlist '{record.Name}': revisa sus datos.");
                 _logger.LogError(exception, "Error processing playlist: {PlaylistName}", record.Name);
                 _context.ChangeTracker.Clear();
             }
         }
 
         // Import ReplayTypes
-        foreach (var record in replayTypesRecords)
+        var claimedTypes = new HashSet<int>();
+        foreach (var record in replayTypesRecords.OrderByDescending(record => IsSpecialDefault(record)))
         {
             if (string.IsNullOrWhiteSpace(record.Name)) continue;
             SpecialReplayType specialReplayType = SpecialReplayType.None;
@@ -848,7 +702,14 @@ public class GameImportExportService : IGameImportExportService
             else
             {
                 existing = await _context.GameReplayTypes.FirstOrDefaultAsync(rt =>
-                    rt.Name.ToLower() == record.Name.ToLower() && rt.UserId == userId);
+                    rt.Name.ToLower() == record.Name.ToLower() && rt.UserId == userId && !claimedTypes.Contains(rt.Id));
+            }
+
+            var holders = await _context.GameReplayTypes.Where(rt => rt.UserId == userId).ToListAsync();
+            if (holders.FirstOrDefault(rt => rt != existing && rt.Name == record.Name) is { } holder)
+            {
+                holder.Name = AccountSnapshot.FreeName(holder.Name, holders.Select(rt => rt.Name).ToHashSet());
+                await _context.SaveChangesAsync();
             }
 
             if (existing != null)
@@ -863,7 +724,7 @@ public class GameImportExportService : IGameImportExportService
             }
             else
             {
-                _context.GameReplayTypes.Add(new GameReplayType
+                existing = _context.GameReplayTypes.Add(new GameReplayType
                 {
                     UserId = userId,
                     Name = record.Name,
@@ -872,13 +733,16 @@ public class GameImportExportService : IGameImportExportService
                     SortOrder = int.Parse(record.SortOrder ?? "0"),
                     IsDefault = bool.Parse(record.IsDefault ?? "false"),
                     ReplayType = specialReplayType
-                });
+                }).Entity;
                 results = results with { replayTypesImported = results.replayTypesImported + 1 };
             }
+            await _context.SaveChangesAsync();
+            claimedTypes.Add(existing.Id);
         }
         await _context.SaveChangesAsync();
 
         // Import Replays
+        var claimedReplays = new HashSet<int>();
         foreach (var record in replaysRecords)
         {
             try
@@ -893,13 +757,13 @@ public class GameImportExportService : IGameImportExportService
                     : await _context.GameReplayTypes.FirstOrDefaultAsync(rt => rt.Name.ToLower() == replayTypeName.ToLower() && rt.UserId == userId);
                 if (replayType == null) { results.errors.Add($"Replay: ReplayType '{replayTypeName}' not found for game '{record.Name}'"); continue; }
 
-                GameReplay? existingReplay = null;
-                if (!string.IsNullOrWhiteSpace(record.Started))
-                {
-                    existingReplay = await _context.GameReplays.FirstOrDefaultAsync(r =>
-                        r.GameId == game.Id && r.ReplayTypeId == replayType.Id &&
-                        r.Started == record.Started && r.UserId == userId);
-                }
+                // Without a start date only the rest of the replay tells two of them apart.
+                // Each stored replay answers for one row of the file.
+                var candidates = await _context.GameReplays.Where(r =>
+                    r.GameId == game.Id && r.ReplayTypeId == replayType.Id && r.UserId == userId).OrderBy(r => r.Id).ToListAsync();
+                static string Cell(string? value) => string.IsNullOrWhiteSpace(value) ? "" : value;
+                var existingReplay = candidates.FirstOrDefault(r => !claimedReplays.Contains(r.Id) && Cell(r.Started) == Cell(record.Started)
+                    && (Cell(record.Started) != "" || Cell(r.Finished) == Cell(record.Finished) && r.Grade == ParseNullableInt(record.Grade) && Cell(r.Notes) == Cell(record.Comment)));
 
                 if (existingReplay != null)
                 {
@@ -907,12 +771,15 @@ public class GameImportExportService : IGameImportExportService
                     existingReplay.Grade = ParseNullableInt(record.Grade);
                     existingReplay.Notes = string.IsNullOrWhiteSpace(record.Comment) ? null : record.Comment;
                     existingReplay.UpdatedAt = DateTime.UtcNow;
+                    claimedReplays.Add(existingReplay.Id);
+                    if (columns.Contains("Released")) existingReplay.Released = string.IsNullOrWhiteSpace(record.Released) ? null : record.Released;
                     results = results with { replaysUpdated = results.replaysUpdated + 1 };
                 }
                 else
                 {
-                    _context.GameReplays.Add(new GameReplay
+                    var newReplay = _context.GameReplays.Add(new GameReplay
                     {
+                        Released = string.IsNullOrWhiteSpace(record.Released) ? null : record.Released,
                         UserId = userId,
                         GameId = game.Id,
                         ReplayTypeId = replayType.Id,
@@ -922,14 +789,16 @@ public class GameImportExportService : IGameImportExportService
                         Notes = string.IsNullOrWhiteSpace(record.Comment) ? null : record.Comment,
                         CreatedAt = DateTime.UtcNow,
                         UpdatedAt = DateTime.UtcNow
-                    });
+                    }).Entity;
+                    await _context.SaveChangesAsync();
+                    claimedReplays.Add(newReplay.Id);
                     results = results with { replaysImported = results.replaysImported + 1 };
                 }
                 await _context.SaveChangesAsync();
             }
             catch (Exception ex)
             {
-                results.errors.Add($"Error processing replay for '{record.Name}': {ex.Message}");
+                results.errors.Add($"Error processing replay for '{record.Name}'. Check its data.");
                 _logger.LogError(ex, "Error processing replay for game: {GameName}", record.Name);
                 _context.ChangeTracker.Clear();
             }
@@ -978,7 +847,7 @@ public class GameImportExportService : IGameImportExportService
             }
             catch (Exception ex)
             {
-                results.errors.Add($"Error processing history for '{record.Name}': {ex.Message}");
+                results.errors.Add($"Error processing history for '{record.Name}'. Check its data.");
                 _logger.LogError(ex, "Error processing history for game: {GameName}", record.Name);
                 _context.ChangeTracker.Clear();
             }
@@ -987,7 +856,7 @@ public class GameImportExportService : IGameImportExportService
 
         var preferencesRestored = false;
         var preferenceRecords = allRecords.Where(record => record.Type == "CollectionPreferences").ToList();
-        if (preferenceRecords.Count > 1) results.errors.Add("Collection preferences were not restored: duplicate archive records.");
+        if (preferenceRecords.Count > 1) warnings.Add("Collection preferences were not restored: duplicate archive records.");
         else if (preferenceRecords.Count == 1)
         {
             try
@@ -999,9 +868,13 @@ public class GameImportExportService : IGameImportExportService
             {
                 _logger.LogWarning(exception, "Collection preferences archive could not be restored for user {UserId}", userId);
                 _context.ChangeTracker.Clear();
-                results.errors.Add("Collection preferences were not restored: the format or one of its owned references is invalid, missing, or ambiguous.");
+                warnings.Add("Collection preferences were not restored: the format or one of its owned references is invalid, missing, or ambiguous.");
             }
         }
+
+        // All or nothing: leaving the transaction uncommitted discards every row above.
+        if (results.errors.Count > 0) throw new ImportRejectedException([.. results.errors]);
+        await transaction.CommitAsync();
 
         return new
         {
@@ -1020,9 +893,49 @@ public class GameImportExportService : IGameImportExportService
             playlists = new { imported = results.playlistsImported, updated = results.playlistsUpdated },
             history = new { imported = results.historyImported },
             collectionPreferences = new { restored = preferencesRestored },
-            errors = results.errors.Count > 0 ? results.errors : null
+            errors = warnings.Count > 0 ? warnings : null
         };
     }
+
+    private static bool IsSpecialDefault(FullExportModel record) =>
+        !string.IsNullOrWhiteSpace(record.StatusType) && record.StatusType != "None"
+        && bool.TryParse(record.IsDefault, out var isDefault) && isDefault;
+
+    private static List<FullExportModel> ReadWholeFile(CsvReader csv)
+    {
+        try
+        {
+            if (csv.Read() && csv.ReadHeader() && csv.HeaderRecord?.Contains("Type") == true && csv.HeaderRecord.Contains("Name"))
+            {
+                var records = csv.GetRecords<FullExportModel>().ToList();
+                if (records.Count > 0) return records;
+            }
+        }
+        catch (CsvHelperException) { }
+        throw new ImportRejectedException("The file is not a readable copy, or it is incomplete. Nothing was imported.");
+    }
+
+    private static object SnapshotResponse(SnapshotResult restored) => new
+    {
+        message = "Importación completa finalizada (modo MERGE)",
+        catalogs = new
+        {
+            platforms = restored.Of<GamePlatform>(),
+            statuses = restored.Of<GameStatus>(),
+            playWiths = restored.Of<GamePlayWith>(),
+            playedStatuses = restored.Of<GamePlayedStatus>(),
+            replayTypes = restored.Of<GameReplayType>()
+        },
+        views = restored.Of<GameView>(),
+        games = restored.Of<Game>(),
+        replays = restored.Of<GameReplay>(),
+        playlists = restored.Of<Playlist>(),
+        history = restored.Of<GameHistoryEntry>(),
+        achievements = restored.Of<SteamAchievement>(),
+        wishlist = restored.Of<SteamWishlistItem>(),
+        collectionPreferences = new { restored = restored.PreferencesRestored },
+        errors = restored.Warnings.Count > 0 ? restored.Warnings : null
+    };
 
     public async Task<byte[]> SelectiveExportGamesAsync(SelectiveExportRequest request, int userId)
     {
@@ -1176,6 +1089,8 @@ public class GameImportExportService : IGameImportExportService
 
         var result = new SelectiveImportResult();
 
+        using var longWrite = SqliteBusyTimeoutInterceptor.LongWrite();
+        await using var transaction = await _context.Database.BeginTransactionAsync();
         var targets = await MatchImportedGamesAsync(gameRows, userId);
         foreach (var (record, targetId) in gameRows.Zip(targets))
         {
@@ -1262,7 +1177,7 @@ public class GameImportExportService : IGameImportExportService
                 var playWithIds = new List<int>();
                 if (!string.IsNullOrWhiteSpace(resolvedPlayWith))
                 {
-                    var pwNames = resolvedPlayWith.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                    var pwNames = SplitNames(resolvedPlayWith, await _context.GamePlayWiths.Where(p => p.UserId == userId).Select(p => p.Name).ToListAsync());
                     foreach (var pwName in pwNames)
                     {
                         var pw = await _context.GamePlayWiths.FirstOrDefaultAsync(p => p.Name.ToLower() == pwName.ToLower() && p.UserId == userId);
@@ -1378,6 +1293,9 @@ public class GameImportExportService : IGameImportExportService
             }
         }
 
+        if (result.Errors.Count > 0) throw new ImportRejectedException([.. result.Errors]);
+        await transaction.CommitAsync();
+
         result.Message = $"Selective import complete. Imported: {result.Imported}, Updated: {result.Updated}, Errors: {result.Errors.Count}";
         return result;
     }
@@ -1393,6 +1311,23 @@ public class GameImportExportService : IGameImportExportService
             try { File.Delete(file); }
             catch { /* ignore locked files */ }
         }
+    }
+
+    /// <summary>The column joins names with commas and a name may contain one: known names win, longest first.</summary>
+    private static List<string> SplitNames(string joined, IEnumerable<string> known)
+    {
+        var names = known.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var parts = joined.Split(',');
+        var result = new List<string>();
+        for (var start = 0; start < parts.Length;)
+        {
+            var end = parts.Length;
+            while (end > start + 1 && !names.Contains(string.Join(',', parts[start..end]).Trim())) end--;
+            var name = string.Join(',', parts[start..end]).Trim();
+            if (name.Length > 0) result.Add(name);
+            start = end;
+        }
+        return result;
     }
 
     private static void ApplyManualCompletion(Game game, FullExportModel record) =>

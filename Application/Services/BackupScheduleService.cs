@@ -1,9 +1,9 @@
 using System.Globalization;
-using System.Text;
-using CsvHelper;
-using CsvHelper.Configuration;
+using System.Text.RegularExpressions;
+using GamesDatabase.Api.Application.Services.Backup;
+using GamesDatabase.Api.Configuration;
+using Microsoft.Extensions.Options;
 using Microsoft.EntityFrameworkCore;
-using GamesDatabase.Api.Controllers;
 using GamesDatabase.Api.Infrastructure.Persistence;
 using GamesDatabase.Api.Domain.Entities;
 
@@ -117,177 +117,38 @@ public class BackupScheduleService : BackgroundService
                 Directory.CreateDirectory(dest);
 
             var userId = schedule.UserId;
-            var allRecords = new List<FullExportModel>();
-
-            // ── Catalogs ────────────────────────────────────────────────────────
-            var platforms = await db.GamePlatforms.Where(p => p.UserId == userId).OrderBy(p => p.SortOrder).ToListAsync(ct);
-            foreach (var p in platforms)
-                allRecords.Add(new FullExportModel { Type = "Platform", Name = p.Name, Color = p.Color, Logo = p.Logo ?? "", IsActive = p.IsActive.ToString(), SortOrder = p.SortOrder.ToString() });
-
-            var statuses = await db.GameStatuses.Where(s => s.UserId == userId).OrderBy(s => s.SortOrder).ToListAsync(ct);
-            foreach (var s in statuses)
-                allRecords.Add(new FullExportModel { Type = "Status", Name = s.Name, Color = s.Color, IsActive = s.IsActive.ToString(), SortOrder = s.SortOrder.ToString(), IsDefault = s.IsDefault.ToString(), StatusType = s.StatusType.ToString() });
-
-            var playWiths = await db.GamePlayWiths.Where(p => p.UserId == userId).OrderBy(p => p.SortOrder).ToListAsync(ct);
-            foreach (var p in playWiths)
-                allRecords.Add(new FullExportModel { Type = "PlayWith", Name = p.Name, Color = p.Color, IsActive = p.IsActive.ToString(), SortOrder = p.SortOrder.ToString() });
-
-            var playedStatuses = await db.GamePlayedStatuses.Where(p => p.UserId == userId).OrderBy(p => p.SortOrder).ToListAsync(ct);
-            foreach (var p in playedStatuses)
-                allRecords.Add(new FullExportModel { Type = "PlayedStatus", Name = p.Name, Color = p.Color, IsActive = p.IsActive.ToString(), SortOrder = p.SortOrder.ToString() });
-
-            var views = await db.GameViews.Where(v => v.UserId == userId).OrderBy(v => v.Name).ToListAsync(ct);
-            foreach (var v in views)
-                allRecords.Add(GameViewArchive.Export(v));
-
-            var playlists = await db.Playlists
-                .Where(playlist => playlist.UserId == userId)
-                .Include(playlist => playlist.Items).ThenInclude(item => item.Game)
-                .OrderBy(playlist => playlist.SortOrder)
-                .ThenBy(playlist => playlist.Name)
-                .ToListAsync(ct);
-            foreach (var playlist in playlists)
+            byte[] copy;
+            using (var scope = _scopeFactory.CreateScope())
             {
-                allRecords.Add(new FullExportModel
-                {
-                    Type = "Playlist",
-                    Name = playlist.Name,
-                    Description = playlist.Description ?? "",
-                    PlaylistId = playlist.Id.ToString(CultureInfo.InvariantCulture),
-                    PlaylistName = playlist.Name,
-                    PlaylistHeroUrl = playlist.HeroUrl ?? "",
-                    PlaylistCoverUrl = playlist.CoverUrl ?? "",
-                    PlaylistLogoUrl = playlist.LogoUrl ?? "",
-                    PlaylistMaxLength = playlist.MaxLength?.ToString(CultureInfo.InvariantCulture) ?? "",
-                    SortOrder = playlist.SortOrder.ToString(CultureInfo.InvariantCulture)
-                });
-                foreach (var item in playlist.Items.OrderBy(item => item.Position).ThenBy(item => item.Id))
-                {
-                    allRecords.Add(new FullExportModel
-                    {
-                        Type = "PlaylistItem",
-                        Name = item.Game.Name,
-                        PlaylistId = playlist.Id.ToString(CultureInfo.InvariantCulture),
-                        PlaylistName = playlist.Name,
-                        GameId = item.GameId.ToString(CultureInfo.InvariantCulture),
-                        Position = item.Position.ToString(CultureInfo.InvariantCulture)
-                    });
-                }
+                var exporter = new FullExportBuilder(db, scope.ServiceProvider.GetRequiredService<IOptions<ExportSettings>>());
+                copy = await exporter.BuildAsync(userId, changedOnly: schedule.BackupType == "partial", ct);
             }
 
-            // ── Games (partial = only ModifiedSinceExport, full = all) ──────────
-            var gamesQuery = db.Games
-                .Where(g => g.UserId == userId)
-                .Include(g => g.Status)
-                .Include(g => g.Platform)
-                .Include(g => g.GamePlayWiths).ThenInclude(gpw => gpw.PlayWith)
-                .Include(g => g.PlayedStatus)
-                .OrderBy(g => g.Name);
-
-            if (schedule.BackupType == "partial")
-                gamesQuery = (IOrderedQueryable<Game>)gamesQuery.Where(g => g.ModifiedSinceExport == true);
-
-            var games = await gamesQuery.ToListAsync(ct);
-            foreach (var g in games)
-            {
-                var playWithNames = g.GamePlayWiths?.Any() == true
-                    ? string.Join(", ", g.GamePlayWiths.Select(gpw => gpw.PlayWith.Name))
-                    : "";
-                allRecords.Add(new FullExportModel
-                {
-                    Type = "Game",
-                    Name = g.Name,
-                    Developer = g.Developer,
-                    GameId = g.Id.ToString(CultureInfo.InvariantCulture),
-                    Status = g.Status?.Name ?? "",
-                    Platform = g.Platform?.Name ?? "",
-                    PlayWith = playWithNames,
-                    PlayedStatus = g.PlayedStatus?.Name ?? "",
-                    Released = g.Released ?? "",
-                    Started = g.Started ?? "",
-                    Finished = g.Finished ?? "",
-                    Score = g.Score?.ToString() ?? "",
-                    Critic = g.Critic?.ToString() ?? "",
-                    CriticProvider = g.CriticProvider ?? "",
-                    Grade = g.Grade?.ToString() ?? "",
-                    Completion = g.Completion?.ToString() ?? "",
-                    Story = g.Story?.ToString() ?? "",
-                    Comment = g.Comment ?? "",
-                    Logo = g.Logo ?? "",
-                    Hero = g.Hero ?? "",
-                    Cover = g.Cover ?? "",
-                    IsCheaperByKey = g.IsCheaperByKey?.ToString() ?? "",
-                    KeyStoreUrl = g.KeyStoreUrl ?? "",
-                    Favorite = g.Favorite.ToString(),
-                    SteamAppId = g.SteamAppId?.ToString() ?? "",
-                    SteamPlaytimeForever = g.SteamPlaytimeForever?.ToString() ?? "",
-                    SteamPlaytime2Weeks = g.SteamPlaytime2Weeks?.ToString() ?? "",
-                    SteamLastSynced = g.SteamLastSynced?.ToString("O") ?? "",
-                    ManualPlaytimeMinutes = g.ManualPlaytimeMinutes?.ToString() ?? "",
-                    ManualPlaytimeIsAdditive = g.ManualPlaytimeIsAdditive.ToString(),
-                    IsManuallyCompleted = g.IsManuallyCompleted.ToString(),
-                    ManualCompletion = g.ManualCompletion,
-                    SteamCompletionPreserved = g.SteamCompletionPreserved.ToString()
-                });
-            }
-
-            // ── ReplayTypes ──────────────────────────────────────────────────────
-            var replayTypes = await db.GameReplayTypes.Where(r => r.UserId == userId).OrderBy(r => r.SortOrder).ToListAsync(ct);
-            foreach (var rt in replayTypes)
-                allRecords.Add(new FullExportModel { Type = "ReplayType", Name = rt.Name, Color = rt.Color, IsActive = rt.IsActive.ToString(), SortOrder = rt.SortOrder.ToString(), IsDefault = rt.IsDefault.ToString(), StatusType = rt.ReplayType.ToString() });
-
-            // ── Replays ──────────────────────────────────────────────────────────
-            var replays = await db.GameReplays
-                .Where(r => r.UserId == userId)
-                .Include(r => r.Game)
-                .Include(r => r.ReplayType)
-                .OrderBy(r => r.Game.Name).ThenBy(r => r.CreatedAt)
-                .ToListAsync(ct);
-            foreach (var r in replays)
-                allRecords.Add(new FullExportModel { Type = "Replay", Name = r.Game?.Name ?? "", Status = r.ReplayType?.Name ?? "", Started = r.Started ?? "", Finished = r.Finished ?? "", Grade = r.Grade?.ToString() ?? "", Comment = r.Notes ?? "" });
-
-            // ── History ──────────────────────────────────────────────────────────
-            var historyEntries = await db.GameHistoryEntries
-                .Where(h => h.UserId == userId)
-                .OrderBy(h => h.GameName).ThenBy(h => h.ChangedAt)
-                .ToListAsync(ct);
-            foreach (var h in historyEntries)
-                allRecords.Add(new FullExportModel { Type = "History", Name = h.GameName, Status = h.ActionType, Started = h.ChangedAt.ToString("O"), HistoryField = h.Field, HistoryOldValue = h.OldValue ?? "", HistoryNewValue = h.NewValue ?? "" });
-
-            if (await CollectionPreferencesArchive.ExportAsync(db, userId, ct) is { } preferences) allRecords.Add(preferences);
-
-            // ── Write CSV ────────────────────────────────────────────────────────
-            var date = now.ToString("yyyyMMdd");
+            var date = now.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
             var prefix = string.IsNullOrWhiteSpace(schedule.FileNamePrefix) ? "" : $"{schedule.FileNamePrefix.Trim()}-";
             var suffix = string.IsNullOrWhiteSpace(schedule.FileNameSuffix) ? "" : $"-{schedule.FileNameSuffix.Trim()}";
-            var fileName = $"{prefix}{date}-{schedule.BackupType}{suffix}.csv";
+            // The owner is part of the name: accounts may share one destination folder.
+            var ending = $"-{schedule.BackupType}-u{userId}{suffix}.csv";
+            var fileName = $"{prefix}{date}{ending}";
             var filePath = Path.Combine(dest, fileName);
+            await AtomicFile.WriteAsync(filePath, copy, ct);
+            _logger.LogInformation("Backup written to {FilePath} ({Bytes} bytes)", filePath, copy.Length);
 
-            using (var fileStream = new FileStream(filePath, FileMode.Create, FileAccess.Write, FileShare.None))
-            using (var writer = new StreamWriter(fileStream, Encoding.UTF8))
-            using (var csv = new CsvWriter(writer, new CsvConfiguration(CultureInfo.InvariantCulture)))
-            {
-                await csv.WriteRecordsAsync(allRecords, ct);
-            }
-
-            _logger.LogInformation("Backup written to {FilePath} ({Count} records)", filePath, allRecords.Count);
-
-            // ── Retention: delete oldest files ───────────────────────────────────
+            // Retention removes only older files of this same series, never anything else in the folder.
             if (schedule.RetentionCount > 0)
             {
-                var existing = Directory.GetFiles(dest, "*.csv")
-                    .OrderByDescending(f => f)
-                    .Skip(schedule.RetentionCount)
-                    .ToList();
-                foreach (var old in existing)
+                var series = new Regex($@"^{Regex.Escape(prefix)}\d{{8}}{Regex.Escape(ending)}$", RegexOptions.CultureInvariant);
+                foreach (var old in Directory.GetFiles(dest)
+                    .Where(file => series.IsMatch(Path.GetFileName(file)))
+                    .OrderByDescending(Path.GetFileName, StringComparer.Ordinal)
+                    .Skip(schedule.RetentionCount))
                 {
                     try { File.Delete(old); }
                     catch (Exception ex) { _logger.LogWarning(ex, "Could not delete old backup file {File}", old); }
                 }
             }
-
             schedule.LastRunStatus = "success";
-            schedule.LastRunMessage = $"Wrote {allRecords.Count} records to {fileName}";
+            schedule.LastRunMessage = $"Wrote {fileName}";
         }
         catch (Exception ex)
         {

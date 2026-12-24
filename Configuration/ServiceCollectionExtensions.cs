@@ -88,7 +88,6 @@ public static class ServiceCollectionExtensions
         services.Configure<DatabaseSettings>(configuration.GetSection(DatabaseSettings.SectionName));
         services.Configure<ExportSettings>(configuration.GetSection(ExportSettings.SectionName));
         services.Configure<JwtSettings>(configuration.GetSection(JwtSettings.SectionName));
-        services.Configure<DataExportOptions>(configuration.GetSection(DataExportOptions.SectionName));
         services.Configure<NetworkSyncOptions>(configuration.GetSection(NetworkSyncOptions.SectionName));
         services.Configure<SteamSettings>(configuration.GetSection(SteamSettings.SectionName));
         services.Configure<GameArtworkSettings>(configuration.GetSection(GameArtworkSettings.SectionName));
@@ -325,12 +324,15 @@ public static class ServiceCollectionExtensions
             client.DefaultRequestHeaders.Accept.ParseAdd("text/html");
         }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false, AutomaticDecompression = System.Net.DecompressionMethods.All });
         services.AddScoped<IGameImportExportService, GameImportExportService>();
+        services.AddScoped<GamesDatabase.Api.Application.Services.Backup.FullExportBuilder>();
         services.AddScoped<IUserService, UserService>();
         services.AddScoped<IHouseholdIntegrationService, HouseholdIntegrationService>();
         services.AddHttpClient();
         services.AddScoped<IZipExportService, ZipExportService>();
         services.AddExportMediaDownloads(configuration);
         services.AddScoped<INetworkSyncService, NetworkSyncService>();
+        services.AddSingleton<NetworkSyncJobService>();
+        services.AddHostedService(provider => provider.GetRequiredService<NetworkSyncJobService>());
         services.AddScoped<IGameHistoryService, GameHistoryService>();
         services.AddScoped<IGameReplayService, GameReplayService>();
         services.AddHttpContextAccessor();
@@ -351,39 +353,6 @@ public static class ServiceCollectionExtensions
         {
             services.AddHostedService(sp => sp.GetRequiredService<BackupScheduleService>());
         }
-
-        // Configure HttpClient for CSV exports (longer timeout)
-        services.AddHttpClient("TrustAllCerts")
-            .ConfigurePrimaryHttpMessageHandler(() =>
-            {
-                var handler = new HttpClientHandler();
-                if (environment.IsDevelopment())
-                {
-                    handler.ServerCertificateCustomValidationCallback =
-                        HttpClientHandler.DangerousAcceptAnyServerCertificateValidator;
-                }
-                return handler;
-            })
-            .ConfigureHttpClient(client =>
-            {
-                client.Timeout = TimeSpan.FromSeconds(120);
-                client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
-                client.DefaultRequestHeaders.Add("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8");
-                client.DefaultRequestHeaders.Add("Accept-Language", "en-US,en;q=0.9");
-                client.DefaultRequestHeaders.Add("Accept-Encoding", "gzip, deflate, br");
-                client.DefaultRequestHeaders.Add("DNT", "1");
-                client.DefaultRequestHeaders.Add("Connection", "keep-alive");
-                client.DefaultRequestHeaders.Add("Upgrade-Insecure-Requests", "1");
-                client.DefaultRequestHeaders.Add("Sec-Fetch-Dest", "document");
-                client.DefaultRequestHeaders.Add("Sec-Fetch-Mode", "navigate");
-                client.DefaultRequestHeaders.Add("Sec-Fetch-Site", "none");
-                client.DefaultRequestHeaders.Add("Sec-Fetch-User", "?1");
-                client.DefaultRequestHeaders.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue
-                {
-                    NoCache = false,
-                    MaxAge = TimeSpan.FromDays(365)
-                };
-            });
 
         // Configure HttpClient for images (shorter timeout to avoid hanging)
         services.AddHttpClient("ImageDownloader")

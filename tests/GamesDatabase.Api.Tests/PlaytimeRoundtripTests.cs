@@ -67,7 +67,7 @@ public sealed class PlaytimeRoundtripTests(GamesDatabaseApiFactory factory) : IC
     {
         var owner = await Owner(); var game = await Create(owner.Client, owner.Status, "Reject fixture");
         using var form = Form($"Type,Name,Status,ManualPlaytimeMinutes,ManualPlaytimeIsAdditive,Comment\nGame,Reject fixture,Owned backlog,{minutes},{mode},Must not be saved\n", selective);
-        var response = await owner.Client.PostAsync(selective ? "/api/DataExport/selective-games-import" : "/api/DataExport/full", form); response.EnsureSuccessStatusCode();
+        var response = await owner.Client.PostAsync(selective ? "/api/DataExport/selective-games-import" : "/api/DataExport/full", form); Assert.Equal(System.Net.HttpStatusCode.BadRequest, response.StatusCode);
         var after = (await owner.Client.GetFromJsonAsync<GameDto>($"/api/games/{game.Id}"))!;
         Assert.Null(after.Comment); Assert.Equal(90, after.ManualPlaytimeMinutes); Assert.True(after.ManualPlaytimeIsAdditive);
     }
