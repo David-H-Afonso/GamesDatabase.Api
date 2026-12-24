@@ -30,7 +30,7 @@ public sealed class PlatformLogoReadTests(GamesDatabaseApiFactory factory) : ICl
         using var client = host.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await factory.CreateWebTokenAsync("HouseholdUserA"));
 
-        int dataPlatform, manual, automatic;
+        int dataPlatform, manual, automatic, view;
         await using (var scope = host.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<GamesDbContext>();
@@ -46,9 +46,10 @@ public sealed class PlatformLogoReadTests(GamesDatabaseApiFactory factory) : ICl
             var list = new Playlist { UserId = seed.UserId, Name = "Manual logos" };
             list.Items = games.Select((game, position) => new PlaylistItem { Game = game, Position = position }).ToList();
             var rules = new Playlist { UserId = seed.UserId, Name = "Automatic logos", IsAutomatic = true, RulesJson = "{}" };
-            db.AddRange(list, rules);
+            var saved = new GameView { UserId = seed.UserId, Name = "Logo view", FiltersJson = "{}" };
+            db.AddRange(list, rules, saved);
             await db.SaveChangesAsync();
-            (dataPlatform, manual, automatic) = (withData.Id, list.Id, rules.Id);
+            (dataPlatform, manual, automatic, view) = (withData.Id, list.Id, rules.Id, saved.Id);
         }
         var logoRoute = $"/api/gameplatforms/{dataPlatform}/logo";
 
@@ -73,6 +74,12 @@ public sealed class PlatformLogoReadTests(GamesDatabaseApiFactory factory) : ICl
                 Assert.Contains(game.PlatformName, new[] { "Data logo", "Url logo" });
             });
         }
+
+        AssertLogos((await Read<PagedResult<GameDto>>(() => client.GetAsync("/api/games?pageSize=200"))).Data);
+        var byPlatform = await Read<PagedResult<GameDto>>(() => client.GetAsync("/api/games?pageSize=200&sortBy=platform"));
+        AssertLogos(byPlatform.Data);
+        Assert.Equal(byPlatform.Data.Select(game => game.PlatformName).Order(StringComparer.OrdinalIgnoreCase), byPlatform.Data.Select(game => game.PlatformName));
+        AssertLogos((await Read<PagedResult<GameDto>>(() => client.GetAsync($"/api/games?pageSize=200&viewId={view}"))).Data);
 
         var statistics = await Read<CollectionStatisticsDto>(() => client.GetAsync("/api/collection/statistics?year=2024&allRanking=true"));
         Assert.Equal(GameCount, statistics.Ranking.Count(record => record.Game.Developer == "Logo studio"));
