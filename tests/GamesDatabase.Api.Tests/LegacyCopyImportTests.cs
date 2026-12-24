@@ -1,0 +1,94 @@
+using System.Net;
+using System.Text;
+using GamesDatabase.Api.Domain.Entities;
+using GamesDatabase.Api.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
+using Xunit;
+using static GamesDatabase.Api.Tests.FullBackupFixture;
+
+namespace GamesDatabase.Api.Tests;
+
+/// <summary>Files made before copies were sealed, such as the ones production writes today.</summary>
+public sealed class LegacyCopyImportTests : IDisposable
+{
+    private const string Owner = "LegacyOwner";
+    private const string Head = "Type,Name,Color,IsActive,SortOrder,IsDefault,StatusType,Status,Started,Finished,Grade,Comment,IsPublic,GameId\n";
+    private const string Catalog = "Status,Doing,#123456,False,1,False,None,,,,,,,\nReplayType,Again,#654321,True,0,False,None,,,,,,,\n";
+    private readonly GamesDatabaseApiFactory factory = new();
+
+    public void Dispose() => factory.Dispose();
+
+    [Fact]
+    public async Task Replays_without_a_start_date_are_not_duplicated_by_a_second_import()
+    {
+        var client = await ClientAsync(factory, Owner);
+        var file = Head + Catalog + "Game,Old,,,,,,Doing,,,,,,\n"
+            + "Replay,Old,,,,,,Again,,2024-01-01,70,first,,\nReplay,Old,,,,,,Again,,2025-01-01,80,second,,\nReplay,Old,,,,,,Again,,,,,,\n";
+
+        for (var run = 0; run < 2; run++) Assert.Equal(HttpStatusCode.OK, (await ImportAsync(client, file)).StatusCode);
+
+        Assert.Equal(3, await CountAsync((db, id) => db.GameReplays.CountAsync(replay => replay.UserId == id)));
+    }
+
+    [Theory]
+    [InlineData("/api/DataExport/full")]
+    [InlineData("/api/DataExport/selective-games-import")]
+    public async Task A_play_with_name_containing_a_comma_is_not_split_apart(string route)
+    {
+        var client = await ClientAsync(factory, "Commas");
+        const string csv = "Type,Name,Color,IsActive,SortOrder,Status,PlayWith\n"
+            + "Status,Doing,#1,True,1,,\n"
+            + "PlayWith,\"Smith, John\",#1,True,1,,\n"
+            + "PlayWith,Solo,#1,True,2,,\n"
+            + "Game,Comma game,,,,Doing,\"Solo, Smith, John\"\n";
+        await WithUserAsync(factory, "Commas", async (db, userId) =>
+        {
+            db.GamePlayWiths.AddRange(new GamePlayWith { UserId = userId, Name = "Smith, John" }, new GamePlayWith { UserId = userId, Name = "Solo" });
+            db.GameStatuses.Add(new GameStatus { UserId = userId, Name = "Doing" });
+            return await db.SaveChangesAsync();
+        });
+        using var form = new MultipartFormDataContent { { new ByteArrayContent(System.Text.Encoding.UTF8.GetBytes(csv)), "csvFile", "commas.csv" } };
+
+        var response = await client.PostAsync(route, form);
+
+        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+        var names = await WithUserAsync(factory, "Commas", (db, userId) => db.GamePlayWithMappings.Where(mapping => mapping.Game.UserId == userId).Select(mapping => mapping.PlayWith.Name).ToListAsync());
+        Assert.Equal(["Smith, John", "Solo"], names.Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task Hidden_views_and_inactive_catalog_values_stay_that_way()
+    {
+        var client = await ClientAsync(factory, Owner);
+
+        Assert.Equal(HttpStatusCode.OK, (await ImportAsync(client, Head + Catalog + "View,Hidden,,,,,,,,,,,False,\n")).StatusCode);
+
+        Assert.Equal(1, await CountAsync((db, id) => db.GameViews.CountAsync(view => view.UserId == id && !view.IsPublic)));
+        Assert.Equal(1, await CountAsync((db, id) => db.GameStatuses.CountAsync(status => status.UserId == id && !status.IsActive)));
+    }
+
+    [Theory]
+    [InlineData("Game,No status,,,,,,Missing,,,,,,\n")]
+    [InlineData("Replay,Unknown game,,,,,,Again,,,,,,\n")]
+    [InlineData("Platform,Bad,#1,not-a-boolean,0,,,,,,,,,\n")]
+    [InlineData("Game,Broken,,,,,,Doing,,,,\"unterminated")]
+    public async Task One_bad_row_leaves_the_library_exactly_as_it_was(string bad)
+    {
+        var client = await ClientAsync(factory, Owner);
+        var before = await DescribeAsync(factory, Owner);
+
+        var response = await ImportAsync(client, Head + Catalog + "Game,Good,,,,,,Doing,,,,,,\n" + bad);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.DoesNotContain("SQLite", await response.Content.ReadAsStringAsync());
+        Assert.Equal(before, await DescribeAsync(factory, Owner));
+    }
+
+    private Task<int> CountAsync(Func<GamesDbContext, int, Task<int>> count) => WithUserAsync(factory, Owner, count);
+
+    private static async Task<HttpResponseMessage> ImportAsync(HttpClient client, string csv)
+    {
+        using var form = new MultipartFormDataContent { { new ByteArrayContent(Encoding.UTF8.GetBytes(csv)), "csvFile", "old.csv" } };
+        return await client.PostAsync("/api/DataExport/full", form);
+    }
+}

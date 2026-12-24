@@ -1305,6 +1305,73 @@ namespace GamesDatabase.Api.Migrations
                         });
                 });
 
+            modelBuilder.Entity("GamesDatabase.Api.Domain.Entities.NetworkSyncJob", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("id");
+
+                    b.Property<int?>("ActiveUserId")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("active_user_id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("Error")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("error");
+
+                    b.Property<DateTime?>("FinishedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("finished_at");
+
+                    b.Property<bool>("FullSync")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("full_sync");
+
+                    b.Property<int>("ProcessedGames")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("processed_games");
+
+                    b.Property<string>("ResultJson")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("result_json");
+
+                    b.Property<DateTime?>("StartedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("started_at");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("state");
+
+                    b.Property<int>("TotalGames")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("total_games");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ActiveUserId")
+                        .IsUnique();
+
+                    b.HasIndex("UserId", "CreatedAt");
+
+                    b.ToTable("network_sync_job", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_network_sync_job_active_owner", "active_user_id IS NULL OR active_user_id = user_id");
+                        });
+                });
+
             modelBuilder.Entity("GamesDatabase.Api.Domain.Entities.OnboardingState", b =>
                 {
                     b.Property<int>("UserId")
@@ -2499,6 +2566,17 @@ namespace GamesDatabase.Api.Migrations
                 });
 
             modelBuilder.Entity("GamesDatabase.Api.Domain.Entities.MetadataAutofillJob", b =>
+                {
+                    b.HasOne("GamesDatabase.Api.Domain.Entities.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("GamesDatabase.Api.Domain.Entities.NetworkSyncJob", b =>
                 {
                     b.HasOne("GamesDatabase.Api.Domain.Entities.User", "User")
                         .WithMany()

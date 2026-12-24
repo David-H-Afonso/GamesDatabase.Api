@@ -47,15 +47,7 @@ Games Database/
 
 ### 1. Configuración
 
-En `appsettings.json` se ha añadido:
-
-```json
-"DataExport": {
-  "FullExportUrl": "http://localhost:8080/api/DataExport/full"
-}
-```
-
-Esta URL apunta al endpoint existente de exportación CSV completo.
+El CSV se genera directamente en el servidor; no hay ninguna URL que configurar.
 
 ### 2. Componentes creados
 

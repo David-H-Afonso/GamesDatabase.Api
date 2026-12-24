@@ -29,8 +29,8 @@ public sealed class OwnedBackupAccessTests(GamesDatabaseApiFactory factory) : IC
     {
         public string Root { get; } = Path.Combine(Path.GetTempPath(), "gdb-owned-backup-" + Guid.NewGuid().ToString("N"));
         public WebApplicationFactory<Program> Host { get; set; } = null!;
-        public TaskCompletionSource? CsvEntered { get; set; }
-        public TaskCompletionSource? ContinueCsv { get; set; }
+        public TaskCompletionSource? MediaEntered { get; set; }
+        public TaskCompletionSource? ContinueMedia { get; set; }
         public int MediaRequests { get; set; }
         public void Dispose() { Host.Dispose(); if (Directory.Exists(Root)) Directory.Delete(Root, true); }
     }
@@ -41,28 +41,19 @@ public sealed class OwnedBackupAccessTests(GamesDatabaseApiFactory factory) : IC
         {
             builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["NetworkSync:Enabled"] = "true", ["NetworkSync:NetworkPath"] = fixture.Root,
-                ["DataExport:FullExportUrl"] = "https://backup-fixture.invalid/api/DataExport/full"
+                ["NetworkSync:Enabled"] = "true", ["NetworkSync:NetworkPath"] = fixture.Root
             }));
             builder.ConfigureTestServices(services =>
             {
                 services.PostConfigure<NetworkSyncOptions>(options => { options.Enabled = true; options.NetworkPath = fixture.Root; });
-                services.PostConfigure<DataExportOptions>(options => options.FullExportUrl = "https://backup-fixture.invalid/api/DataExport/full");
-                services.AddHttpClient("TrustAllCerts").ConfigurePrimaryHttpMessageHandler(() => new Transport(async (request, token) =>
-                {
-                    Assert.Equal("backup-fixture.invalid", request.RequestUri!.Host);
-                    fixture.CsvEntered?.TrySetResult();
-                    if (fixture.ContinueCsv is not null) await fixture.ContinueCsv.Task.WaitAsync(token);
-                    using var client = fixture.Host.CreateClient(); using var forwarded = new HttpRequestMessage(HttpMethod.Get, "/api/DataExport/full");
-                    forwarded.Headers.Authorization = request.Headers.Authorization;
-                    return await client.SendAsync(forwarded, token);
-                }));
-                if (mediaFixture) services.AddHttpClient(ExportMediaHttpClient.Name).ConfigurePrimaryHttpMessageHandler(() => new Transport((request, _) =>
+                if (mediaFixture) services.AddHttpClient(ExportMediaHttpClient.Name).ConfigurePrimaryHttpMessageHandler(() => new Transport(async (request, token) =>
                 {
                     fixture.MediaRequests++;
+                    fixture.MediaEntered?.TrySetResult();
+                    if (fixture.ContinueMedia is not null) await fixture.ContinueMedia.Task.WaitAsync(token);
                     Assert.Equal("images.backup-fixture.invalid", request.RequestUri!.Host); Assert.Null(request.Headers.Authorization); Assert.False(request.Headers.Contains("Cookie"));
                     using var bitmap = new SKBitmap(32, 32); bitmap.Erase(request.RequestUri.AbsolutePath.Contains("other-edition", StringComparison.Ordinal) ? SKColors.Orange : SKColors.CadetBlue); using var image = SKImage.FromBitmap(bitmap); using var data = image.Encode(SKEncodedImageFormat.Png, 100);
-                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(data.ToArray()) { Headers = { ContentType = new MediaTypeHeaderValue("image/png") } } });
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(data.ToArray()) { Headers = { ContentType = new MediaTypeHeaderValue("image/png") } } };
                 }));
             });
         });
@@ -87,8 +78,18 @@ public sealed class OwnedBackupAccessTests(GamesDatabaseApiFactory factory) : IC
     {
         using var fixture = Host(); var owner = await Seed(fixture, "A"); var foreign = await Seed(fixture, "B"); var before = (await Game(foreign))!;
         var csv = await owner.Client.GetStringAsync("/api/DataExport/full"); Assert.Contains("A_PRIVATE_NOTE", csv); Assert.DoesNotContain("B_PRIVATE_NOTE", csv);
-        using var form = new MultipartFormDataContent(); form.Add(new StringContent(csv.Replace("A_PRIVATE_NOTE", "A_UPDATED_NOTE", StringComparison.Ordinal)), "csvFile", "owned-backup.csv");
-        (await owner.Client.PostAsync("/api/DataExport/full", form)).EnsureSuccessStatusCode(); Assert.Equal("A_UPDATED_NOTE", (await Game(owner))!.Comment);
+        using (var edited = new MultipartFormDataContent())
+        {
+            edited.Add(new StringContent(csv.Replace("A_PRIVATE_NOTE", "A_EDITED_NOTE", StringComparison.Ordinal)), "csvFile", "owned-backup.csv");
+            Assert.Equal(HttpStatusCode.BadRequest, (await owner.Client.PostAsync("/api/DataExport/full", edited)).StatusCode); Assert.Equal("A_PRIVATE_NOTE", (await Game(owner))!.Comment);
+        }
+        using (var scope = fixture.Host.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<GamesDbContext>();
+            (await db.Games.FindAsync(owner.GameId))!.Comment = "A_UPDATED_NOTE"; await db.SaveChangesAsync();
+        }
+        using var form = new MultipartFormDataContent(); form.Add(new StringContent(csv), "csvFile", "owned-backup.csv");
+        (await owner.Client.PostAsync("/api/DataExport/full", form)).EnsureSuccessStatusCode(); Assert.Equal("A_PRIVATE_NOTE", (await Game(owner))!.Comment);
         var after = (await Game(foreign))!; Assert.Equal(before.Comment, after.Comment); Assert.Equal(before.UpdatedAt, after.UpdatedAt); Assert.Equal(before.Cover, after.Cover);
     }
 
@@ -255,16 +256,16 @@ public sealed class OwnedBackupAccessTests(GamesDatabaseApiFactory factory) : IC
     public async Task A_second_backup_for_the_same_account_is_rejected_without_writing_a_competing_backup()
     {
         using var fixture = Host(); var owner = await Seed(fixture, "A");
-        fixture.CsvEntered = new(TaskCreationOptions.RunContinuationsAsynchronously); fixture.ContinueCsv = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.MediaEntered = new(TaskCreationOptions.RunContinuationsAsynchronously); fixture.ContinueMedia = new(TaskCreationOptions.RunContinuationsAsynchronously);
         using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var first = owner.Client.PostAsJsonAsync("/api/export/sync-to-network", new { fullExport = true }, cancellation.Token);
         try
         {
-            await fixture.CsvEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await fixture.MediaEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
             var second = await owner.Client.PostAsJsonAsync("/api/export/sync-to-network", new { fullExport = true }, cancellation.Token);
             Assert.Equal(HttpStatusCode.Conflict, second.StatusCode); Assert.Contains("syncAlreadyRunning", await second.Content.ReadAsStringAsync());
         }
-        finally { fixture.ContinueCsv.TrySetResult(); }
+        finally { fixture.ContinueMedia.TrySetResult(); }
         (await first).EnsureSuccessStatusCode(); Assert.Single(Directory.GetFiles(Path.Combine(fixture.Root, owner.Id.ToString(), "Backups"), "*.csv"));
     }
 

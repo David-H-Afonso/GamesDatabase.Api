@@ -205,8 +205,7 @@ public class ZipExportService : IZipExportService
             LogoUrl = playlist.PlaylistLogoUrl ?? "",
             SortOrder = ParseInt(playlist.SortOrder) ?? 0,
             Games = records.Where(item => item.Type == "PlaylistItem"
-                    && (string.Equals(item.PlaylistId, playlist.PlaylistId, StringComparison.Ordinal)
-                        || string.Equals(item.PlaylistName, playlist.Name, StringComparison.Ordinal)))
+                    && string.Equals(item.PlaylistId, playlist.PlaylistId, StringComparison.Ordinal))
                 .OrderBy(item => ParseInt(item.Position) ?? int.MaxValue)
                 .Select(item => new { GameId = ParseInt(item.GameId), Name = item.Name, Position = ParseInt(item.Position) ?? 0 })
                 .ToList()
@@ -221,17 +220,17 @@ public class ZipExportService : IZipExportService
     private async Task AddPlaylistsAsync(ZipArchive archive, List<ExportRecord> records, bool fullExport)
     {
         var playlists = records.Where(record => record.Type == "Playlist").ToList();
-        var games = records.Where(record => record.Type == "Game").ToDictionary(record => record.Name, StringComparer.Ordinal);
+        var games = records.Where(record => record.Type == "Game").ToDictionary(record => ParseInt(record.GameId) ?? 0);
+        var folderNames = BuildFolderNames(playlists.Select(record => (ParseInt(record.PlaylistId) ?? 0, record.Name)), "Unknown_Playlist");
         foreach (var playlist in playlists)
         {
-            var folderName = MakeSafeFolderName(playlist.Name);
+            var folderName = folderNames[ParseInt(playlist.PlaylistId) ?? 0];
             var basePath = $"Games Database/Playlists/{folderName}";
             var items = records.Where(item => item.Type == "PlaylistItem"
-                    && (string.Equals(item.PlaylistId, playlist.PlaylistId, StringComparison.Ordinal)
-                        || string.Equals(item.PlaylistName, playlist.Name, StringComparison.Ordinal)))
+                    && string.Equals(item.PlaylistId, playlist.PlaylistId, StringComparison.Ordinal))
                 .OrderBy(item => ParseInt(item.Position) ?? int.MaxValue)
                 .ToList();
-            var firstGame = items.Select(item => games.GetValueOrDefault(item.Name)).FirstOrDefault(game => game is not null);
+            var firstGame = items.Select(item => games.GetValueOrDefault(ParseInt(item.GameId) ?? 0)).FirstOrDefault(game => game is not null);
             var imageSources = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
             {
                 ["hero"] = string.IsNullOrWhiteSpace(playlist.PlaylistHeroUrl) ? firstGame?.Hero : playlist.PlaylistHeroUrl,
@@ -269,32 +268,28 @@ public class ZipExportService : IZipExportService
         _logger.LogInformation("Processing {Count} games (fullExport: {FullExport})", games.Count, fullExport);
 
         // Load all game IDs and their cache status
-        var gameNames = games.Select(g => g.Name).ToList();
         var dbGames = await _context.Games
-            .Where(g => g.UserId == userId && gameNames.Contains(g.Name))
+            .Where(g => g.UserId == userId)
             .Select(g => new { g.Id, g.Name, g.ModifiedSinceExport, g.Logo, g.Hero, g.Cover })
             .ToListAsync();
 
         var exportCaches = await _context.GameExportCaches
             .Where(ec => dbGames.Select(g => g.Id).Contains(ec.GameId))
             .ToDictionaryAsync(ec => ec.GameId);
+        var gamesById = dbGames.ToDictionary(g => g.Id);
+        // Identity is the owned ID: two games may share a title.
+        var folderNames = BuildFolderNames(games.Select(g => (ParseInt(g.GameId) ?? 0, g.Name)), "Unknown_Game");
 
         foreach (var game in games)
         {
-            var dbGame = dbGames.FirstOrDefault(g => g.Name == game.Name);
+            var dbGame = gamesById.GetValueOrDefault(ParseInt(game.GameId) ?? 0);
             if (dbGame == null)
             {
                 _logger.LogWarning("Game '{Name}' not found in database, skipping", game.Name);
                 continue;
             }
 
-            var folderName = MakeSafeFolderName(game.Name);
-            if (string.IsNullOrWhiteSpace(folderName))
-            {
-                folderName = "Unknown_Game";
-            }
-
-            var basePath = $"Games Database/Games/{folderName}";
+            var basePath = $"Games Database/Games/{folderNames[dbGame.Id]}";
 
             // Check if we can skip this game
             var cache = exportCaches.GetValueOrDefault(dbGame.Id);
@@ -489,6 +484,15 @@ public class ZipExportService : IZipExportService
 
     private Task<VerifiedImageContent?> SafeDownloadAsync(string url) =>
         _mediaDownloader.DownloadAsync(url, _httpContextAccessor.HttpContext?.RequestAborted ?? CancellationToken.None);
+
+    /// <summary>Title folders as before; only those that would collide also carry the ID.</summary>
+    private static Dictionary<int, string> BuildFolderNames(IEnumerable<(int Id, string Name)> source, string fallbackName)
+    {
+        var entries = source.Select(item => (item.Id, Folder: MakeSafeFolderName(item.Name) is { Length: > 0 } folder ? folder : fallbackName)).ToList();
+        var shared = entries.GroupBy(item => item.Folder, StringComparer.OrdinalIgnoreCase).Where(group => group.Count() > 1)
+            .Select(group => group.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return entries.ToDictionary(item => item.Id, item => shared.Contains(item.Folder) ? $"{item.Folder}__gdb_{item.Id}" : item.Folder);
+    }
 
     private static string MakeSafeFolderName(string name)
     {

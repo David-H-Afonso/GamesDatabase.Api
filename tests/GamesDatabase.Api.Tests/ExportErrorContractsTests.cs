@@ -24,7 +24,7 @@ public sealed class ExportErrorContractsTests
             new Claim(ClaimTypes.NameIdentifier, "7001"), new Claim(ClaimTypes.Role, admin ? "Admin" : "Standard")
         }, "Synthetic test identity"));
         return new ExportController(new FailingZip(), new FailingNetwork(), NullLogger<ExportController>.Instance,
-            new ConfigurationBuilder().AddInMemoryCollection().Build()) { ControllerContext = new ControllerContext { HttpContext = http } };
+            new ConfigurationBuilder().AddInMemoryCollection().Build(), new NetworkSyncJobService(null!, NullLogger<NetworkSyncJobService>.Instance)) { ControllerContext = new ControllerContext { HttpContext = http } };
     }
 
     [Theory]
@@ -67,7 +67,7 @@ public sealed class ExportErrorContractsTests
     }
     private sealed class FailingNetwork : INetworkSyncService
     {
-        public Task<NetworkSyncResult> SyncToNetworkAsync(int userId, string? authorizationHeader, bool fullSync = false) => throw new InvalidOperationException(InternalDetail, new IOException("SYNTHETIC_INTERNAL_DETAIL"));
+        public Task<NetworkSyncResult> SyncToNetworkAsync(int userId, bool fullSync = false, Action<int, int>? progress = null, CancellationToken cancellationToken = default) => throw new InvalidOperationException(InternalDetail, new IOException("SYNTHETIC_INTERNAL_DETAIL"));
         public Task<FolderAnalysisResult> AnalyzeFoldersAsync(int userId) => throw new NotSupportedException();
         public Task<DatabaseDuplicatesResult> AnalyzeDatabaseDuplicatesAsync(int userId) => throw new NotSupportedException();
         public Task<int> DismissDuplicateGamesAsync(int userId, IReadOnlyCollection<int> gameIds) => throw new NotSupportedException();

@@ -59,7 +59,7 @@ public sealed class PlatformLogoSecurityTests(GamesDatabaseApiFactory factory) :
     }
 
     [Fact]
-    public async Task Full_CSV_import_uses_same_validator_and_preserves_existing_logo_when_unsafe_rows_are_skipped()
+    public async Task Full_CSV_import_uses_same_validator_and_rejects_the_whole_file_on_an_unsafe_logo()
     {
         var (ownerId, client) = await Owner();
         using (client)
@@ -77,16 +77,13 @@ public sealed class PlatformLogoSecurityTests(GamesDatabaseApiFactory factory) :
             using var form = new MultipartFormDataContent();
             form.Add(new ByteArrayContent(Encoding.UTF8.GetBytes(text.ToString())), "csvFile", "platform-fixtures.csv");
             var imported = await client.PostAsync("/api/DataExport/full", form);
-            imported.EnsureSuccessStatusCode();
+            Assert.Equal(System.Net.HttpStatusCode.BadRequest, imported.StatusCode);
             using var result = JsonDocument.Parse(await imported.Content.ReadAsStringAsync());
             Assert.Equal(2, result.RootElement.GetProperty("errors").GetArrayLength());
-            var platformsResult = result.RootElement.GetProperty("catalogs").GetProperty("platforms");
-            Assert.Equal(1, platformsResult.GetProperty("imported").GetInt32());
-            Assert.Equal(0, platformsResult.GetProperty("updated").GetInt32());
             await using var scope = factory.Services.CreateAsyncScope();
             var platforms = await scope.ServiceProvider.GetRequiredService<GamesDbContext>().GamePlatforms.Where(item => item.UserId == ownerId).ToListAsync();
-            Assert.Equal(2, platforms.Count);
-            Assert.All(platforms, platform => Assert.Equal(Svg(PassiveSvg), platform.Logo));
+            var kept = Assert.Single(platforms);
+            Assert.Equal(Svg(PassiveSvg), kept.Logo);
         }
     }
 

@@ -841,6 +841,25 @@ await fetch("/api/dataexport/full", {
 - All imported data is assigned to the current user
 - Special statuses (Playing, Not Fulfilled) are matched by `StatusType` + `IsDefault`, not by name
 
+The import is all-or-nothing (`400 { "message", "errors" }` writes nothing) and
+accepts up to 200 MB. A restored full copy also reports `replayTypes`, `replays`,
+`playlists`, `history`, `achievements`, `wishlist` and `collectionPreferences`;
+there `errors` lists warnings. See `COLLECTION_EXPERIENCE.md`.
+
+#### Network backup jobs
+
+- `POST /api/export/network-jobs` `{ "fullExport": true }` answers `202 { job }`; while
+  one is active for the account it returns that same job.
+- `GET /api/export/network-jobs/current` answers `{ job }` (`null` when there is none).
+- `GET /api/export/network-jobs/{id}` and `POST /api/export/network-jobs/{id}/cancel`;
+  another account's job is `404`.
+
+`job`: `id`, `fullExport`, `state` (`queued`, `running`, `completed`, `failed`,
+`cancelled`, `interrupted`), `cancelRequested`, dates, `totalGames`,
+`processedGames`, `error` and `result { stats, failedImages }`. A job cut by a server
+restart is `interrupted` and is never repeated on its own. `POST
+/api/export/sync-to-network` stays as the synchronous route.
+
 #### Data cleanup and duplicate analysis
 
 - `GET /api/dataexport/analyze-folders` (Admin): compares the user's game image folders with games in the database. Response includes orphan folders, games missing folders, and database duplicate candidates.

@@ -1,3 +1,4 @@
+using GamesDatabase.Api.Application.Services.Backup;
 using GamesDatabase.Api.Application.Interfaces;
 using System.Globalization;
 using System.Text;
@@ -16,9 +17,9 @@ namespace GamesDatabase.Api.Application.Services;
 public class NetworkSyncService : INetworkSyncService
 {
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, SemaphoreSlim> SyncGates = new();
-    private readonly HttpClient _httpClient;
     private readonly ExportMediaDownloader _mediaDownloader;
-    private readonly DataExportOptions _exportOptions;
+    private readonly FullExportBuilder _exporter;
+    private CancellationToken _cancellation;
     private readonly NetworkSyncOptions _syncOptions;
     private readonly GamesDbContext _context;
     private readonly ILogger<NetworkSyncService> _logger;
@@ -31,30 +32,30 @@ public class NetworkSyncService : INetworkSyncService
 
     public NetworkSyncService(
         IHttpClientFactory httpClientFactory,
-        IOptions<DataExportOptions> exportOptions,
+        FullExportBuilder exporter,
         IOptions<NetworkSyncOptions> syncOptions,
         GamesDbContext context,
         ILogger<NetworkSyncService> logger,
         ExportMediaDownloader? mediaDownloader = null)
     {
-        _httpClient = httpClientFactory.CreateClient("TrustAllCerts");
         _mediaDownloader = mediaDownloader ?? new ExportMediaDownloader(httpClientFactory, Options.Create(new ExportMediaOptions()), Microsoft.Extensions.Logging.Abstractions.NullLogger<ExportMediaDownloader>.Instance);
-        _exportOptions = exportOptions.Value;
+        _exporter = exporter;
         _syncOptions = syncOptions.Value;
         _context = context;
         _logger = logger;
     }
 
-    public async Task<NetworkSyncResult> SyncToNetworkAsync(int userId, string? authorizationHeader, bool fullSync = false)
+    public async Task<NetworkSyncResult> SyncToNetworkAsync(int userId, bool fullSync = false, Action<int, int>? progress = null, CancellationToken cancellationToken = default)
     {
         if (userId <= 0) return new() { Success = false, ErrorMessage = "Invalid backup owner" };
         var gate = SyncGates.GetOrAdd(userId, _ => new SemaphoreSlim(1, 1));
         if (!await gate.WaitAsync(0)) return new() { Success = false, ErrorMessage = "syncAlreadyRunning" };
-        try { return await SyncOwnedToNetworkAsync(userId, authorizationHeader, fullSync); }
+        _cancellation = cancellationToken;
+        try { return await SyncOwnedToNetworkAsync(userId, fullSync, progress, cancellationToken); }
         finally { gate.Release(); }
     }
 
-    private async Task<NetworkSyncResult> SyncOwnedToNetworkAsync(int userId, string? authorizationHeader, bool fullSync)
+    private async Task<NetworkSyncResult> SyncOwnedToNetworkAsync(int userId, bool fullSync, Action<int, int>? progress, CancellationToken cancellationToken)
     {
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         var result = new NetworkSyncResult { Success = false };
@@ -95,23 +96,10 @@ public class NetworkSyncService : INetworkSyncService
                 return result;
             }
 
-            // 1. Download CSV
-            _logger.LogInformation("Downloading full export CSV");
-            if (!string.IsNullOrWhiteSpace(authorizationHeader))
-            {
-                _httpClient.DefaultRequestHeaders.Remove("Authorization");
-                _httpClient.DefaultRequestHeaders.Add("Authorization", authorizationHeader);
-            }
-
-            var csvBytes = await _httpClient.GetByteArrayAsync(_exportOptions.FullExportUrl);
-            var csvContent = Encoding.UTF8.GetString(csvBytes);
-
-            // Remove BOM if present
-            if (csvContent.StartsWith("\uFEFF", StringComparison.Ordinal))
-            {
-                csvContent = csvContent.Substring(1);
-            }
-
+            // 1. Generate the owner's copy here: no request to ourselves and no credential
+            _logger.LogInformation("Generating the full export CSV");
+            var csvBytes = await _exporter.BuildAsync(userId, token: cancellationToken);
+            var csvContent = Encoding.UTF8.GetString(csvBytes).TrimStart('\uFEFF');
             // 2. Parse CSV
             var records = ParseCsv(csvContent);
             _logger.LogInformation("Parsed {Count} records from CSV", records.Count);
@@ -125,8 +113,8 @@ public class NetworkSyncService : INetworkSyncService
             result.FilesWritten += settingsWritten;
 
             // 5. Sync Games
-            await SyncGamesAsync(userId, records, fullSync, result);
-            await SyncPlaylistsAsync(userId, records, fullSync, result);
+            await SyncGamesAsync(userId, records, fullSync, result, progress, cancellationToken);
+            await SyncPlaylistsAsync(userId, records, fullSync, result, cancellationToken);
 
             stopwatch.Stop();
             result.Success = true;
@@ -147,6 +135,11 @@ public class NetworkSyncService : INetworkSyncService
                 result.FilesWritten
             );
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Whatever was already written is complete; the next run finishes the rest.
+            throw;
+        }
         catch (Exception ex)
         {
             stopwatch.Stop();
@@ -162,7 +155,7 @@ public class NetworkSyncService : INetworkSyncService
     private List<ExportRecord> ParseCsv(string csvContent)
     {
         using var reader = new StringReader(csvContent);
-        using var csv = new CsvReader(reader, CultureInfo.InvariantCulture);
+        using var csv = new CsvReader(reader, new CsvHelper.Configuration.CsvConfiguration(CultureInfo.InvariantCulture) { Delimiter = _exporter.Delimiter });
         return csv.GetRecords<ExportRecord>().ToList();
     }
 
@@ -213,7 +206,7 @@ public class NetworkSyncService : INetworkSyncService
         }
 
         var filePath = Path.Combine(backupsPath, fileName);
-        await File.WriteAllBytesAsync(filePath, csvBytes);
+        await AtomicFile.WriteAsync(filePath, csvBytes);
         _logger.LogInformation("Synced backup CSV: {FileName}", fileName);
     }
 
@@ -335,7 +328,7 @@ public class NetworkSyncService : INetworkSyncService
         return settingsSynced;
     }
 
-    private async Task SyncPlaylistsAsync(int userId, List<ExportRecord> records, bool fullSync, NetworkSyncResult result)
+    private async Task SyncPlaylistsAsync(int userId, List<ExportRecord> records, bool fullSync, NetworkSyncResult result, CancellationToken cancellationToken)
     {
         var playlistRows = records.Where(record => record.Type == "Playlist").ToList();
         var itemRows = records.Where(record => record.Type == "PlaylistItem").ToList();
@@ -356,6 +349,7 @@ public class NetworkSyncService : INetworkSyncService
 
         foreach (var playlist in playlistRows.OrderBy(record => ParseInt(record.SortOrder) ?? int.MaxValue))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var dbPlaylist = FindOwnedPlaylist(playlist, dbPlaylists)
                 ?? throw new InvalidDataException("The exported playlist no longer has an unambiguous owner identity.");
             var folderName = folderNames[dbPlaylist.Id];
@@ -413,8 +407,7 @@ public class NetworkSyncService : INetworkSyncService
                     continue;
                 }
 
-                DeleteOldImageFiles(playlistPath, imageType);
-                await File.WriteAllBytesAsync(Path.Combine(playlistPath, $"{imageType}{GetExtensionFromUrl(url)}"), bytes);
+                await ReplaceImageAsync(playlistPath, imageType, GetExtensionFromUrl(url), bytes, removeOthers: true);
                 internalUrls[imageType] = BuildInternalImageUrl(imageBase, userId, folderName, imageType, GetExtensionFromUrl(url));
                 result.ImagesSynced++;
                 result.PlaylistImagesSynced++;
@@ -503,7 +496,7 @@ public class NetworkSyncService : INetworkSyncService
     private static bool IsGeneratedPlaylistUrl(string? url) =>
         !string.IsNullOrWhiteSpace(url) && url.Contains("/game-images/", StringComparison.OrdinalIgnoreCase) && url.Contains("/Playlists/", StringComparison.OrdinalIgnoreCase);
 
-    private async Task SyncGamesAsync(int userId, List<ExportRecord> records, bool fullSync, NetworkSyncResult result)
+    private async Task SyncGamesAsync(int userId, List<ExportRecord> records, bool fullSync, NetworkSyncResult result, Action<int, int>? progress, CancellationToken cancellationToken)
     {
         var games = records.Where(r => r.Type == "Game").ToList();
         result.TotalGames = games.Count;
@@ -534,8 +527,11 @@ public class NetworkSyncService : INetworkSyncService
         var domainLastRequest = new Dictionary<string, DateTime>();
         const int minDelayBetweenRequestsMs = 200; // 200ms between requests to same domain
 
+        var processed = 0;
         foreach (var game in games)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            progress?.Invoke(games.Count, processed++);
             var dbGame = string.IsNullOrWhiteSpace(game.GameId)
                 ? uniqueGamesByName.GetValueOrDefault(game.Name)
                 : gamesById.GetValueOrDefault(ParseInt(game.GameId) ?? 0);
@@ -680,13 +676,8 @@ public class NetworkSyncService : INetworkSyncService
                     if (logoBytes != null)
                     {
                         // Download succeeded - now safe to replace old files
-                        if (urlChanged && cache?.LogoUrl != null)
-                        {
-                            DeleteOldImageFiles(gamePath, "logo");
-                        }
                         var extension = GetExtensionFromUrl(game.Logo);
-                        var logoPath = Path.Combine(gamePath, $"logo{extension}");
-                        await File.WriteAllBytesAsync(logoPath, logoBytes);
+                        await ReplaceImageAsync(gamePath, "logo", extension, logoBytes, urlChanged && cache?.LogoUrl != null);
                         if (cache != null) cache.LogoDownloaded = true;
                         result.ImagesSynced++;
                         result.FilesWritten++;
@@ -739,13 +730,8 @@ public class NetworkSyncService : INetworkSyncService
                     var heroBytes = await SafeDownloadAsync(game.Hero, userId, attempt: 1, maxAttempts: 1);
                     if (heroBytes != null)
                     {
-                        if (urlChanged && cache?.HeroUrl != null)
-                        {
-                            DeleteOldImageFiles(gamePath, "hero");
-                        }
                         var extension = GetExtensionFromUrl(game.Hero);
-                        var heroPath = Path.Combine(gamePath, $"hero{extension}");
-                        await File.WriteAllBytesAsync(heroPath, heroBytes);
+                        await ReplaceImageAsync(gamePath, "hero", extension, heroBytes, urlChanged && cache?.HeroUrl != null);
                         if (cache != null) cache.HeroDownloaded = true;
                         result.ImagesSynced++;
                         result.FilesWritten++;
@@ -801,13 +787,8 @@ public class NetworkSyncService : INetworkSyncService
                     if (coverBytes != null)
                     {
                         // Download succeeded - now safe to replace old files
-                        if (urlChanged && cache?.CoverUrl != null)
-                        {
-                            DeleteOldImageFiles(gamePath, "cover");
-                        }
                         var extension = GetExtensionFromUrl(game.Cover);
-                        var coverPath = Path.Combine(gamePath, $"cover{extension}");
-                        await File.WriteAllBytesAsync(coverPath, coverBytes);
+                        await ReplaceImageAsync(gamePath, "cover", extension, coverBytes, urlChanged && cache?.CoverUrl != null);
                         if (cache != null) cache.CoverDownloaded = true;
                         result.ImagesSynced++;
                         result.FilesWritten++;
@@ -868,6 +849,8 @@ public class NetworkSyncService : INetworkSyncService
             }
         }
 
+        progress?.Invoke(games.Count, processed);
+
         // Retry failed images at the end with multiple passes
         if (failedImageRetries.Count > 0)
         {
@@ -888,14 +871,13 @@ public class NetworkSyncService : INetworkSyncService
                     _logger.LogInformation("Retrying {ImageType} for '{Name}' (pass {Pass})", imageType, game.Name, pass);
                     result.ImagesRetried++;
 
-                    await Task.Delay(retryDelayMs); // Wait before each retry
+                    await Task.Delay(retryDelayMs, cancellationToken); // Wait before each retry
 
                     var imageBytes = await SafeDownloadAsync(url, userId, attempt: 1, maxAttempts: 1); // 1 intento por cada reintento
                     if (imageBytes != null)
                     {
                         var extension = GetExtensionFromUrl(url);
-                        var imagePath = Path.Combine(gamePath, $"{imageType}{extension}");
-                        await File.WriteAllBytesAsync(imagePath, imageBytes);
+                        await ReplaceImageAsync(gamePath, imageType, extension, imageBytes, removeOthers: false);
 
                         // Update cache
                         if (imageType == "logo")
@@ -961,7 +943,7 @@ public class NetworkSyncService : INetworkSyncService
                         _logger.LogWarning(ex, "Failed to save changes after retry pass {Pass}: {Message}", pass, ex.Message);
                         _context.ChangeTracker.Clear();
                     }
-                    await Task.Delay(3000); // 3 segundos entre rondas completas
+                    await Task.Delay(3000, cancellationToken); // 3 segundos entre rondas completas
                 }
             }
 
@@ -1053,7 +1035,7 @@ public class NetworkSyncService : INetworkSyncService
             _logger.LogDebug("Creating new {FileName}", Path.GetFileName(filePath));
         }
 
-        await File.WriteAllTextAsync(filePath, json, Encoding.UTF8);
+        await AtomicFile.WriteAsync(filePath, [.. Encoding.UTF8.GetPreamble(), .. Encoding.UTF8.GetBytes(json)]);
         return true;
     }
 
@@ -1074,7 +1056,7 @@ public class NetworkSyncService : INetworkSyncService
         if (ImageFileExistsOnDisk(gamePath, imageType)) return true;
         var image = await TryReadFromNetworkPathAsync(url, userId);
         if (image is null) return false;
-        await File.WriteAllBytesAsync(Path.Combine(gamePath, imageType + image.Extension), image.Bytes);
+        await ReplaceImageAsync(gamePath, imageType, image.Extension, image.Bytes, removeOthers: false);
         result.FilesWritten++;
         return true;
     }
@@ -1125,16 +1107,23 @@ public class NetworkSyncService : INetworkSyncService
 
         // The same verified, credential-free egress policy used by ZIP exports
         // now protects every account's explicit network backup as well.
-        var verified = await _mediaDownloader.DownloadAsync(url, CancellationToken.None);
+        var verified = await _mediaDownloader.DownloadAsync(url, _cancellation);
         return verified?.Bytes;
     }
 
-    private static void DeleteOldImageFiles(string gamePath, string prefix)
+    /// <summary>The new image is in place before any older one is removed.</summary>
+    private static async Task ReplaceImageAsync(string folder, string prefix, string extension, byte[] bytes, bool removeOthers)
+    {
+        await AtomicFile.WriteAsync(Path.Combine(folder, prefix + extension), bytes);
+        if (removeOthers) DeleteOldImageFiles(folder, prefix, extension);
+    }
+
+    private static void DeleteOldImageFiles(string gamePath, string prefix, string keptExtension)
     {
         try
         {
             var imageExtensions = new[] { ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico" };
-            foreach (var ext in imageExtensions)
+            foreach (var ext in imageExtensions.Where(ext => !ext.Equals(keptExtension, StringComparison.OrdinalIgnoreCase)))
             {
                 var filePath = Path.Combine(gamePath, $"{prefix}{ext}");
                 if (File.Exists(filePath))

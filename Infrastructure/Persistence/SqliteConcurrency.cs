@@ -13,7 +13,29 @@ namespace GamesDatabase.Api.Infrastructure.Persistence;
 public sealed class SqliteBusyTimeoutInterceptor : DbConnectionInterceptor
 {
     public const int BusyTimeoutMilliseconds = 5000;
-    private static readonly string Pragma = $"PRAGMA busy_timeout = {BusyTimeoutMilliseconds};";
+    public const int LongWriteTimeoutMilliseconds = 60_000;
+    private static int longWrites;
+
+    private static string Pragma => $"PRAGMA busy_timeout = {(Volatile.Read(ref longWrites) > 0 ? LongWriteTimeoutMilliseconds : BusyTimeoutMilliseconds)};";
+
+    /// <summary>
+    /// A restore holds the single write lock in one transaction, longer than a normal save. While it
+    /// runs, connections opened by other requests wait for it instead of answering 503.
+    /// </summary>
+    public static IDisposable LongWrite()
+    {
+        Interlocked.Increment(ref longWrites);
+        return new Lease();
+    }
+
+    private sealed class Lease : IDisposable
+    {
+        private int disposed;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref disposed, 1) == 0) Interlocked.Decrement(ref longWrites);
+        }
+    }
 
     public override void ConnectionOpened(DbConnection connection, ConnectionEndEventData eventData)
     {

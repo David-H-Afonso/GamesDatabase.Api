@@ -65,9 +65,9 @@ public sealed class SelectiveImportExportTests(GamesDatabaseApiFactory factory) 
         {
             using var form = ImportForm("{}", "Type,Name,Status,Comment\nGame,Game A,Backlog A,Trigger error\n");
             var response = await client.PostAsync("/api/DataExport/selective-games-import", form);
-            response.EnsureSuccessStatusCode();
-            var result = await response.Content.ReadFromJsonAsync<SelectiveImportResult>();
-            Assert.Single(result!.Errors);
+            Assert.Equal(System.Net.HttpStatusCode.BadRequest, response.StatusCode);
+            var result = await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+            Assert.Equal(1, result.GetProperty("errors").GetArrayLength());
             Assert.DoesNotContain("PRIVATE_DATABASE_DETAIL", await response.Content.ReadAsStringAsync());
             Assert.DoesNotContain("SQLite", await response.Content.ReadAsStringAsync());
         }

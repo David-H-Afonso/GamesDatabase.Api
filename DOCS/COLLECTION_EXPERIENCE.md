@@ -61,6 +61,22 @@ different App IDs. A stored game takes at most one row, so same-titled entries s
 separate. `Replay` and `History` rows carry the exported `GameId` to stay with their
 own entry. Imports of one account run one at a time.
 
+## Full copy, restore and network backup
+
+The full CSV (`GET /api/DataExport/full`) keeps the readable rows and adds one
+`Data` row per stored row (all columns, `DataJson` last) sealed by a `Manifest`
+row with the row count and a SHA-256. Scheduled backups, the ZIP and the network
+backup use the same builder. Every table is either copied or listed as excluded in
+the tests: accounts and passwords, sessions, household connections, caches, jobs,
+tutorial progress and backup schedules are left out; image files are not inside,
+only their addresses.
+
+A restore of a sealed copy goes through the `Data` rows. A cut or edited sealed
+file is rejected. Older unsealed files still import. Both are one transaction: any
+error answers `400 { message, errors }` and writes nothing. Records that exist only
+in the library are kept; play-with links and list items of a restored game or list
+become those of the file.
+
 ## Playlist preview and full results
 
 `POST /api/playlists/preview` takes `{ rules, maxLength, previewCount }` and returns

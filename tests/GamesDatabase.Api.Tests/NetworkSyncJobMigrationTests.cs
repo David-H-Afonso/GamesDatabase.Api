@@ -1,0 +1,40 @@
+using GamesDatabase.Api.Domain.Entities;
+using GamesDatabase.Api.Infrastructure.Persistence;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
+using Xunit;
+
+namespace GamesDatabase.Api.Tests;
+
+public sealed class NetworkSyncJobMigrationTests
+{
+    [Fact]
+    public async Task Upgrading_an_existing_database_only_adds_the_job_table_and_keeps_every_row()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:"); await connection.OpenAsync();
+        await using var db = new GamesDbContext(new DbContextOptionsBuilder<GamesDbContext>().UseSqlite(connection).Options);
+        await DatabaseInitialization.InitializeAsync(db);
+        Assert.False(db.Database.HasPendingModelChanges());
+        var migrator = db.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261218172533_AddSteamWishlistAnalysisJobs");
+        var user = new User { Username = "Upgrade fixture" }; db.Users.Add(user); await db.SaveChangesAsync();
+        var status = new GameStatus { UserId = user.Id, Name = "Kept status" }; db.GameStatuses.Add(status); await db.SaveChangesAsync();
+        db.Games.Add(new Game { UserId = user.Id, StatusId = status.Id, Name = "Kept game", Comment = "Kept note" }); await db.SaveChangesAsync();
+        async Task<List<string>> Tables() => await db.Database.SqlQueryRaw<string>("SELECT name || ':' || sql AS Value FROM sqlite_master WHERE type = 'table' ORDER BY name").ToListAsync();
+        var before = await Tables();
+
+        await migrator.MigrateAsync(); db.ChangeTracker.Clear();
+
+        var added = (await Tables()).Except(before).ToList();
+        Assert.StartsWith("network_sync_job:", Assert.Single(added));
+        Assert.Equal("Kept note", (await db.Games.SingleAsync()).Comment);
+        db.NetworkSyncJobs.Add(new NetworkSyncJob { UserId = user.Id, ActiveUserId = user.Id }); await db.SaveChangesAsync();
+        db.NetworkSyncJobs.Add(new NetworkSyncJob { UserId = user.Id, ActiveUserId = user.Id });
+        await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+        db.ChangeTracker.Clear();
+        db.Users.Remove(await db.Users.SingleAsync()); await db.SaveChangesAsync();
+        Assert.Empty(await db.NetworkSyncJobs.ToListAsync());
+    }
+}

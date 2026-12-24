@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authorization;
 using CsvHelper.Configuration.Attributes;
 using GamesDatabase.Api.Application.Interfaces;
 using GamesDatabase.Api.Application.Services;
+using GamesDatabase.Api.Application.Services.Backup;
 using GamesDatabase.Api.Contracts;
 using GamesDatabase.Api.Common;
 
@@ -12,6 +13,7 @@ namespace GamesDatabase.Api.Controllers;
 [Route("api/[controller]")]
 public class DataExportController : BaseApiController
 {
+    private const long MaxImportBytes = 200_000_000;
     private readonly IGameImportExportService _importExportService;
     private readonly ILogger<DataExportController> _logger;
     private readonly IConfiguration _configuration;
@@ -218,7 +220,9 @@ public class DataExportController : BaseApiController
         }
     }
 
+    // A full copy of a large library is bigger than the 28 MB a request may have by default.
     [HttpPost("full")]
+    [RequestSizeLimit(MaxImportBytes), RequestFormLimits(MultipartBodyLengthLimit = MaxImportBytes)]
     public async Task<IActionResult> ImportFullDatabase(IFormFile csvFile)
     {
         if (csvFile == null || csvFile.Length == 0)
@@ -232,6 +236,15 @@ public class DataExportController : BaseApiController
             using var stream = csvFile.OpenReadStream();
             var result = await _importExportService.ImportFullDatabaseAsync(stream, userId);
             return Ok(result);
+        }
+        catch (ImportRejectedException ex)
+        {
+            return BadRequest(new { message = ex.Message, errors = ex.Errors });
+        }
+        catch (Exception ex) when (ImportRejectedException.IsBadData(ex))
+        {
+            _logger.LogWarning(ex, "Rejected a full import");
+            return BadRequest(new { message = ImportRejectedException.BadValue, errors = new[] { ImportRejectedException.BadValue } });
         }
         catch (Exception ex)
         {
@@ -290,6 +303,10 @@ public class DataExportController : BaseApiController
         catch (SelectiveConfigurationException ex)
         {
             return BadRequest(new { message = ex.Message });
+        }
+        catch (ImportRejectedException ex)
+        {
+            return BadRequest(new { message = ex.Message, errors = ex.Errors });
         }
         catch (Exception ex)
         {
@@ -400,6 +417,9 @@ public class FullExportModel
     public string? PlaylistMaxLength { get; set; }
     public string? GameId { get; set; }
     public string? Position { get; set; }
+    // Last on purpose: a file cut anywhere then loses part of a value and fails its seal.
+    [Optional]
+    public string? DataJson { get; set; }
 }
 
 public class UpdateImageUrlsResult
