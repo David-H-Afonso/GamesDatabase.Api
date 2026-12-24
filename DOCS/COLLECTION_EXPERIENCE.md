@@ -67,9 +67,13 @@ The full CSV (`GET /api/DataExport/full`) keeps the readable rows and adds one
 `Data` row per stored row (all columns, `DataJson` last) sealed by a `Manifest`
 row with the row count and a SHA-256. Scheduled backups, the ZIP and the network
 backup use the same builder. Every table is either copied or listed as excluded in
-the tests: accounts and passwords, sessions, household connections, caches, jobs,
+the tests: accounts and passwords, sessions, household connections, caches, running jobs,
 tutorial progress and backup schedules are left out; image files are not inside,
 only their addresses.
+
+Manual Wishlist decisions and finished analyses travel with their dates. A stored
+one that is as recent or newer than the one in the copy is left as it is.
+An analysis still running stays on its server.
 
 A restore of a sealed copy goes through the `Data` rows. A cut or edited sealed
 file is rejected. Older unsealed files still import. Both are one transaction: any

@@ -23,7 +23,7 @@ internal static class AccountSnapshot
         typeof(GamePlatform), typeof(GameStatus), typeof(GamePlayWith), typeof(GamePlayedStatus), typeof(GameReplayType),
         typeof(Game), typeof(GamePlayWithMapping), typeof(GameReplay), typeof(GameHistoryEntry),
         typeof(PlaylistGroup), typeof(Playlist), typeof(PlaylistItem), typeof(GameView), typeof(CollectionPreferences),
-        typeof(SteamAchievementSet), typeof(SteamAchievement), typeof(SteamWishlistItem), typeof(SteamWishlistPriceSnapshot),
+        typeof(SteamAchievementSet), typeof(SteamAchievement), typeof(SteamWishlistItem), typeof(SteamWishlistPriceSnapshot), typeof(SteamWishlistAnalysisJob),
         typeof(DuplicateGameDismissal), typeof(SteamMatchDismissal), typeof(SteamGridDbArtworkDismissal),
     ];
 
@@ -32,7 +32,7 @@ internal static class AccountSnapshot
     [
         typeof(RefreshToken), typeof(HouseholdConnection), typeof(HouseholdAuthorizationCode), typeof(HouseholdAccessToken),
         typeof(HouseholdRefreshToken), typeof(GameExportCache), typeof(GameViewExportCache), typeof(SteamAppCache),
-        typeof(DailyGamePick), typeof(MetadataAutofillJob), typeof(NetworkSyncJob), typeof(SteamWishlistAnalysisJob), typeof(SteamWishlistAnalysisGate),
+        typeof(DailyGamePick), typeof(MetadataAutofillJob), typeof(NetworkSyncJob), typeof(SteamWishlistAnalysisGate),
         typeof(OnboardingState), typeof(BackupSchedule),
     ];
 
@@ -40,9 +40,14 @@ internal static class AccountSnapshot
     private static readonly string[] AccountPreferences = [nameof(User.UseScoreColors), nameof(User.ScoreProvider), nameof(User.ShowPriceComparisonIcon), nameof(User.TutorialEnabled), nameof(User.PreferredLanguage)];
     private static readonly string[] AccountSteamLink = [nameof(User.SteamId), nameof(User.SteamNickname), nameof(User.SteamAvatarUrl), nameof(User.SteamLinkedAt)];
 
+    // Manual wishlist decisions and analyses that are over. One still running stays on its server.
+    private static readonly string[] SettledAnalyses = ["manual", "completed", "completedPartial", "cancelled"];
+    private static readonly string[] RunningOnly = [nameof(SteamWishlistAnalysisJob.ActiveUserId), nameof(SteamWishlistAnalysisJob.LeaseOwner), nameof(SteamWishlistAnalysisJob.LeaseUntil), nameof(SteamWishlistAnalysisJob.NextAttemptAt), nameof(SteamWishlistAnalysisJob.CancelRequested)];
+
     internal static IEnumerable<IProperty> Columns(IEntityType entity) => entity.GetProperties().Where(property =>
         property.PropertyInfo is not null
         && property.Name is not ("UserId" or nameof(Game.ModifiedSinceExport) or nameof(Game.CreationRequestId) or nameof(Game.CreationRequestHash))
+        && (entity.ClrType != typeof(SteamWishlistAnalysisJob) || !RunningOnly.Contains(property.Name))
         && (entity.ClrType != typeof(User) || property.Name == "Id" || AccountPreferences.Contains(property.Name) || AccountSteamLink.Contains(property.Name)));
 
     private static IEntityType? Parent(IProperty property) => property.GetContainingForeignKeys().FirstOrDefault()?.PrincipalEntityType;
@@ -94,6 +99,7 @@ internal static class AccountSnapshot
         if (table == typeof(User)) return ListAsync(db.Users.Where(user => user.Id == userId), tracked, token);
         if (table == typeof(GamePlayWithMapping)) return ListAsync(db.GamePlayWithMappings.Where(row => row.Game.UserId == userId).OrderBy(row => row.GameId).ThenBy(row => row.PlayWithId), tracked, token);
         if (table == typeof(PlaylistItem)) return ListAsync(db.PlaylistItems.Where(row => row.Playlist.UserId == userId).OrderBy(row => row.PlaylistId).ThenBy(row => row.Position).ThenBy(row => row.Id), tracked, token);
+        if (table == typeof(SteamWishlistAnalysisJob)) return ListAsync(db.SteamWishlistAnalysisJobs.Where(job => job.UserId == userId && SettledAnalyses.Contains(job.State)).OrderBy(job => job.CreatedAt).ThenBy(job => job.Id), tracked, token);
         var method = typeof(AccountSnapshot).GetMethod(nameof(ByOwnerAsync), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.MakeGenericMethod(table);
         return (Task<List<object>>)method.Invoke(null, [db, userId, tracked, token])!;
     }
@@ -149,6 +155,7 @@ internal static class AccountSnapshot
                 }
 
                 var targets = Match(table, incoming, owned);
+                if (table == typeof(SteamWishlistAnalysisJob)) (incoming, targets) = await OnlyNewerAnalysesAsync(db, userId, incoming, targets, token);
                 await MakeWayForNamesAsync(db, entity, incoming, owned, targets, token);
                 var pins = table == typeof(GameView) ? owned.Cast<GameView>().Where(view => view.PinnedSlot is not null).ToDictionary(view => view.PinnedSlot!.Value) : null;
                 var written = new List<(object Item, Dictionary<string, object?> Values, bool Added)>();
@@ -210,6 +217,17 @@ internal static class AccountSnapshot
             if (targets[index] is { } item && (string)name.GetValue(item)! != incoming[index].GetValueOrDefault("Name") as string)
                 name.SetValue(item, Guid.NewGuid().ToString("N"));
         await db.SaveChangesAsync(token);
+    }
+
+    /// <summary>An analysis or decision already stored and as recent as the one in the copy is left as it is.</summary>
+    private static async Task<(List<Dictionary<string, object?>>, object?[])> OnlyNewerAnalysesAsync(GamesDbContext db, int userId, List<Dictionary<string, object?>> incoming, object?[] targets, CancellationToken token)
+    {
+        // Includes the running ones, so their request is never written a second time.
+        var requests = (await db.SteamWishlistAnalysisJobs.Where(job => job.UserId == userId).Select(job => job.ClientRequestId).ToListAsync(token)).ToHashSet();
+        var keep = Enumerable.Range(0, incoming.Count).Where(index => targets[index] is SteamWishlistAnalysisJob stored
+            ? incoming[index].GetValueOrDefault(nameof(SteamWishlistAnalysisJob.UpdatedAt)) is DateTime updated && updated > stored.UpdatedAt
+            : incoming[index].GetValueOrDefault(nameof(SteamWishlistAnalysisJob.ClientRequestId)) is not Guid request || !requests.Contains(request)).ToList();
+        return (keep.Select(index => incoming[index]).ToList(), keep.Select(index => targets[index]).ToArray());
     }
 
     public static string FreeName(string name, HashSet<string> taken)
@@ -336,6 +354,8 @@ internal static class AccountSnapshot
         if (table == typeof(SteamAchievement)) return [Of("SteamAppId", "ApiName")];
         if (table == typeof(SteamWishlistItem)) return [Of("SteamAppId")];
         if (table == typeof(SteamWishlistPriceSnapshot)) return [Of("SteamAppId", "Provider", "Country", "Status", "CheckedAt")];
+        // One manual decision per game and source; analyses are known by the request that made them.
+        if (table == typeof(SteamWishlistAnalysisJob)) return [read => read("State") is "manual" ? Of("Country", "RequestHash")(read) : null, Of("ClientRequestId")];
         if (table == typeof(DuplicateGameDismissal)) return [Of("GameIdA", "GameIdB")];
         if (table == typeof(SteamMatchDismissal)) return [Of("SteamAppId", "GameId")];
         if (table == typeof(SteamGridDbArtworkDismissal)) return [Of("SteamGridDbId", "Role", "AssetId")];
