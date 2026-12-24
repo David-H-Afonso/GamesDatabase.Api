@@ -37,4 +37,20 @@ public sealed class NetworkSyncJobMigrationTests
         db.Users.Remove(await db.Users.SingleAsync()); await db.SaveChangesAsync();
         Assert.Empty(await db.NetworkSyncJobs.ToListAsync());
     }
+
+    [Fact]
+    public async Task The_chain_can_be_reverted_past_the_artwork_dismissals_and_applied_again()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:"); await connection.OpenAsync();
+        await using var db = new GamesDbContext(new DbContextOptionsBuilder<GamesDbContext>().UseSqlite(connection).Options);
+        await DatabaseInitialization.InitializeAsync(db);
+        var migrator = db.GetService<IMigrator>();
+        var earlier = db.Database.GetMigrations().TakeWhile(name => !name.EndsWith("_AddSteamGridDbArtworkDismissals", StringComparison.Ordinal)).Last();
+
+        await migrator.MigrateAsync(earlier);
+        await migrator.MigrateAsync();
+
+        Assert.Empty(await db.Database.GetPendingMigrationsAsync());
+        Assert.Empty(await db.SteamGridDbArtworkDismissals.ToListAsync());
+    }
 }

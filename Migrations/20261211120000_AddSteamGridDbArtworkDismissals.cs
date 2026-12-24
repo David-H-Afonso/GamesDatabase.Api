@@ -1,14 +1,9 @@
-using GamesDatabase.Api.Infrastructure.Persistence;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 
 #nullable disable
 
 namespace GamesDatabase.Api.Migrations;
 
-[DbContext(typeof(GamesDbContext))]
-[Migration("20261211120000_AddSteamGridDbArtworkDismissals")]
 public partial class AddSteamGridDbArtworkDismissals : Migration
 {
     protected override void Up(MigrationBuilder migrationBuilder)
@@ -43,10 +38,5 @@ public partial class AddSteamGridDbArtworkDismissals : Migration
     protected override void Down(MigrationBuilder migrationBuilder)
     {
         migrationBuilder.DropTable(name: "steamgriddb_artwork_dismissal");
-    }
-
-    protected override void BuildTargetModel(ModelBuilder modelBuilder)
-    {
-        GamesDbContextModelSnapshot.BuildCurrentModel(modelBuilder);
     }
 }
