@@ -176,9 +176,13 @@ public sealed partial class GameArtworkProvider(IHttpClientFactory clients, IMem
         var requested = fields.Where(Roles.Contains).ToHashSet(StringComparer.Ordinal);
         if (editionSources.Count == 0 || requested.Count == 0 || selectedProvider is not (null or "steamgriddb" or "launchbox" or "official")) return result;
         var identity = editionSources[0].Identity;
-        var edition = new GameMetadataIdentityDto { Name = identity.Name, SteamAppId = identity.SteamAppId,
+        var edition = new GameMetadataIdentityDto
+        {
+            Name = identity.Name,
+            SteamAppId = identity.SteamAppId,
             ReleaseYear = editionSources.Select(source => source.Identity.ReleaseYear).FirstOrDefault(year => year.HasValue),
-            Platforms = editionSources.Select(source => source.Identity.Platforms).FirstOrDefault(platforms => platforms.Count > 0) ?? [] };
+            Platforms = editionSources.Select(source => source.Identity.Platforms).FirstOrDefault(platforms => platforms.Count > 0) ?? []
+        };
         var remaining = requested.ToHashSet(StringComparer.Ordinal);
         var available = requested.Where(role => editionSources.Any(source => source.Fields.GetValueOrDefault(role) is string url && PublicArtworkUrl.Valid(url))).ToHashSet(StringComparer.Ordinal);
         var steam = editionSources.FirstOrDefault(source => source.Identity.Source == "steam");

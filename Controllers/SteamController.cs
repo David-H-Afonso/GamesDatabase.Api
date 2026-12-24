@@ -329,18 +329,29 @@ public class SteamController : BaseApiController
             {
                 _db.SteamWishlistPriceSnapshots.Add(new()
                 {
-                    UserId = userId, SteamAppId = item.AppId, Country = country, Provider = "steam", Status = "ok",
-                    FinalMinor = price.FinalMinor, Currency = price.Currency, IsFree = price.IsFree,
+                    UserId = userId,
+                    SteamAppId = item.AppId,
+                    Country = country,
+                    Provider = "steam",
+                    Status = "ok",
+                    FinalMinor = price.FinalMinor,
+                    Currency = price.Currency,
+                    IsFree = price.IsFree,
                     InitialMinor = price.InitialMinor is >= 0 and <= 10000000 ? price.InitialMinor : null,
                     DiscountPercent = price.DiscountPercent is >= 0 and <= 100 ? price.DiscountPercent : null,
-                    CheckedAt = price.CheckedAt, SourceUrl = $"https://store.steampowered.com/app/{item.AppId}/"
+                    CheckedAt = price.CheckedAt,
+                    SourceUrl = $"https://store.steampowered.com/app/{item.AppId}/"
                 });
             }
             var old = saved.GetValueOrDefault(item.AppId);
             var restored = new SteamWishlistAnalysisItemDto
             {
-                AppId = item.AppId, Name = item.Name.Trim(), Status = "ok",
-                IsDlc = old?.IsDlc ?? item.IsDlc, OnlineHeavy = old?.OnlineHeavy ?? item.OnlineHeavy, Sources = new()
+                AppId = item.AppId,
+                Name = item.Name.Trim(),
+                Status = "ok",
+                IsDlc = old?.IsDlc ?? item.IsDlc,
+                OnlineHeavy = old?.OnlineHeavy ?? item.OnlineHeavy,
+                Sources = new()
             };
             foreach (var (provider, source, host) in new[] {
                 ("akp", item.Akp, "www.allkeyshop.com"), ("fitgirl", item.Fitgirl, "fitgirl-repacks.site") })
@@ -357,10 +368,15 @@ public class SteamController : BaseApiController
                     .Any(text => text?.Length > 120)) continue;
                 restored.Sources[provider] = new()
                 {
-                    Status = source.Status, Reason = source.Reason, CheckedAt = checkedAt, SourceUrl = source.SourceUrl,
+                    Status = source.Status,
+                    Reason = source.Reason,
+                    CheckedAt = checkedAt,
+                    SourceUrl = source.SourceUrl,
                     FinalMinor = provider == "akp" && source.Status == "ok" ? source.FinalMinor : null,
                     Currency = provider == "akp" && source.Status == "ok" ? source.Currency : null,
-                    Edition = source.Edition, Region = source.Region, Merchant = source.Merchant,
+                    Edition = source.Edition,
+                    Region = source.Region,
+                    Merchant = source.Merchant,
                     Hypervisor = provider == "fitgirl" ? source.Hypervisor : null,
                     CatalogCoverage = provider == "fitgirl" ? source.CatalogCoverage : null,
                     UnverifiedGift = provider == "akp" && source.UnverifiedGift is { } gift &&
@@ -376,8 +392,14 @@ public class SteamController : BaseApiController
         if (observations.Count > 0)
             _db.SteamWishlistAnalysisJobs.Add(new()
             {
-                UserId = userId, Country = country, ClientRequestId = Guid.NewGuid(), RequestHash = "import",
-                State = "completed", CreatedAt = now, UpdatedAt = now, FinishedAt = now,
+                UserId = userId,
+                Country = country,
+                ClientRequestId = Guid.NewGuid(),
+                RequestHash = "import",
+                State = "completed",
+                CreatedAt = now,
+                UpdatedAt = now,
+                FinishedAt = now,
                 ItemsJson = System.Text.Json.JsonSerializer.Serialize(observations, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))
             });
     }
@@ -424,7 +446,8 @@ public class SteamController : BaseApiController
             .GroupBy(snapshot => new { snapshot.SteamAppId, snapshot.Currency })
             .Select(group => new
             {
-                group.Key.SteamAppId, group.Key.Currency,
+                group.Key.SteamAppId,
+                group.Key.Currency,
                 Lowest = group.Min(snapshot => snapshot.FinalMinor),
                 First = group.Min(snapshot => snapshot.CheckedAt),
                 Last = group.Max(snapshot => snapshot.CheckedAt)
@@ -500,19 +523,31 @@ public class SteamController : BaseApiController
             var found = request.Decision == "found";
             var row = new SteamWishlistAnalysisItemDto
             {
-                AppId = appId, Name = game.Name, Status = "ok", Sources = new()
+                AppId = appId,
+                Name = game.Name,
+                Status = "ok",
+                Sources = new()
                 {
                     [request.Provider] = new()
                     {
-                        Status = "unknown", Reason = found ? "manualFound" : "noExactMatch", CheckedAt = now,
-                        SourceUrl = found ? request.SourceUrl : null, CorrectionSource = "manual"
+                        Status = "unknown",
+                        Reason = found ? "manualFound" : "noExactMatch",
+                        CheckedAt = now,
+                        SourceUrl = found ? request.SourceUrl : null,
+                        CorrectionSource = "manual"
                     }
                 }
             };
             _db.SteamWishlistAnalysisJobs.Add(new()
             {
-                UserId = owner, Country = request.Country, State = "manual", RequestHash = key,
-                ClientRequestId = Guid.NewGuid(), CreatedAt = now, UpdatedAt = now, FinishedAt = now,
+                UserId = owner,
+                Country = request.Country,
+                State = "manual",
+                RequestHash = key,
+                ClientRequestId = Guid.NewGuid(),
+                CreatedAt = now,
+                UpdatedAt = now,
+                FinishedAt = now,
                 ItemsJson = System.Text.Json.JsonSerializer.Serialize(new[] { row },
                     new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))
             });

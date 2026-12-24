@@ -81,7 +81,8 @@ public sealed class SteamAchievementIntegrationTests(GamesDatabaseApiFactory fac
         {
             var response = await client.PostAsJsonAsync("/api/playlists", new PlaylistCreateDto
             {
-                Name = $"{prefix}-playlist-{all}", IsAutomatic = true,
+                Name = $"{prefix}-playlist-{all}",
+                IsAutomatic = true,
                 Rules = new() { Search = prefix, FullCompletion = all ? null : true, AllAchievements = all ? true : null }
             });
             response.EnsureSuccessStatusCode();

@@ -56,24 +56,24 @@ internal sealed record ArtworkQuality(int Width, int Height, long VisiblePixels,
         var colors = new byte[Columns * Rows * 3];
         var pixels = bitmap.GetPixelSpan();
         for (var y = 0; y < Rows; y++)
-        for (var x = 0; x < Columns; x++)
-        {
-            var blue = 0;
-            var green = 0;
-            var red = 0;
-            for (var sy = 0; sy < steps; sy++)
-            for (var sx = 0; sx < steps; sx++)
+            for (var x = 0; x < Columns; x++)
             {
-                var py = ((y * steps + sy) * 2 + 1) * bitmap.Height / (Rows * steps * 2);
-                var px = ((x * steps + sx) * 2 + 1) * bitmap.Width / (Columns * steps * 2);
-                var offset = py * bitmap.RowBytes + px * 4;
-                blue += pixels[offset]; green += pixels[offset + 1]; red += pixels[offset + 2];
+                var blue = 0;
+                var green = 0;
+                var red = 0;
+                for (var sy = 0; sy < steps; sy++)
+                    for (var sx = 0; sx < steps; sx++)
+                    {
+                        var py = ((y * steps + sy) * 2 + 1) * bitmap.Height / (Rows * steps * 2);
+                        var px = ((x * steps + sx) * 2 + 1) * bitmap.Width / (Columns * steps * 2);
+                        var offset = py * bitmap.RowBytes + px * 4;
+                        blue += pixels[offset]; green += pixels[offset + 1]; red += pixels[offset + 2];
+                    }
+                var cell = (y * Columns + x) * 3;
+                colors[cell] = (byte)(blue / (steps * steps));
+                colors[cell + 1] = (byte)(green / (steps * steps));
+                colors[cell + 2] = (byte)(red / (steps * steps));
             }
-            var cell = (y * Columns + x) * 3;
-            colors[cell] = (byte)(blue / (steps * steps));
-            colors[cell + 1] = (byte)(green / (steps * steps));
-            colors[cell + 2] = (byte)(red / (steps * steps));
-        }
         return colors;
     }
 
@@ -85,34 +85,34 @@ internal sealed record ArtworkQuality(int Width, int Height, long VisiblePixels,
         // Allow small crops and repositioning of the same art, while rejecting
         // different compositions (including other editions on the same game page).
         for (var step = -2; step <= 2; step++)
-        for (var dy = -2; dy <= 2; dy++)
-        for (var dx = -2; dx <= 2; dx++)
-        {
-            var scale = 1 + step * 0.04;
-            var error = 0d;
-            var count = 0;
-            for (var y = 2; y < Rows - 2; y++)
-            for (var x = 2; x < Columns - 2; x++)
-            {
-                var tx = (x - (Columns - 1) / 2d + dx) / scale + (Columns - 1) / 2d;
-                var ty = (y - (Rows - 1) / 2d + dy) / scale + (Rows - 1) / 2d;
-                if (tx < 0 || tx >= Columns - 1 || ty < 0 || ty >= Rows - 1) continue;
-                var ix = (int)tx;
-                var iy = (int)ty;
-                var fx = tx - ix;
-                var fy = ty - iy;
-                var desired = (y * Columns + x) * 3;
-                var actual = (iy * Columns + ix) * 3;
-                for (var channel = 0; channel < 3; channel++)
+            for (var dy = -2; dy <= 2; dy++)
+                for (var dx = -2; dx <= 2; dx++)
                 {
-                    var top = candidate[actual + channel] * (1 - fx) + candidate[actual + channel + 3] * fx;
-                    var bottom = candidate[actual + channel + Columns * 3] * (1 - fx) + candidate[actual + channel + (Columns + 1) * 3] * fx;
-                    error += Math.Abs(reference[desired + channel] - (top * (1 - fy) + bottom * fy));
+                    var scale = 1 + step * 0.04;
+                    var error = 0d;
+                    var count = 0;
+                    for (var y = 2; y < Rows - 2; y++)
+                        for (var x = 2; x < Columns - 2; x++)
+                        {
+                            var tx = (x - (Columns - 1) / 2d + dx) / scale + (Columns - 1) / 2d;
+                            var ty = (y - (Rows - 1) / 2d + dy) / scale + (Rows - 1) / 2d;
+                            if (tx < 0 || tx >= Columns - 1 || ty < 0 || ty >= Rows - 1) continue;
+                            var ix = (int)tx;
+                            var iy = (int)ty;
+                            var fx = tx - ix;
+                            var fy = ty - iy;
+                            var desired = (y * Columns + x) * 3;
+                            var actual = (iy * Columns + ix) * 3;
+                            for (var channel = 0; channel < 3; channel++)
+                            {
+                                var top = candidate[actual + channel] * (1 - fx) + candidate[actual + channel + 3] * fx;
+                                var bottom = candidate[actual + channel + Columns * 3] * (1 - fx) + candidate[actual + channel + (Columns + 1) * 3] * fx;
+                                error += Math.Abs(reference[desired + channel] - (top * (1 - fy) + bottom * fy));
+                            }
+                            count += 3;
+                        }
+                    if (count >= 300 && error / count <= 20) return true;
                 }
-                count += 3;
-            }
-            if (count >= 300 && error / count <= 20) return true;
-        }
         return false;
     }
 }

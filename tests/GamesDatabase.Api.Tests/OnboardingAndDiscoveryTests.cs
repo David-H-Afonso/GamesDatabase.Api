@@ -40,7 +40,9 @@ public sealed class OnboardingAndDiscoveryTests(GamesDatabaseApiFactory factory)
     }
     private static ChangeTutorialSamplesRequest Review(OnboardingStateDto state, bool edited = false) => new()
     {
-        Revision = state.Revision, Confirm = true, RemoveEditedSamples = edited,
+        Revision = state.Revision,
+        Confirm = true,
+        RemoveEditedSamples = edited,
         ExpectedGames = state.SampleGames.Select(game => new ExpectedSampleGameDto { Id = game.Id, UpdatedAt = game.UpdatedAt }).ToList(),
         ExpectedPlaylists = state.SampleLists.Select(list => new ExpectedSampleGameDto { Id = list.Id, UpdatedAt = list.UpdatedAt }).ToList()
     };

@@ -31,8 +31,12 @@ public sealed class LibraryReviewContractsTests(GamesDatabaseApiFactory factory)
     }
 
     [Theory]
-    [InlineData(null, null, false, null)] [InlineData(0, 120, false, 120L)] [InlineData(0, 120, true, 120L)]
-    [InlineData(90, null, true, 90L)] [InlineData(90, 120, false, 90L)] [InlineData(90, 120, true, 210L)]
+    [InlineData(null, null, false, null)]
+    [InlineData(0, 120, false, 120L)]
+    [InlineData(0, 120, true, 120L)]
+    [InlineData(90, null, true, 90L)]
+    [InlineData(90, 120, false, 90L)]
+    [InlineData(90, 120, true, 210L)]
     [InlineData(600000, 2147483647, true, 2148083647L)]
     public void Effective_time_preserves_raw_sources_and_handles_null_zero_addition_without_overflow(int? manual, int? steam, bool additive, long? expected)
     {

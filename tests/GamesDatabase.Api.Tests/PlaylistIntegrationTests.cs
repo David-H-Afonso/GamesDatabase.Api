@@ -283,7 +283,8 @@ public sealed class PlaylistIntegrationTests : IClassFixture<GamesDatabaseApiFac
         var status = (await statusResponse.Content.ReadFromJsonAsync<GameStatusDto>())!;
         var create = await client.PostAsJsonAsync("/api/playlists", new PlaylistCreateDto
         {
-            Name = "Guided automatic intake", IsAutomatic = true,
+            Name = "Guided automatic intake",
+            IsAutomatic = true,
             Rules = new PlaylistRulesDto { StatusIds = [status.Id], MinGrade = 90 }
         });
         create.EnsureSuccessStatusCode();
@@ -390,8 +391,11 @@ public sealed class PlaylistIntegrationTests : IClassFixture<GamesDatabaseApiFac
         var group = (await groupRequest.Content.ReadFromJsonAsync<PlaylistGroupDto>())!;
         var create = await owner.PostAsJsonAsync("/api/playlists", new PlaylistCreateDto
         {
-            Name = $"Duplicate fixture original {automatic}", Description = "Keep the description", IsAutomatic = automatic,
-            HeroUrl = "https://images.test/playlist.jpg", MaxLength = 3,
+            Name = $"Duplicate fixture original {automatic}",
+            Description = "Keep the description",
+            IsAutomatic = automatic,
+            HeroUrl = "https://images.test/playlist.jpg",
+            MaxLength = 3,
             Rules = new() { Search = $"fixture game {automatic}", OrderedGameIds = [existing.Id], ExcludedGameIds = [second.Id] }
         });
         create.EnsureSuccessStatusCode(); var source = (await create.Content.ReadFromJsonAsync<PlaylistDto>())!;

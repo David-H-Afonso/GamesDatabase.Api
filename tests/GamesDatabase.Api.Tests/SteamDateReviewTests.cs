@@ -42,7 +42,11 @@ public sealed class SteamDateReviewTests(GamesDatabaseApiFactory factory) : ICla
     }
 
     [Theory]
-    [InlineData("1970-01-01", null)] [InlineData("not-a-date", null)] [InlineData("2026-02-30", null)] [InlineData("2026-06-01", "2026-01-01")] [InlineData("2099-01-01", null)]
+    [InlineData("1970-01-01", null)]
+    [InlineData("not-a-date", null)]
+    [InlineData("2026-02-30", null)]
+    [InlineData("2026-06-01", "2026-01-01")]
+    [InlineData("2099-01-01", null)]
     public async Task Invalid_or_reversed_Steam_date_pairs_are_never_saved(string started, string? finished)
     {
         await using var scope = factory.Services.CreateAsyncScope(); var db = scope.ServiceProvider.GetRequiredService<GamesDbContext>(); var game = await Seed(db);

@@ -25,7 +25,8 @@ public sealed class MetadataAutofillMigrationTests
         async Task<string> Snapshot()
         {
             await using var command = connection.CreateCommand(); command.CommandText = "SELECT id,user_id,name,status_id,story,completion,grade,critic,critic_provider,comment,favorite,created_at,updated_at,modified_since_export FROM game ORDER BY id";
-            await using var reader = await command.ExecuteReaderAsync(); var rows = new List<object[]>(); while (await reader.ReadAsync()) { var values = new object[reader.FieldCount]; reader.GetValues(values); rows.Add(values); } return JsonSerializer.Serialize(rows);
+            await using var reader = await command.ExecuteReaderAsync(); var rows = new List<object[]>(); while (await reader.ReadAsync()) { var values = new object[reader.FieldCount]; reader.GetValues(values); rows.Add(values); }
+            return JsonSerializer.Serialize(rows);
         }
         var original = await Snapshot();
         var migrator = db.GetService<IMigrator>();

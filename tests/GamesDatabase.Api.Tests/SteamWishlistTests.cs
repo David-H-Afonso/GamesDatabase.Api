@@ -53,12 +53,18 @@ public sealed class SteamWishlistTests(GamesDatabaseApiFactory factory) : IClass
         var now = DateTime.UtcNow;
         var previous = new SteamWishlistBrowserObservation
         {
-            Status = "ok", FinalMinor = 299, Currency = "EUR", CheckedAt = now.AddMinutes(-20),
+            Status = "ok",
+            FinalMinor = 299,
+            Currency = "EUR",
+            CheckedAt = now.AddMinutes(-20),
             SourceUrl = "https://www.allkeyshop.com/blog/buy-portal-2/"
         };
         var saved = new SteamWishlistBrowserObservation
         {
-            Status = "unknown", Reason = "noExactMatch", CheckedAt = now.AddMinutes(-10), Previous = previous
+            Status = "unknown",
+            Reason = "noExactMatch",
+            CheckedAt = now.AddMinutes(-10),
+            Previous = previous
         };
         var jobId = Guid.NewGuid();
         await using (var scope = app.Services.CreateAsyncScope())
@@ -67,9 +73,15 @@ public sealed class SteamWishlistTests(GamesDatabaseApiFactory factory) : IClass
             var ownerId = await db.Users.Where(user => user.Username == "HouseholdUserA").Select(user => user.Id).SingleAsync();
             db.SteamWishlistAnalysisJobs.Add(new SteamWishlistAnalysisJob
             {
-                Id = jobId, UserId = ownerId, ActiveUserId = ownerId, ClientRequestId = Guid.NewGuid(),
-                RequestHash = new string('A', 64), Country = "ES", State = "waitingBrowser",
-                CreatedAt = now.AddMinutes(-30), UpdatedAt = now,
+                Id = jobId,
+                UserId = ownerId,
+                ActiveUserId = ownerId,
+                ClientRequestId = Guid.NewGuid(),
+                RequestHash = new string('A', 64),
+                Country = "ES",
+                State = "waitingBrowser",
+                CreatedAt = now.AddMinutes(-30),
+                UpdatedAt = now,
                 ItemsJson = System.Text.Json.JsonSerializer.Serialize(new[]
                 {
                     new SteamWishlistAnalysisItemDto
@@ -176,7 +188,8 @@ public sealed class SteamWishlistTests(GamesDatabaseApiFactory factory) : IClass
         const string endpoint = "/api/steam/wishlist";
         (await owner.PostAsJsonAsync($"{endpoint}/import", new SteamWishlistImportRequest
         {
-            Source = "steam-browser", Items = [new() { AppId = 620, Name = "Portal 2" }]
+            Source = "steam-browser",
+            Items = [new() { AppId = 620, Name = "Portal 2" }]
         })).EnsureSuccessStatusCode();
         const string review = $"{endpoint}/620/source-override";
         var found = new SteamWishlistSourceOverride("ES", "fitgirl", "found", "https://fitgirl-repacks.site/portal-2/");
@@ -200,7 +213,8 @@ public sealed class SteamWishlistTests(GamesDatabaseApiFactory factory) : IClass
         var date = DateTime.UtcNow.AddDays(-1);
         SteamWishlistImportRequest Backup(long amount, DateTime checkedAt) => new()
         {
-            Source = "steam-browser", AnalysisCountry = "ES",
+            Source = "steam-browser",
+            AnalysisCountry = "ES",
             Items = [new()
             {
                 AppId = 620, Name = "Portal 2", IsDlc = false,
@@ -238,7 +252,9 @@ public sealed class SteamWishlistTests(GamesDatabaseApiFactory factory) : IClass
         })).EnsureSuccessStatusCode();
         var started = await owner.PostAsJsonAsync("/api/steam/wishlist/analysis-jobs", new SteamWishlistAnalysisStartRequest
         {
-            ClientRequestId = Guid.NewGuid(), AppId = 400, BrowserSources = true
+            ClientRequestId = Guid.NewGuid(),
+            AppId = 400,
+            BrowserSources = true
         });
         Assert.Equal(HttpStatusCode.Accepted, started.StatusCode);
         var job = (await started.Content.ReadFromJsonAsync<SteamWishlistAnalysisJobDto>())!;
@@ -247,7 +263,8 @@ public sealed class SteamWishlistTests(GamesDatabaseApiFactory factory) : IClass
         Assert.Equal(HttpStatusCode.OK, (await owner.DeleteAsync($"/api/steam/wishlist/analysis-jobs/{job.Id}")).StatusCode);
         var missing = await owner.PostAsJsonAsync("/api/steam/wishlist/analysis-jobs", new SteamWishlistAnalysisStartRequest
         {
-            ClientRequestId = Guid.NewGuid(), AppId = 730
+            ClientRequestId = Guid.NewGuid(),
+            AppId = 730
         });
         Assert.Equal(HttpStatusCode.BadRequest, missing.StatusCode);
     }
@@ -348,7 +365,9 @@ public sealed class SteamWishlistTests(GamesDatabaseApiFactory factory) : IClass
         using var other = await ClientAsync("HouseholdUserB");
         var import = await owner.PostAsJsonAsync("/api/steam/wishlist/import", new SteamWishlistImportRequest
         {
-            Complete = true, Source = "steam-browser", Items = [new() { AppId = 620, Name = "Portal 2" }]
+            Complete = true,
+            Source = "steam-browser",
+            Items = [new() { AppId = 620, Name = "Portal 2" }]
         });
         Assert.Equal(HttpStatusCode.OK, import.StatusCode);
         Assert.Empty((await other.GetFromJsonAsync<List<SteamWishlistItemDto>>("/api/steam/wishlist"))!);
@@ -363,7 +382,8 @@ public sealed class SteamWishlistTests(GamesDatabaseApiFactory factory) : IClass
         using var client = await ClientAsync();
         var bad = await client.PostAsJsonAsync("/api/steam/wishlist/import", new SteamWishlistImportRequest
         {
-            Complete = true, Source = "steam-browser",
+            Complete = true,
+            Source = "steam-browser",
             Items = [new() { AppId = 620, Name = "Portal 2" }, new() { AppId = 620, Name = "Duplicate" }]
         });
         Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
@@ -375,7 +395,9 @@ public sealed class SteamWishlistTests(GamesDatabaseApiFactory factory) : IClass
         await db.SaveChangesAsync();
         var unlinked = await client.PostAsJsonAsync("/api/steam/wishlist/import", new SteamWishlistImportRequest
         {
-            Complete = true, Source = "steam-browser", Items = []
+            Complete = true,
+            Source = "steam-browser",
+            Items = []
         });
         Assert.Equal(HttpStatusCode.Conflict, unlinked.StatusCode);
         Assert.Contains("steamNotLinked", await unlinked.Content.ReadAsStringAsync());
@@ -501,7 +523,8 @@ public sealed class SteamWishlistTests(GamesDatabaseApiFactory factory) : IClass
         })).EnsureSuccessStatusCode();
         var started = await owner.PostAsJsonAsync(endpoint, new SteamWishlistAnalysisStartRequest
         {
-            ClientRequestId = Guid.NewGuid(), BrowserSources = true
+            ClientRequestId = Guid.NewGuid(),
+            BrowserSources = true
         });
         started.EnsureSuccessStatusCode();
         var job = (await started.Content.ReadFromJsonAsync<SteamWishlistAnalysisJobDto>())!;
@@ -532,7 +555,9 @@ public sealed class SteamWishlistTests(GamesDatabaseApiFactory factory) : IClass
 
         var refresh = await owner.PostAsJsonAsync(endpoint, new SteamWishlistAnalysisStartRequest
         {
-            ClientRequestId = Guid.NewGuid(), AppId = 620, BrowserSources = true
+            ClientRequestId = Guid.NewGuid(),
+            AppId = 620,
+            BrowserSources = true
         });
         refresh.EnsureSuccessStatusCode();
         var refreshJob = (await refresh.Content.ReadFromJsonAsync<SteamWishlistAnalysisJobDto>())!;
@@ -563,11 +588,13 @@ public sealed class SteamWishlistTests(GamesDatabaseApiFactory factory) : IClass
         using var worker = app.CreateClient();
         (await owner.PostAsJsonAsync("/api/steam/wishlist/import", new SteamWishlistImportRequest
         {
-            Source = "steam-browser", Items = [new() { AppId = 620, Name = "Portal 2" }]
+            Source = "steam-browser",
+            Items = [new() { AppId = 620, Name = "Portal 2" }]
         })).EnsureSuccessStatusCode();
         var started = await owner.PostAsJsonAsync("/api/steam/wishlist/analysis-jobs", new SteamWishlistAnalysisStartRequest
         {
-            ClientRequestId = Guid.NewGuid(), BrowserSources = true
+            ClientRequestId = Guid.NewGuid(),
+            BrowserSources = true
         });
         var job = (await started.Content.ReadFromJsonAsync<SteamWishlistAnalysisJobDto>())!;
         var path = $"/api/steam/wishlist/analysis-jobs/{job.Id}/browser";
@@ -603,11 +630,17 @@ public sealed class SteamWishlistTests(GamesDatabaseApiFactory factory) : IClass
         Assert.False(offer.Probe);
         Assert.Equal(HttpStatusCode.Conflict, (await Report(offer.Lease, new()
         {
-            Status = "ok", SourceUrl = "https://example.com/product", FinalMinor = 299, Currency = "EUR"
+            Status = "ok",
+            SourceUrl = "https://example.com/product",
+            FinalMinor = 299,
+            Currency = "EUR"
         })).StatusCode);
         Assert.Equal(HttpStatusCode.NoContent, (await Report(offer.Lease, new()
         {
-            Status = "ok", SourceUrl = "https://www.allkeyshop.com/blog/buy-portal-2/", FinalMinor = 299, Currency = "EUR"
+            Status = "ok",
+            SourceUrl = "https://www.allkeyshop.com/blog/buy-portal-2/",
+            FinalMinor = 299,
+            Currency = "EUR"
         })).StatusCode);
         var finished = await owner.GetFromJsonAsync<SteamWishlistAnalysisJobDto>($"/api/steam/wishlist/analysis-jobs/{job.Id}");
         Assert.Equal("completedPartial", finished!.State);
@@ -618,7 +651,8 @@ public sealed class SteamWishlistTests(GamesDatabaseApiFactory factory) : IClass
         Assert.Equal(HttpStatusCode.Gone, (await worker.PostAsync($"{path}/claim", null)).StatusCode);
         var next = await owner.PostAsJsonAsync("/api/steam/wishlist/analysis-jobs", new SteamWishlistAnalysisStartRequest
         {
-            ClientRequestId = Guid.NewGuid(), BrowserSources = true
+            ClientRequestId = Guid.NewGuid(),
+            BrowserSources = true
         });
         var nextJob = await next.Content.ReadFromJsonAsync<SteamWishlistAnalysisJobDto>();
         var akp = Assert.Single(nextJob!.Items).Sources!["akp"];
@@ -639,7 +673,8 @@ public sealed class SteamWishlistTests(GamesDatabaseApiFactory factory) : IClass
         using var browser = app.CreateClient();
         (await owner.PostAsJsonAsync("/api/steam/wishlist/import", new SteamWishlistImportRequest
         {
-            Source = "steam-browser", Items = [
+            Source = "steam-browser",
+            Items = [
                 new() { AppId = 620, Name = "Portal 2", Position = 1 },
                 new() { AppId = 440, Name = "Team Fortress 2", Position = 2 },
                 new() { AppId = 400, Name = "Portal", Position = 3 }
@@ -647,7 +682,9 @@ public sealed class SteamWishlistTests(GamesDatabaseApiFactory factory) : IClass
         })).EnsureSuccessStatusCode();
         var started = await owner.PostAsJsonAsync("/api/steam/wishlist/analysis-jobs", new SteamWishlistAnalysisStartRequest
         {
-            ClientRequestId = Guid.NewGuid(), BrowserSources = true, AppIds = [440, 620, 440]
+            ClientRequestId = Guid.NewGuid(),
+            BrowserSources = true,
+            AppIds = [440, 620, 440]
         });
         started.EnsureSuccessStatusCode();
         var job = (await started.Content.ReadFromJsonAsync<SteamWishlistAnalysisJobDto>())!;
@@ -672,11 +709,16 @@ public sealed class SteamWishlistTests(GamesDatabaseApiFactory factory) : IClass
         var reports = await Task.WhenAll(
             browser.PostAsJsonAsync($"{path}/report", new SteamWishlistBrowserReport(keyTask.Lease, new()
             {
-                Status = "ok", SourceUrl = "https://www.allkeyshop.com/blog/buy-portal-2/", FinalMinor = 299, Currency = "EUR"
+                Status = "ok",
+                SourceUrl = "https://www.allkeyshop.com/blog/buy-portal-2/",
+                FinalMinor = 299,
+                Currency = "EUR"
             })),
             browser.PostAsJsonAsync($"{path}/report", new SteamWishlistBrowserReport(listingTask.Lease, new()
             {
-                Status = "ok", SourceUrl = "https://fitgirl-repacks.site/portal-2/", Hypervisor = "standard"
+                Status = "ok",
+                SourceUrl = "https://fitgirl-repacks.site/portal-2/",
+                Hypervisor = "standard"
             })));
         Assert.All(reports, report => Assert.Equal(HttpStatusCode.NoContent, report.StatusCode));
         var updated = (await owner.GetFromJsonAsync<SteamWishlistAnalysisJobDto>($"/api/steam/wishlist/analysis-jobs/{job.Id}"))!;
@@ -686,7 +728,9 @@ public sealed class SteamWishlistTests(GamesDatabaseApiFactory factory) : IClass
         (await owner.DeleteAsync($"/api/steam/wishlist/analysis-jobs/{job.Id}")).EnsureSuccessStatusCode();
         var refresh = await owner.PostAsJsonAsync("/api/steam/wishlist/analysis-jobs", new SteamWishlistAnalysisStartRequest
         {
-            ClientRequestId = Guid.NewGuid(), BrowserSources = true, AppId = 620
+            ClientRequestId = Guid.NewGuid(),
+            BrowserSources = true,
+            AppId = 620
         });
         refresh.EnsureSuccessStatusCode();
         var refreshed = (await refresh.Content.ReadFromJsonAsync<SteamWishlistAnalysisJobDto>())!;

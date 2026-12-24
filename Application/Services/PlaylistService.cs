@@ -194,9 +194,17 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
         var sortOrder = await context.Playlists.Where(list => list.UserId == userId).MaxAsync(list => (int?)list.SortOrder) ?? 0;
         var copy = new Playlist
         {
-            Name = name, UserId = userId, GroupId = groupId, SortOrder = sortOrder + 1,
-            Description = source.Description, MaxLength = source.MaxLength, IsAutomatic = source.IsAutomatic,
-            RulesJson = source.RulesJson, HeroUrl = source.HeroUrl, CoverUrl = source.CoverUrl, LogoUrl = source.LogoUrl,
+            Name = name,
+            UserId = userId,
+            GroupId = groupId,
+            SortOrder = sortOrder + 1,
+            Description = source.Description,
+            MaxLength = source.MaxLength,
+            IsAutomatic = source.IsAutomatic,
+            RulesJson = source.RulesJson,
+            HeroUrl = source.HeroUrl,
+            CoverUrl = source.CoverUrl,
+            LogoUrl = source.LogoUrl,
             Items = source.IsAutomatic ? [] : source.Items.OrderBy(item => item.Position).ThenBy(item => item.Id)
                 .Select((item, position) => new PlaylistItem { GameId = item.GameId, Position = position }).ToList()
         };
@@ -708,7 +716,8 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
         var direction = descending ? SortDirection.Descending : SortDirection.Ascending;
         configuration.Sorting = fields.Select((sortField, index) => new ViewSort
         {
-            Field = sortField, Order = index + 1,
+            Field = sortField,
+            Order = index + 1,
             Direction = sortField == SortField.Name ? SortDirection.Ascending : direction
         }).ToList();
         return configuration;

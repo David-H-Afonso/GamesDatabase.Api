@@ -54,7 +54,8 @@ public sealed class GameViewPinTests(GamesDatabaseApiFactory factory) : IClassFi
     }
 
     [Theory]
-    [InlineData(0)] [InlineData(3)]
+    [InlineData(0)]
+    [InlineData(3)]
     public async Task Invalid_slot_is_rejected_without_writing(int slot)
     {
         var owner = await Owner(); Assert.Equal(HttpStatusCode.BadRequest, (await owner.Client.PostAsJsonAsync($"/api/gameviews/{owner.Ids[0]}/pin", new { pinned = true, slot })).StatusCode);

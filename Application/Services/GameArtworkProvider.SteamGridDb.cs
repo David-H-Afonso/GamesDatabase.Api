@@ -78,8 +78,12 @@ public sealed partial class GameArtworkProvider
                     .Take(ManualArtworkLimit).Select(candidate => new GameArtworkAsset
                     {
                         AssetId = (wordmark ? "wordmark-" : "") + candidate.Id.ToString(CultureInfo.InvariantCulture),
-                        Value = candidate.Url, Source = "steamgriddb", Url = selected.Identity.Url, SteamGridDbId = selected.Id,
-                        Width = candidate.Quality.Width, Height = candidate.Quality.Height
+                        Value = candidate.Url,
+                        Source = "steamgriddb",
+                        Url = selected.Identity.Url,
+                        SteamGridDbId = selected.Id,
+                        Width = candidate.Quality.Width,
+                        Height = candidate.Quality.Height
                     }).ToList();
                 return (role, options, options.FirstOrDefault()?.Value);
             }

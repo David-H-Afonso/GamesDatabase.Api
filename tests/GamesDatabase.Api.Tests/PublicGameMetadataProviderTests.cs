@@ -139,7 +139,8 @@ public sealed class PublicGameMetadataProviderTests
     public async Task Steam_search_encodes_literal_names_and_rejects_non_numeric_or_invalid_ids()
     {
         const string name = "O'Brien & appids=999";
-        using var http = new HttpClient(new Handler((request, _) => {
+        using var http = new HttpClient(new Handler((request, _) =>
+        {
             Assert.Equal("store.steampowered.com", request.RequestUri!.Host); Assert.Contains("term=" + Uri.EscapeDataString(name), request.RequestUri.OriginalString);
             return Task.FromResult(Json(new { items = new object[] { new { id = 100, name }, new { id = -1, name = "Negative" }, new { id = "sql", name = "Invalid" }, new { id = 0, name = "Zero" } } }));
         })); using var cache = new MemoryCache(new MemoryCacheOptions());
@@ -150,17 +151,23 @@ public sealed class PublicGameMetadataProviderTests
     public async Task Wikidata_uses_only_validated_entity_ids_and_keeps_ambiguous_or_low_precision_dates_absent()
     {
         var calls = 0;
-        using var http = new HttpClient(new Handler((request, _) => {
+        using var http = new HttpClient(new Handler((request, _) =>
+        {
             calls++;
             Assert.Equal("www.wikidata.org", request.RequestUri!.Host);
             var query = QueryHelpers.ParseQuery(request.RequestUri.Query);
             if (query["action"] == "wbsearchentities") return Task.FromResult(Json(new { search = new[] { new { id = "Q1", label = "Verified title" }, new { id = "Q2", label = "Q2" }, new { id = "Q3", label = "Another title" }, new { id = "Q1 } SERVICE <https://invalid.test> {", label = "Unsafe" } } }));
             if (query["props"] == "labels") return Task.FromResult(Json(new { entities = new Dictionary<string, object> { ["Q10"] = Entity("Studio A", []), ["Q11"] = Entity("Studio B", []) } }));
             Assert.Equal("Q1|Q2|Q3", query["ids"].ToString()); Assert.DoesNotContain("invalid.test", query["ids"].ToString());
-            return Task.FromResult(Json(new { entities = new Dictionary<string, object> {
-                ["Q1"] = Entity("Verified title", new() { ["P31"] = [Claim(Item("Q7889"))], ["P178"] = [Claim(Item("Q11")), Claim(Item("Q10"))], ["P577"] = [Claim(new { time = "+2024-02-29T00:00:00Z", precision = 11 }), Claim(new { time = "+2024-03-01T00:00:00Z", precision = 11 })] }),
-                ["Q2"] = Entity("Q2", new() { ["P31"] = [Claim(Item("Q7889"))], ["P577"] = [Claim(new { time = "+2024-01-01T00:00:00Z", precision = 9 })] }),
-                ["Q3"] = Entity("Another title", new() { ["P31"] = [Claim(Item("Q7889"))], ["P577"] = [Claim(new { time = "+2024-02-29T00:00:00Z", precision = 11 }), Claim(new { time = "+2024-01-01T00:00:00Z", precision = 9 })] }) } }));
+            return Task.FromResult(Json(new
+            {
+                entities = new Dictionary<string, object>
+                {
+                    ["Q1"] = Entity("Verified title", new() { ["P31"] = [Claim(Item("Q7889"))], ["P178"] = [Claim(Item("Q11")), Claim(Item("Q10"))], ["P577"] = [Claim(new { time = "+2024-02-29T00:00:00Z", precision = 11 }), Claim(new { time = "+2024-03-01T00:00:00Z", precision = 11 })] }),
+                    ["Q2"] = Entity("Q2", new() { ["P31"] = [Claim(Item("Q7889"))], ["P577"] = [Claim(new { time = "+2024-01-01T00:00:00Z", precision = 9 })] }),
+                    ["Q3"] = Entity("Another title", new() { ["P31"] = [Claim(Item("Q7889"))], ["P577"] = [Claim(new { time = "+2024-02-29T00:00:00Z", precision = 11 }), Claim(new { time = "+2024-01-01T00:00:00Z", precision = 9 })] })
+                }
+            }));
         })); using var cache = new MemoryCache(new MemoryCacheOptions());
         var results = await Provider(http, cache).WikidataAsync("Verified title", null, default);
         Assert.Equal(3, calls); Assert.Equal(2, results.Count); Assert.Equal("Studio A, Studio B", results[0].Fields["developer"]); Assert.DoesNotContain("released", results[0].Fields.Keys);
@@ -171,7 +178,8 @@ public sealed class PublicGameMetadataProviderTests
     public async Task Retry_after_respects_the_provider_host_and_expires_at_the_injected_clock()
     {
         var steamReads = 0; var wikiReads = 0; var clock = new Clock();
-        using var http = new HttpClient(new Handler((request, _) => {
+        using var http = new HttpClient(new Handler((request, _) =>
+        {
             if (request.RequestUri!.Host == "store.steampowered.com") { steamReads++; return Task.FromResult(new HttpResponseMessage((HttpStatusCode)429) { Headers = { RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromMinutes(2)) } }); }
             wikiReads++; return Task.FromResult(Json(new { search = Array.Empty<object>() }));
         })); using var cache = new MemoryCache(new MemoryCacheOptions()); var provider = Provider(http, cache, clock: clock);
@@ -186,7 +194,8 @@ public sealed class PublicGameMetadataProviderTests
     [InlineData(false)]
     public async Task Oversized_declared_or_streamed_JSON_is_rejected_before_parsing(bool declared)
     {
-        using var http = new HttpClient(new Handler((_, _) => {
+        using var http = new HttpClient(new Handler((_, _) =>
+        {
             var content = new StringContent(new string('x', 1_000_001)); if (!declared) content.Headers.ContentLength = null;
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
         })); using var cache = new MemoryCache(new MemoryCacheOptions());
@@ -197,7 +206,8 @@ public sealed class PublicGameMetadataProviderTests
     public async Task Punctuation_sensitive_search_uses_bounded_keyword_discovery_but_returns_the_full_canonical_identity()
     {
         var searches = new List<string>();
-        using var http = new HttpClient(new Handler((request, _) => {
+        using var http = new HttpClient(new Handler((request, _) =>
+        {
             var query = QueryHelpers.ParseQuery(request.RequestUri!.Query);
             if (query["action"] == "wbsearchentities")
             {
@@ -214,7 +224,8 @@ public sealed class PublicGameMetadataProviderTests
     [Fact]
     public async Task Explicit_Wikidata_id_does_not_depend_on_search_ranking_or_the_failing_SPARQL_endpoint()
     {
-        using var http = new HttpClient(new Handler((request, _) => {
+        using var http = new HttpClient(new Handler((request, _) =>
+        {
             Assert.Equal("www.wikidata.org", request.RequestUri!.Host);
             var query = QueryHelpers.ParseQuery(request.RequestUri.Query); Assert.Equal("wbgetentities", query["action"].ToString()); Assert.Equal("Q140140365", query["ids"].ToString());
             return Task.FromResult(Json(new { entities = new Dictionary<string, object> { ["Q140140365"] = new { labels = new { mul = new { value = "The Legend of Zelda: Ocarina of Time" } }, claims = new Dictionary<string, object[]> { ["P31"] = [Claim(Item("Q7889"))], ["P577"] = [Claim(new { time = "+2026-11-05T00:00:00Z", precision = 11 })] } } } }));
@@ -238,12 +249,18 @@ public sealed class PublicGameMetadataProviderTests
     [Fact]
     public async Task A_published_full_brand_alias_resolves_Wolverine_without_matching_the_unrelated_podcast()
     {
-        using var http = new HttpClient(new Handler((request, _) => {
+        using var http = new HttpClient(new Handler((request, _) =>
+        {
             var query = QueryHelpers.ParseQuery(request.RequestUri!.Query);
             if (query["action"] == "wbsearchentities") return Task.FromResult(Json(new { search = new[] { new { id = "Q108479474", label = "Wolverine" }, new { id = "Q48742103", label = "Wolverine: The Long Night" } } }));
-            return Task.FromResult(Json(new { entities = new Dictionary<string, object> {
-                ["Q108479474"] = new { labels = new { en = new { value = "Wolverine" } }, aliases = new { mul = new[] { new { value = "Marvel's Wolverine" }, new { value = "Marvels Wolverine" } } }, claims = new Dictionary<string, object[]> { ["P31"] = [Claim(Item("Q7889"))], ["P577"] = [Claim(new { time = "+2026-09-15T00:00:00Z", precision = 11 })] } },
-                ["Q48742103"] = Entity("Wolverine: The Long Night", new() { ["P31"] = [Claim(Item("Q24634210"))] }) } }));
+            return Task.FromResult(Json(new
+            {
+                entities = new Dictionary<string, object>
+                {
+                    ["Q108479474"] = new { labels = new { en = new { value = "Wolverine" } }, aliases = new { mul = new[] { new { value = "Marvel's Wolverine" }, new { value = "Marvels Wolverine" } } }, claims = new Dictionary<string, object[]> { ["P31"] = [Claim(Item("Q7889"))], ["P577"] = [Claim(new { time = "+2026-09-15T00:00:00Z", precision = 11 })] } },
+                    ["Q48742103"] = Entity("Wolverine: The Long Night", new() { ["P31"] = [Claim(Item("Q24634210"))] })
+                }
+            }));
         })); using var cache = new MemoryCache(new MemoryCacheOptions());
         var result = Assert.Single(await Provider(http, cache).WikidataAsync("Marvel’s Wolverine", null, default));
         Assert.Equal("Marvel's Wolverine", result.Identity.Name); Assert.Equal("Q108479474", result.Identity.WikidataId); Assert.Equal(2026, result.Identity.ReleaseYear);
@@ -252,7 +269,8 @@ public sealed class PublicGameMetadataProviderTests
     [Fact]
     public async Task Direct_entity_JSON_keeps_bounded_video_game_subclass_support_without_SPARQL()
     {
-        using var http = new HttpClient(new Handler((request, _) => {
+        using var http = new HttpClient(new Handler((request, _) =>
+        {
             var query = QueryHelpers.ParseQuery(request.RequestUri!.Query); Assert.Equal("www.wikidata.org", request.RequestUri.Host);
             if (query["action"] == "wbsearchentities") return Task.FromResult(Json(new { search = new[] { new { id = "Q12345", label = "Verified subtype game" } } }));
             if (query["props"] == "claims") { Assert.Equal("Q90000", query["ids"].ToString()); return Task.FromResult(Json(new { entities = new Dictionary<string, object> { ["Q90000"] = Entity("Fixture video game subtype", new() { ["P279"] = [Claim(Item("Q7889"))] }) } })); }

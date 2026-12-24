@@ -14,7 +14,10 @@ namespace GamesDatabase.Api.Tests;
 public sealed class DatabaseBusyResponseTests
 {
     [Theory]
-    [InlineData(5, false)] [InlineData(5, true)] [InlineData(6, false)] [InlineData(6, true)]
+    [InlineData(5, false)]
+    [InlineData(5, true)]
+    [InlineData(6, false)]
+    [InlineData(6, true)]
     public async Task Busy_locks_are_retryable_503_not_invalid_data_400_and_never_expose_internal_details(int code, bool wrapped)
     {
         var databaseError = new SqliteException("PRIVATE_FIXTURE_DB_PATH_AND_SQL", code);

@@ -40,8 +40,13 @@ public sealed class PlatformLogoReadTests(GamesDatabaseApiFactory factory) : ICl
             var withUrl = new GamePlatform { UserId = seed.UserId, Name = "Url logo", Logo = UrlLogo };
             var games = Enumerable.Range(1, GameCount).Select(index => new Game
             {
-                UserId = seed.UserId, Status = status, Name = $"Logo fixture {index:00}", Grade = index, Finished = "2024-05-01",
-                Platform = index % 4 == 0 ? withUrl : withData, Developer = "Logo studio"
+                UserId = seed.UserId,
+                Status = status,
+                Name = $"Logo fixture {index:00}",
+                Grade = index,
+                Finished = "2024-05-01",
+                Platform = index % 4 == 0 ? withUrl : withData,
+                Developer = "Logo studio"
             }).ToList();
             var list = new Playlist { UserId = seed.UserId, Name = "Manual logos" };
             list.Items = games.Select((game, position) => new PlaylistItem { Game = game, Position = position }).ToList();

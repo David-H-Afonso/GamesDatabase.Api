@@ -190,22 +190,34 @@ public class SteamProfileService : ISteamProfileService
                 (!set.Archived || rows.Any(achievement => achievement.GroupId == set.GroupId && achievement.Achieved)))
                 .Select(set => new SteamAchievementSetDto
                 {
-                    GroupId = set.GroupId, DisplayName = set.DisplayName, DlcAppId = set.DlcAppId,
-                    Archived = set.Archived, IsAchievable = set.IsAchievable, IsCompleted = set.IsCompleted,
+                    GroupId = set.GroupId,
+                    DisplayName = set.DisplayName,
+                    DlcAppId = set.DlcAppId,
+                    Archived = set.Archived,
+                    IsAchievable = set.IsAchievable,
+                    IsCompleted = set.IsCompleted,
                     CompletedAt = set.CompletedAt.HasValue && SteamDateEvidence.IsPlausible(set.CompletedAt.Value) ? SteamDateEvidence.Utc(set.CompletedAt.Value) : null,
                     TotalAchievements = set.Archived ? rows.Count(achievement => achievement.GroupId == set.GroupId) : required.Count(achievement => achievement.GroupId == set.GroupId),
                     UnlockedAchievements = (set.Archived ? rows : required).Count(achievement => achievement.GroupId == set.GroupId && achievement.Achieved)
                 }).ToList(),
             Achievements = visible.Select(achievement => new SteamAchievementDto
             {
-                Id = achievement.Id, SteamAppId = achievement.SteamAppId, ApiName = achievement.ApiName,
-                DisplayName = achievement.DisplayName, Description = achievement.Description,
+                Id = achievement.Id,
+                SteamAppId = achievement.SteamAppId,
+                ApiName = achievement.ApiName,
+                DisplayName = achievement.DisplayName,
+                Description = achievement.Description,
                 Achieved = achievement.Achieved,
                 UnlockTime = achievement.UnlockTime.HasValue && SteamDateEvidence.IsPlausible(achievement.UnlockTime.Value) ? SteamDateEvidence.Utc(achievement.UnlockTime.Value) : null,
-                IconUrl = achievement.IconUrl, IconGrayUrl = achievement.IconGrayUrl, Hidden = achievement.Hidden,
-                GroupId = achievement.GroupId, Archived = achievement.Archived || (setMap.TryGetValue(achievement.GroupId, out var set) && set.Archived),
-                GlobalPercent = achievement.GlobalPercent, ProgressCurrent = achievement.ProgressCurrent,
-                ProgressMin = achievement.ProgressMin, ProgressMax = achievement.ProgressMax
+                IconUrl = achievement.IconUrl,
+                IconGrayUrl = achievement.IconGrayUrl,
+                Hidden = achievement.Hidden,
+                GroupId = achievement.GroupId,
+                Archived = achievement.Archived || (setMap.TryGetValue(achievement.GroupId, out var set) && set.Archived),
+                GlobalPercent = achievement.GlobalPercent,
+                ProgressCurrent = achievement.ProgressCurrent,
+                ProgressMin = achievement.ProgressMin,
+                ProgressMax = achievement.ProgressMax
             }).ToList()
         };
     }

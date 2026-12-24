@@ -89,10 +89,19 @@ internal sealed class FitGirlCatalogFixture : IDisposable
         var with = rows.Count(row => row.Hypervisor == "Sí");
         File.WriteAllText(Path.Combine(DirectoryPath, "status.json"), JsonSerializer.Serialize(new
         {
-            run_id = ++run, generado = now, estado = "ok", inicio = now.AddHours(-1), fin = now,
-            ultimo_exito_completo = now, hypervisor_lista_disponible = true, hypervisor_lista_count = with,
-            errores = Array.Empty<string>(), hypervisor_si = with, hypervisor_no = rows.Length - with,
-            hypervisor_desconocido = 0, juegos_activos = rows.Length
+            run_id = ++run,
+            generado = now,
+            estado = "ok",
+            inicio = now.AddHours(-1),
+            fin = now,
+            ultimo_exito_completo = now,
+            hypervisor_lista_disponible = true,
+            hypervisor_lista_count = with,
+            errores = Array.Empty<string>(),
+            hypervisor_si = with,
+            hypervisor_no = rows.Length - with,
+            hypervisor_desconocido = 0,
+            juegos_activos = rows.Length
         }));
         var details = JsonSerializer.Serialize(new
         {

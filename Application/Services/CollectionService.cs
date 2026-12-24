@@ -287,13 +287,21 @@ public sealed class CollectionService(GamesDbContext context, IGameService gameS
         var tracked = games.Where(game => game.SteamAchievementsTotal > 0).ToList();
         return new()
         {
-            TotalGames = games.Count, EffectiveMinutes = games.Sum(game => (long)(EffectiveMinutes(game) ?? 0)),
+            TotalGames = games.Count,
+            EffectiveMinutes = games.Sum(game => (long)(EffectiveMinutes(game) ?? 0)),
             SteamMinutes = games.Where(game => game.SteamAppId.HasValue).Sum(game => (long)(game.SteamPlaytimeForever ?? 0)),
-            ManualMinutes = games.Sum(game => (long)(game.ManualPlaytimeMinutes ?? 0)), TimedGames = games.Count(game => EffectiveMinutes(game).HasValue), MissingTimeGames = games.Count(game => !EffectiveMinutes(game).HasValue),
-            CompletedGames = games.Count(game => game.IsCompleted), FullyCompletedGames = games.Count(game => game.IsFullyCompleted),
+            ManualMinutes = games.Sum(game => (long)(game.ManualPlaytimeMinutes ?? 0)),
+            TimedGames = games.Count(game => EffectiveMinutes(game).HasValue),
+            MissingTimeGames = games.Count(game => !EffectiveMinutes(game).HasValue),
+            CompletedGames = games.Count(game => game.IsCompleted),
+            FullyCompletedGames = games.Count(game => game.IsFullyCompleted),
             ClosureGames = closureGames,
-            MissingFinishGames = games.Count(game => game.IsCompleted && IsoDate(game.Finished) is null), MissingStoryGames = games.Count(game => !game.Story.HasValue),
-            AchievementsUnlocked = tracked.Sum(game => game.SteamAchievementsUnlocked), AchievementsTotal = tracked.Sum(game => game.SteamAchievementsTotal), AchievementGames = tracked.Count, UnknownAchievementDates = unknownAchievementDates
+            MissingFinishGames = games.Count(game => game.IsCompleted && IsoDate(game.Finished) is null),
+            MissingStoryGames = games.Count(game => !game.Story.HasValue),
+            AchievementsUnlocked = tracked.Sum(game => game.SteamAchievementsUnlocked),
+            AchievementsTotal = tracked.Sum(game => game.SteamAchievementsTotal),
+            AchievementGames = tracked.Count,
+            UnknownAchievementDates = unknownAchievementDates
         };
     }
 
@@ -302,10 +310,16 @@ public sealed class CollectionService(GamesDbContext context, IGameService gameS
     {
         var entities = await context.Games.AsNoTracking().Where(game => game.UserId == userId).Select(game => new Game
         {
-            Id = game.Id, SteamAppId = game.SteamAppId, SteamPlaytimeForever = game.SteamPlaytimeForever,
-            ManualPlaytimeMinutes = game.ManualPlaytimeMinutes, ManualPlaytimeIsAdditive = game.ManualPlaytimeIsAdditive,
-            IsManuallyCompleted = game.IsManuallyCompleted, ManualCompletion = game.ManualCompletion,
-            SteamCompletionPreserved = game.SteamCompletionPreserved, Story = game.Story, Finished = game.Finished
+            Id = game.Id,
+            SteamAppId = game.SteamAppId,
+            SteamPlaytimeForever = game.SteamPlaytimeForever,
+            ManualPlaytimeMinutes = game.ManualPlaytimeMinutes,
+            ManualPlaytimeIsAdditive = game.ManualPlaytimeIsAdditive,
+            IsManuallyCompleted = game.IsManuallyCompleted,
+            ManualCompletion = game.ManualCompletion,
+            SteamCompletionPreserved = game.SteamCompletionPreserved,
+            Story = game.Story,
+            Finished = game.Finished
         }).ToListAsync();
         var replayFinishes = (await context.Set<GameReplay>().AsNoTracking().Where(replay => replay.Game.UserId == userId && replay.Finished != null)
             .Select(replay => new { replay.GameId, replay.Finished }).ToListAsync()).ToLookup(replay => replay.GameId);
@@ -334,7 +348,10 @@ public sealed class CollectionService(GamesDbContext context, IGameService gameS
         var mapped = games.ToDictionary(game => game.Id);
         return new()
         {
-            Year = year, Month = month, DateKind = dateKind, Years = years,
+            Year = year,
+            Month = month,
+            DateKind = dateKind,
+            Years = years,
             Totals = Totals(data.Games, Closures(data.Entities), unlocks.Count - dated.Count),
             ByStatus = data.Entities.GroupBy(game => game.StatusId).Select(group => new CollectionStatusCountDto(group.Key, group.First().Status.Name, group.First().Status.Color, group.Count())).OrderByDescending(value => value.Count).ToList(),
             Months = Enumerable.Range(1, 12).Select(value =>
@@ -342,7 +359,12 @@ public sealed class CollectionService(GamesDbContext context, IGameService gameS
                 var matching = allRecords.Where(record => record.Date.StartsWith(Period(year, value), StringComparison.Ordinal)).ToList();
                 return new CollectionMonthDto(value, matching.Count, matching.Select(record => record.Game.Id).Distinct().Count(), matching.Count(record => record.Source == "game"), matching.Count(record => record.Source == "replay"), dated.Count(unlock => unlock.UnlockTime!.Value.Year == year && unlock.UnlockTime.Value.Month == value), Best(matching).FirstOrDefault()?.Game);
             }).ToList(),
-            Records = records, DistinctGames = best.Count, MainRecords = records.Count(record => record.Source == "game"), ReplayRecords = records.Count(record => record.Source == "replay"), RatedGames = rated.Count, Average = rated.Count == 0 ? null : rated.Average(record => record.Grade!.Value),
+            Records = records,
+            DistinctGames = best.Count,
+            MainRecords = records.Count(record => record.Source == "game"),
+            ReplayRecords = records.Count(record => record.Source == "replay"),
+            RatedGames = rated.Count,
+            Average = rated.Count == 0 ? null : rated.Average(record => record.Grade!.Value),
             Ranking = allRanking ? games.Where(game => game.Grade.HasValue).OrderByDescending(game => game.Grade).ThenBy(game => game.Name, StringComparer.OrdinalIgnoreCase).Select(game => new CollectionActivityDto("game-" + game.Id, "game", game.Id, game, IsoDate(game.Finished) ?? "", game.Grade, "game")).ToList() : rated,
             DatedUnlocks = periodUnlocks.Count,
             UnlocksByGame = periodUnlocks.GroupBy(value => value.GameId).Where(group => mapped.ContainsKey(group.Key)).Select(group => new CollectionUnlockGameDto(mapped[group.Key], group.Count())).OrderByDescending(value => value.Count).ThenBy(value => value.Game.Name, StringComparer.OrdinalIgnoreCase).ToList(),

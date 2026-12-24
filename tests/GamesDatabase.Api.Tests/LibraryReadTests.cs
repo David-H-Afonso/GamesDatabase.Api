@@ -77,7 +77,9 @@ public sealed class LibraryReadTests(GamesDatabaseApiFactory factory) : IClassFi
         if (await db.Games.AnyAsync(game => game.UserId == seed.UserId && game.Name == "Fresh fixture")) return;
         db.Games.AddRange(Enumerable.Range(1, GameCount).Select(index => new Game
         {
-            UserId = seed.UserId, StatusId = seed.StatusId, Name = $"Slow fixture {index}"
+            UserId = seed.UserId,
+            StatusId = seed.StatusId,
+            Name = $"Slow fixture {index}"
         }));
         db.Games.Add(new Game { UserId = seed.UserId, StatusId = seed.StatusId, Name = "Fresh fixture" });
         await db.SaveChangesAsync();

@@ -94,8 +94,11 @@ public sealed class MetadataEditionIntegrationTests(GamesDatabaseApiFactory fact
     private static PublicGameMetadata Deku(string name, int year, params string[] platforms) => new()
     {
         Identity = new() { Source = "dekudeals", Name = name, DekuDealsSlug = "verified-edition", Url = "https://www.dekudeals.com/items/verified-edition", ReleaseYear = year, Platforms = platforms.ToList() },
-        Fields = new() { ["released"] = $"{year}-11-05", ["critic"] = 95, ["story"] = 20, ["completion"] = 28 }, SourceHours = new() { ["story"] = 20, ["completion"] = 28 },
-        CriticProvider = "Metacritic", CriticUrl = "https://www.metacritic.com/game/verified-edition/", CriticScope = "listed-platform"
+        Fields = new() { ["released"] = $"{year}-11-05", ["critic"] = 95, ["story"] = 20, ["completion"] = 28 },
+        SourceHours = new() { ["story"] = 20, ["completion"] = 28 },
+        CriticProvider = "Metacritic",
+        CriticUrl = "https://www.metacritic.com/game/verified-edition/",
+        CriticScope = "listed-platform"
     };
     private Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<Program> Host(Facts facts, Supplemental deku, Artwork artwork) => factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
     {

@@ -69,10 +69,16 @@ public class SteamSyncService : ISteamSyncService
         var result = new SteamSyncResult { Success = true, TotalGames = gameIds.Count };
         void Report(string? name = null, SteamSyncIssueDto? issue = null) => onProgress?.Invoke(new SteamSyncProgress
         {
-            TotalGames = result.TotalGames, ProcessedGames = result.ProcessedGames,
-            GamesUpdated = result.GamesUpdated, AchievementsUpdated = result.AchievementsUpdated,
-            FailedGames = result.FailedGames, WarningCount = result.WarningCount, InfoCount = result.InfoCount,
-            ReasonCounts = new Dictionary<string, int>(result.ReasonCounts), CurrentGameName = name, Issue = issue
+            TotalGames = result.TotalGames,
+            ProcessedGames = result.ProcessedGames,
+            GamesUpdated = result.GamesUpdated,
+            AchievementsUpdated = result.AchievementsUpdated,
+            FailedGames = result.FailedGames,
+            WarningCount = result.WarningCount,
+            InfoCount = result.InfoCount,
+            ReasonCounts = new Dictionary<string, int>(result.ReasonCounts),
+            CurrentGameName = name,
+            Issue = issue
         });
         SteamSyncIssueDto Record(Game game, string code)
         {

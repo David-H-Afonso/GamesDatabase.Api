@@ -41,7 +41,8 @@ public sealed class OwnedBackupAccessTests(GamesDatabaseApiFactory factory) : IC
         {
             builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["NetworkSync:Enabled"] = "true", ["NetworkSync:NetworkPath"] = fixture.Root
+                ["NetworkSync:Enabled"] = "true",
+                ["NetworkSync:NetworkPath"] = fixture.Root
             }));
             builder.ConfigureTestServices(services =>
             {
@@ -123,8 +124,12 @@ public sealed class OwnedBackupAccessTests(GamesDatabaseApiFactory factory) : IC
             var db = scope.ServiceProvider.GetRequiredService<GamesDbContext>(); var original = await db.Games.SingleAsync(game => game.Id == owner.GameId);
             var additions = Enumerable.Range(1, 88).Select(index => new Game
             {
-                UserId = owner.Id, StatusId = original.StatusId, Name = index == 88 ? owner.Name : $"{owner.Name}_{index:D2}",
-                Comment = $"EDITION_{index}", Grade = index == 88 ? 42 : 75, ManualPlaytimeMinutes = index == 88 ? 246 : 60,
+                UserId = owner.Id,
+                StatusId = original.StatusId,
+                Name = index == 88 ? owner.Name : $"{owner.Name}_{index:D2}",
+                Comment = $"EDITION_{index}",
+                Grade = index == 88 ? 42 : 75,
+                ManualPlaytimeMinutes = index == 88 ? 246 : 60,
                 Cover = index == 88 ? "https://images.backup-fixture.invalid/other-edition.png" : null
             }).ToArray();
             db.Games.AddRange(additions);
