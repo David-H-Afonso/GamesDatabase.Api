@@ -11,6 +11,8 @@ public interface IGameImportExportService
     Task<DatabaseDuplicatesResult> AnalyzeDuplicateGamesAsync(int userId);
     Task<byte[]> ExportFullDatabaseAsync(int userId);
     Task<object> ImportFullDatabaseAsync(Stream csvStream, int userId);
+    List<FullExportModel> ReadCopy(byte[] file);
+    Task<GamesDatabase.Api.Application.Services.Backup.FullCopy> ExportFullCopyAsync(int userId);
     Task<byte[]> SelectiveExportGamesAsync(SelectiveExportRequest request, int userId);
     Task<SelectiveImportResult> SelectiveImportGamesAsync(Stream? csvFileStream, string? csvText, string? configJson, int userId);
     void ClearImageCache(string networkSyncPath);

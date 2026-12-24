@@ -81,7 +81,7 @@ public sealed class OwnedBackupAccessTests(GamesDatabaseApiFactory factory) : IC
         using (var edited = new MultipartFormDataContent())
         {
             edited.Add(new StringContent(csv.Replace("A_PRIVATE_NOTE", "A_EDITED_NOTE", StringComparison.Ordinal)), "csvFile", "owned-backup.csv");
-            Assert.Equal(HttpStatusCode.BadRequest, (await owner.Client.PostAsync("/api/DataExport/full", edited)).StatusCode); Assert.Equal("A_PRIVATE_NOTE", (await Game(owner))!.Comment);
+            Assert.Equal(HttpStatusCode.BadRequest, (await owner.Client.PostImportAsync("/api/DataExport/full", edited)).StatusCode); Assert.Equal("A_PRIVATE_NOTE", (await Game(owner))!.Comment);
         }
         using (var scope = fixture.Host.Services.CreateScope())
         {
@@ -89,7 +89,7 @@ public sealed class OwnedBackupAccessTests(GamesDatabaseApiFactory factory) : IC
             (await db.Games.FindAsync(owner.GameId))!.Comment = "A_UPDATED_NOTE"; await db.SaveChangesAsync();
         }
         using var form = new MultipartFormDataContent(); form.Add(new StringContent(csv), "csvFile", "owned-backup.csv");
-        (await owner.Client.PostAsync("/api/DataExport/full", form)).EnsureSuccessStatusCode(); Assert.Equal("A_PRIVATE_NOTE", (await Game(owner))!.Comment);
+        (await owner.Client.PostImportAsync("/api/DataExport/full", form)).EnsureSuccessStatusCode(); Assert.Equal("A_PRIVATE_NOTE", (await Game(owner))!.Comment);
         var after = (await Game(foreign))!; Assert.Equal(before.Comment, after.Comment); Assert.Equal(before.UpdatedAt, after.UpdatedAt); Assert.Equal(before.Cover, after.Cover);
     }
 

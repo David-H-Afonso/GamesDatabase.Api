@@ -51,7 +51,9 @@ public class ZipExportService : IZipExportService
 
         // Generate the owner-scoped CSV directly. Neither the incoming credential
         // nor request Host/forwarded headers is ever used for an outbound request.
-        var csvBytes = await _importExportService.ExportFullDatabaseAsync(userId.Value);
+        var copy = await _importExportService.ExportFullCopyAsync(userId.Value);
+            stats.OmittedRows = copy.Omitted;
+            var csvBytes = copy.Content;
         var csvContent = Encoding.UTF8.GetString(csvBytes);
 
         // 2. Parse CSV

@@ -40,14 +40,14 @@ internal static class AccountSnapshot
     private static readonly string[] AccountPreferences = [nameof(User.UseScoreColors), nameof(User.ScoreProvider), nameof(User.ShowPriceComparisonIcon), nameof(User.TutorialEnabled), nameof(User.PreferredLanguage)];
     private static readonly string[] AccountSteamLink = [nameof(User.SteamId), nameof(User.SteamNickname), nameof(User.SteamAvatarUrl), nameof(User.SteamLinkedAt)];
 
-    private static IEnumerable<IProperty> Columns(IEntityType entity) => entity.GetProperties().Where(property =>
+    internal static IEnumerable<IProperty> Columns(IEntityType entity) => entity.GetProperties().Where(property =>
         property.PropertyInfo is not null
         && property.Name is not ("UserId" or nameof(Game.ModifiedSinceExport) or nameof(Game.CreationRequestId) or nameof(Game.CreationRequestHash))
         && (entity.ClrType != typeof(User) || property.Name == "Id" || AccountPreferences.Contains(property.Name) || AccountSteamLink.Contains(property.Name)));
 
     private static IEntityType? Parent(IProperty property) => property.GetContainingForeignKeys().FirstOrDefault()?.PrincipalEntityType;
 
-    public static async Task<List<FullExportModel>> ExportAsync(GamesDbContext db, int userId, CancellationToken token)
+    public static async Task<List<FullExportModel>> ExportAsync(GamesDbContext db, int userId, CancellationToken token, List<string>? omitted = null)
     {
         var rows = new List<FullExportModel>();
         var exported = new Dictionary<Type, HashSet<int>>();
@@ -58,7 +58,7 @@ internal static class AccountSnapshot
             foreach (var item in await OwnedAsync(db, table, userId, tracked: false, token))
             {
                 var values = new Dictionary<string, object?>();
-                var orphan = false;
+                string? orphan = null;
                 foreach (var property in Columns(entity))
                 {
                     var value = property.PropertyInfo!.GetValue(item);
@@ -66,11 +66,15 @@ internal static class AccountSnapshot
                     if (value is int id && Parent(property) is { } parent && parent.ClrType != typeof(User) && !exported[parent.ClrType].Contains(id))
                     {
                         if (property.IsNullable) value = null;
-                        else orphan = true;
+                        else orphan = $"{parent.ClrType.Name} #{id}";
                     }
                     values[property.Name] = value;
                 }
-                if (orphan) continue;
+                if (orphan is not null)
+                {
+                    omitted?.Add(Describe(table, values, orphan));
+                    continue;
+                }
                 if (values.TryGetValue("Id", out var own) && own is int key) ids.Add(key);
                 rows.Add(new() { Type = RowType, Name = table.Name, DataJson = JsonSerializer.Serialize(values) });
             }
@@ -78,7 +82,14 @@ internal static class AccountSnapshot
         return rows;
     }
 
-    private static Task<List<object>> OwnedAsync(GamesDbContext db, Type table, int userId, bool tracked, CancellationToken token)
+    private static string Describe(Type table, Dictionary<string, object?> values, string missing)
+    {
+        var label = values.GetValueOrDefault("Name") ?? values.GetValueOrDefault("GameName");
+        var id = values.TryGetValue("Id", out var own) ? $" #{own}" : "";
+        return $"{table.Name}{id}{(label is null ? "" : $" \"{label}\"")}: refers to missing {missing}";
+    }
+
+    internal static Task<List<object>> OwnedAsync(GamesDbContext db, Type table, int userId, bool tracked, CancellationToken token)
     {
         if (table == typeof(User)) return ListAsync(db.Users.Where(user => user.Id == userId), tracked, token);
         if (table == typeof(GamePlayWithMapping)) return ListAsync(db.GamePlayWithMappings.Where(row => row.Game.UserId == userId).OrderBy(row => row.GameId).ThenBy(row => row.PlayWithId), tracked, token);

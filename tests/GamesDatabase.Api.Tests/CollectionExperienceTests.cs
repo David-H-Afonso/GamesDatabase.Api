@@ -262,7 +262,7 @@ public sealed class CollectionExperienceTests(GamesDatabaseApiFactory factory) :
         });
         var csv = "Type,Name,CollectionPreferencesJson\nCollectionPreferences,Invalid archive,\"" + archive.Replace("\"", "\"\"") + "\"\n";
         using var form = new MultipartFormDataContent(); form.Add(new StringContent(csv, System.Text.Encoding.UTF8, "text/csv"), "csvFile", "invalid-preferences.csv");
-        var response = await client.PostAsync("/api/DataExport/full", form); response.EnsureSuccessStatusCode();
+        var response = await client.PostImportAsync("/api/DataExport/full", form); response.EnsureSuccessStatusCode();
         using var result = JsonDocument.Parse(await response.Content.ReadAsStringAsync()); Assert.False(result.RootElement.GetProperty("collectionPreferences").GetProperty("restored").GetBoolean());
         Assert.Single(result.RootElement.GetProperty("errors").EnumerateArray());
         var after = (await client.GetFromJsonAsync<HomeConfigDto>("/api/home/config"))!;
@@ -282,7 +282,7 @@ public sealed class CollectionExperienceTests(GamesDatabaseApiFactory factory) :
         var exported = await client.GetAsync("/api/DataExport/full"); exported.EnsureSuccessStatusCode(); var csv = await exported.Content.ReadAsStringAsync();
         Assert.Contains("CollectionPreferences", csv); Assert.Contains("Explicit studio", csv);
         using var form = new MultipartFormDataContent(); form.Add(new StringContent(csv, System.Text.Encoding.UTF8, "text/csv"), "csvFile", "collection-backup.csv");
-        var imported = await other.PostAsync("/api/DataExport/full", form); imported.EnsureSuccessStatusCode();
+        var imported = await other.PostImportAsync("/api/DataExport/full", form); imported.EnsureSuccessStatusCode();
         using var response = JsonDocument.Parse(await imported.Content.ReadAsStringAsync()); Assert.True(response.RootElement.GetProperty("collectionPreferences").GetProperty("restored").GetBoolean());
         var restored = (await other.GetFromJsonAsync<HomeConfigDto>("/api/home/config"))!;
         var row = Assert.Single(restored.Rows); Assert.Equal("Archived home row", row.Title);

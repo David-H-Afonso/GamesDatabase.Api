@@ -111,7 +111,7 @@ public sealed class FullBackupRoundTripTests : IAsyncLifetime
     private static async Task<HttpResponseMessage> ImportAsync(HttpClient client, byte[] file)
     {
         using var form = new MultipartFormDataContent { { new ByteArrayContent(file), "csvFile", "copy.csv" } };
-        return await client.PostAsync("/api/DataExport/full", form);
+        return await client.PostImportAsync("/api/DataExport/full", form);
     }
 
     [Fact]

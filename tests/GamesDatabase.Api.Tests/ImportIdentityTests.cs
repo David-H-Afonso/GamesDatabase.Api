@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using GamesDatabase.Api.Domain.Entities;
@@ -97,8 +98,16 @@ public sealed class ImportIdentityTests : IDisposable
         var client = await ClientAsync("HouseholdUserA");
         var csv = "Type,Name,Status\n" + string.Concat(Enumerable.Range(1, 40).Select(index => $"Game,Race {index},Backlog A\n"));
 
-        await Task.WhenAll(ImportFullAsync(client, csv), ImportFullAsync(client, csv));
+        async Task<HttpStatusCode> ImportAsync()
+        {
+            using var form = new MultipartFormDataContent { { new StringContent(csv, System.Text.Encoding.UTF8, "text/csv"), "csvFile", "library.csv" } };
+            return (await client.PostImportAsync("/api/DataExport/full", form)).StatusCode;
+        }
+        var answers = await Task.WhenAll(ImportAsync(), ImportAsync());
 
+        // The second may find the library changed under its summary; it never writes the games again.
+        Assert.Contains(HttpStatusCode.OK, answers);
+        Assert.All(answers, answer => Assert.Contains(answer, new[] { HttpStatusCode.OK, HttpStatusCode.Conflict }));
         Assert.Equal(41, await CountAsync("HouseholdUserA"));
     }
 
@@ -166,7 +175,7 @@ public sealed class ImportIdentityTests : IDisposable
             form.Add(new StringContent(csv), "csvText");
             form.Add(new StringContent("{}"), "configJson");
         }
-        (await client.PostAsync(route, form)).EnsureSuccessStatusCode();
+        (await client.PostImportAsync(route, form)).EnsureSuccessStatusCode();
     }
 
     private async Task<HttpClient> ClientAsync(string username)

@@ -16,6 +16,7 @@ public class NetworkSyncResult
     public int PlaylistImagesSynced { get; set; }
     public string? ErrorMessage { get; set; }
     public List<FailedImageInfo> FailedImages { get; set; } = new();
+    public List<string> OmittedRows { get; set; } = new();
 }
 
 public class FailedImageInfo

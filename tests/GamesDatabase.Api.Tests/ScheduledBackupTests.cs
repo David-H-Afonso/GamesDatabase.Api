@@ -29,7 +29,9 @@ public sealed class ScheduledBackupTests : IDisposable
         var file = await RunAsync(Source);
         var download = await client.GetStringAsync("/api/DataExport/full");
 
-        Assert.Equal(download.ReplaceLineEndings(), (await File.ReadAllTextAsync(file)).ReplaceLineEndings());
+        // The seal says when each copy was made; everything it seals has to match.
+        static string Body(string copy) => string.Join('\n', copy.ReplaceLineEndings("\n").Split('\n').Where(line => !line.StartsWith("Manifest", StringComparison.Ordinal)));
+        Assert.Equal(Body(download), Body(await File.ReadAllTextAsync(file)));
     }
 
     [Fact]

@@ -271,10 +271,12 @@ public class GameImportExportService : IGameImportExportService
 
     public Task<byte[]> ExportFullDatabaseAsync(int userId) => _exporter.BuildAsync(userId);
 
+    public Task<FullCopy> ExportFullCopyAsync(int userId) => _exporter.BuildWithReportAsync(userId);
+
     // Two imports of one file at the same time would each create the same new games.
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, SemaphoreSlim> ImportGates = new();
 
-    private static async Task<IDisposable> EnterImportAsync(int userId)
+    internal static async Task<IDisposable> EnterImportAsync(int userId)
     {
         var gate = ImportGates.GetOrAdd(userId, _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync();
@@ -298,7 +300,9 @@ public class GameImportExportService : IGameImportExportService
 
     public async Task<object> ImportFullDatabaseAsync(Stream csvStream, int userId)
     {
-        using var gate = await EnterImportAsync(userId);
+        // A guarded import already holds the gate and the transaction, and decides whether to keep it.
+        var guarded = _context.Database.CurrentTransaction is not null;
+        using var gate = guarded ? null : await EnterImportAsync(userId);
         var results = new { platformsImported = 0, platformsUpdated = 0, statusesImported = 0, statusesUpdated = 0, playWithsImported = 0, playWithsUpdated = 0, playedStatusesImported = 0, playedStatusesUpdated = 0, viewsImported = 0, viewsUpdated = 0, gamesImported = 0, gamesUpdated = 0, replayTypesImported = 0, replayTypesUpdated = 0, replaysImported = 0, replaysUpdated = 0, playlistsImported = 0, playlistsUpdated = 0, historyImported = 0, errors = new List<string>() };
         using var reader = new StreamReader(csvStream, Encoding.UTF8);
         using var csv = new CsvReader(reader, new CsvConfiguration(CultureInfo.InvariantCulture) { Delimiter = _exportSettings.CsvDelimiter, HeaderValidated = null, MissingFieldFound = null });
@@ -306,12 +310,12 @@ public class GameImportExportService : IGameImportExportService
         var allRecords = ReadWholeFile(csv);
         CopySeal.Verify(allRecords);
         using var longWrite = SqliteBusyTimeoutInterceptor.LongWrite();
-        await using var transaction = await _context.Database.BeginTransactionAsync();
+        await using var transaction = guarded ? null : await _context.Database.BeginTransactionAsync();
         var snapshot = allRecords.Where(record => record.Type == AccountSnapshot.RowType).ToList();
         if (snapshot.Count > 0)
         {
             var restored = await AccountSnapshot.RestoreAsync(_context, userId, snapshot, CancellationToken.None);
-            await transaction.CommitAsync();
+            if (transaction is not null) await transaction.CommitAsync();
             return SnapshotResponse(restored);
         }
         var warnings = new List<string>();
@@ -874,7 +878,7 @@ public class GameImportExportService : IGameImportExportService
 
         // All or nothing: leaving the transaction uncommitted discards every row above.
         if (results.errors.Count > 0) throw new ImportRejectedException([.. results.errors]);
-        await transaction.CommitAsync();
+        if (transaction is not null) await transaction.CommitAsync();
 
         return new
         {
@@ -900,6 +904,13 @@ public class GameImportExportService : IGameImportExportService
     private static bool IsSpecialDefault(FullExportModel record) =>
         !string.IsNullOrWhiteSpace(record.StatusType) && record.StatusType != "None"
         && bool.TryParse(record.IsDefault, out var isDefault) && isDefault;
+
+    public List<FullExportModel> ReadCopy(byte[] file)
+    {
+        using var reader = new StreamReader(new MemoryStream(file, writable: false), Encoding.UTF8);
+        using var csv = new CsvReader(reader, new CsvConfiguration(CultureInfo.InvariantCulture) { Delimiter = _exportSettings.CsvDelimiter, HeaderValidated = null, MissingFieldFound = null });
+        return ReadWholeFile(csv);
+    }
 
     private static List<FullExportModel> ReadWholeFile(CsvReader csv)
     {

@@ -51,11 +51,11 @@ public sealed class PlaytimeRoundtripTests(GamesDatabaseApiFactory factory) : IC
             Assert.Equal("90", record.ManualPlaytimeMinutes); Assert.Equal("600", record.SteamPlaytimeForever); Assert.Equal("True", record.ManualPlaytimeIsAdditive);
         }
         (await owner.Client.PutAsJsonAsync($"/api/games/{game.Id}", new { manualPlaytimeMinutes = 20, manualPlaytimeIsAdditive = false })).EnsureSuccessStatusCode();
-        using (var restore = Form(csv, selective)) (await owner.Client.PostAsync(selective ? "/api/DataExport/selective-games-import" : "/api/DataExport/full", restore)).EnsureSuccessStatusCode();
+        using (var restore = Form(csv, selective)) (await owner.Client.PostImportAsync(selective ? "/api/DataExport/selective-games-import" : "/api/DataExport/full", restore)).EnsureSuccessStatusCode();
         var restored = (await owner.Client.GetFromJsonAsync<GameDto>($"/api/games/{game.Id}"))!;
         Assert.Equal(90, restored.ManualPlaytimeMinutes); Assert.Equal(600, restored.SteamPlaytimeForever); Assert.True(restored.ManualPlaytimeIsAdditive);
         var legacy = "Type,Name,Status,ManualPlaytimeMinutes,SteamPlaytimeForever\nGame,Roundtrip fixture,Owned backlog,90,600\n";
-        using (var import = Form(legacy, selective)) (await owner.Client.PostAsync(selective ? "/api/DataExport/selective-games-import" : "/api/DataExport/full", import)).EnsureSuccessStatusCode();
+        using (var import = Form(legacy, selective)) (await owner.Client.PostImportAsync(selective ? "/api/DataExport/selective-games-import" : "/api/DataExport/full", import)).EnsureSuccessStatusCode();
         Assert.True((await owner.Client.GetFromJsonAsync<GameDto>($"/api/games/{game.Id}"))!.ManualPlaytimeIsAdditive);
     }
 
@@ -67,7 +67,7 @@ public sealed class PlaytimeRoundtripTests(GamesDatabaseApiFactory factory) : IC
     {
         var owner = await Owner(); var game = await Create(owner.Client, owner.Status, "Reject fixture");
         using var form = Form($"Type,Name,Status,ManualPlaytimeMinutes,ManualPlaytimeIsAdditive,Comment\nGame,Reject fixture,Owned backlog,{minutes},{mode},Must not be saved\n", selective);
-        var response = await owner.Client.PostAsync(selective ? "/api/DataExport/selective-games-import" : "/api/DataExport/full", form); Assert.Equal(System.Net.HttpStatusCode.BadRequest, response.StatusCode);
+        var response = await owner.Client.PostImportAsync(selective ? "/api/DataExport/selective-games-import" : "/api/DataExport/full", form); Assert.Equal(System.Net.HttpStatusCode.BadRequest, response.StatusCode);
         var after = (await owner.Client.GetFromJsonAsync<GameDto>($"/api/games/{game.Id}"))!;
         Assert.Null(after.Comment); Assert.Equal(90, after.ManualPlaytimeMinutes); Assert.True(after.ManualPlaytimeIsAdditive);
     }

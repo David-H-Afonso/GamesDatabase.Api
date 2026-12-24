@@ -105,6 +105,6 @@ public sealed class FullCopyConsumersTests : IDisposable
     private static async Task<HttpResponseMessage> UploadAsync(HttpClient client, string route, byte[] content)
     {
         using var form = new MultipartFormDataContent { { new ByteArrayContent(content), "csvFile", "copy.csv" } };
-        return await client.PostAsync(route, form);
+        return await client.PostImportAsync(route, form);
     }
 }

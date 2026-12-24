@@ -5,7 +5,7 @@ public sealed record NetworkSyncStats(double ElapsedSeconds, int TotalGames, int
 
 public sealed record NetworkSyncFailedImage(string GameName, List<string> ImageTypes);
 
-public sealed record NetworkSyncReport(NetworkSyncStats Stats, List<NetworkSyncFailedImage> FailedImages);
+public sealed record NetworkSyncReport(NetworkSyncStats Stats, List<NetworkSyncFailedImage> FailedImages, List<string>? OmittedRows = null);
 
 public sealed record NetworkSyncJobDto(Guid Id, bool FullExport, string State, bool CancelRequested, DateTime CreatedAt, DateTime? StartedAt,
     DateTime? FinishedAt, int TotalGames, int ProcessedGames, string? Error, NetworkSyncReport? Result);

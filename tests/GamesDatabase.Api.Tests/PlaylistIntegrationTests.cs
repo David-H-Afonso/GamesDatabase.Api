@@ -209,7 +209,7 @@ public sealed class PlaylistIntegrationTests : IClassFixture<GamesDatabaseApiFac
 
         using var oldCsv = new MultipartFormDataContent();
         oldCsv.Add(new StringContent("Type,Name\nPlatform,Legacy platform\n", Encoding.UTF8, "text/csv"), "csvFile", "legacy.csv");
-        var import = await client.PostAsync("/api/DataExport/full", oldCsv);
+        var import = await client.PostImportAsync("/api/DataExport/full", oldCsv);
         Assert.Equal(HttpStatusCode.OK, import.StatusCode);
     }
 
