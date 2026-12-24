@@ -61,7 +61,6 @@ public class GameService : IGameService
             .AsNoTracking()
             .Where(g => g.UserId == userId)
             .Include(g => g.Status)
-            .Include(g => g.Platform)
             .Include(g => g.GamePlayWiths)
                 .ThenInclude(gpw => gpw.PlayWith)
             .Include(g => g.PlayedStatus)
@@ -164,6 +163,7 @@ public class GameService : IGameService
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .ToListAsync(cancellationToken);
+        await _context.AttachPlatformsAsync(games);
         activity?.SetTag("gdb.library.page_ms", (long)Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds);
 
         cancellationToken.ThrowIfCancellationRequested();
