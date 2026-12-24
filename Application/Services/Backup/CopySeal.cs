@@ -14,13 +14,21 @@ internal static class CopySeal
     public const string RowType = "Manifest";
     private const int Version = 1;
 
-    private sealed record Manifest(int Version, int Rows, string Sha256);
+    private sealed record Manifest(int Version, int Rows, string Sha256, DateTime? CreatedAt = null, int Omitted = 0);
 
     private static readonly System.Reflection.PropertyInfo[] Cells =
         typeof(FullExportModel).GetProperties().OrderBy(property => property.Name, StringComparer.Ordinal).ToArray();
 
-    public static List<FullExportModel> Seal(List<FullExportModel> rows) =>
-        [new() { Type = RowType, Name = "Full copy", DataJson = JsonSerializer.Serialize(new Manifest(Version, rows.Count, Hash(rows))) }, .. rows];
+    public static List<FullExportModel> Seal(List<FullExportModel> rows, int omitted = 0) =>
+        [new() { Type = RowType, Name = "Full copy", DataJson = JsonSerializer.Serialize(new Manifest(Version, rows.Count, Hash(rows), DateTime.UtcNow, omitted)) }, .. rows];
+
+    /// <summary>When a verified copy was made and how many rows it had to leave out. Older files say neither.</summary>
+    public static (DateTime? CreatedAt, int Omitted) Read(IReadOnlyList<FullExportModel> rows)
+    {
+        if (rows.Count == 0 || rows[0].Type != RowType) return (null, 0);
+        var manifest = JsonSerializer.Deserialize<Manifest>(rows[0].DataJson ?? "null");
+        return (manifest?.CreatedAt, manifest?.Omitted ?? 0);
+    }
 
     /// <summary>A file without a seal (an older copy or a hand-written one) cannot be checked.</summary>
     public static void Verify(IReadOnlyList<FullExportModel> rows)

@@ -49,7 +49,7 @@ public sealed class LegacyCopyImportTests : IDisposable
         });
         using var form = new MultipartFormDataContent { { new ByteArrayContent(System.Text.Encoding.UTF8.GetBytes(csv)), "csvFile", "commas.csv" } };
 
-        var response = await client.PostAsync(route, form);
+        var response = await client.PostImportAsync(route, form);
 
         Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
         var names = await WithUserAsync(factory, "Commas", (db, userId) => db.GamePlayWithMappings.Where(mapping => mapping.Game.UserId == userId).Select(mapping => mapping.PlayWith.Name).ToListAsync());
@@ -89,6 +89,6 @@ public sealed class LegacyCopyImportTests : IDisposable
     private static async Task<HttpResponseMessage> ImportAsync(HttpClient client, string csv)
     {
         using var form = new MultipartFormDataContent { { new ByteArrayContent(Encoding.UTF8.GetBytes(csv)), "csvFile", "old.csv" } };
-        return await client.PostAsync("/api/DataExport/full", form);
+        return await client.PostImportAsync("/api/DataExport/full", form);
     }
 }

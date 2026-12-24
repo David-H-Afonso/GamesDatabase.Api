@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Authorization;
 using CsvHelper.Configuration.Attributes;
+using Microsoft.Data.Sqlite;
 using GamesDatabase.Api.Application.Interfaces;
 using GamesDatabase.Api.Application.Services;
 using GamesDatabase.Api.Application.Services.Backup;
@@ -19,14 +20,20 @@ public class DataExportController : BaseApiController
     private readonly IConfiguration _configuration;
     private readonly INetworkSyncService _networkSyncService;
     private readonly IGameService _gameService;
+    private readonly GuardedImport _guardedImport;
+    private readonly SafetyCopies _safetyCopies;
 
     public DataExportController(
         IGameImportExportService importExportService,
         ILogger<DataExportController> logger,
         IConfiguration configuration,
         INetworkSyncService networkSyncService,
-        IGameService gameService)
+        IGameService gameService,
+        GuardedImport guardedImport,
+        SafetyCopies safetyCopies)
     {
+        _guardedImport = guardedImport;
+        _safetyCopies = safetyCopies;
         _importExportService = importExportService;
         _logger = logger;
         _configuration = configuration;
@@ -161,6 +168,10 @@ public class DataExportController : BaseApiController
         return Ok(new { gameId = id, deleted = true, message = $"Juego eliminado: #{id}" });
     }
 
+    // Busy is left to the middleware, which answers it as retryable.
+    private static bool IsDatabaseBusy(Exception error) =>
+        (error as SqliteException ?? error.InnerException as SqliteException)?.SqliteErrorCode is 5 or 6;
+
     private static void DeleteDirectoryRobust(string folderPath)
     {
         foreach (var file in Directory.EnumerateFiles(folderPath, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint }))
@@ -209,7 +220,9 @@ public class DataExportController : BaseApiController
         try
         {
             var userId = GetCurrentUserIdOrDefault(1);
-            var csvBytes = await _importExportService.ExportFullDatabaseAsync(userId);
+            var copy = await _importExportService.ExportFullCopyAsync(userId);
+            ReportOmitted(copy.Omitted);
+            var csvBytes = copy.Content;
             var fileName = $"games_database_full_{DateTime.Now:yyyyMMdd_HHmmss}.csv";
             return File(csvBytes, "text/csv", fileName);
         }
@@ -220,39 +233,98 @@ public class DataExportController : BaseApiController
         }
     }
 
+    /// <summary>The stored rows the current full copy has to leave out, and why.</summary>
+    [HttpGet("full/omissions")]
+    public async Task<IActionResult> FullExportOmissions() =>
+        Ok((await _importExportService.ExportFullCopyAsync(GetCurrentUserIdOrDefault(1))).Omitted);
+
+    private void ReportOmitted(IReadOnlyList<string> omitted)
+    {
+        Response.Headers["X-Export-Omitted-Count"] = omitted.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (omitted.Count > 0) _logger.LogWarning("Full export left out {Count} rows with broken references: {Rows}", omitted.Count, omitted);
+    }
+
     // A full copy of a large library is bigger than the 28 MB a request may have by default.
+    [HttpPost("full/preview")]
+    [RequestSizeLimit(MaxImportBytes), RequestFormLimits(MultipartBodyLengthLimit = MaxImportBytes)]
+    public Task<IActionResult> PreviewFullImport(IFormFile csvFile, CancellationToken token) =>
+        GuardImportAsync(csvFile, async file => Ok(await _guardedImport.PreviewImportAsync(GetCurrentUserIdOrDefault(1), file, token)), token);
+
+    /// <summary>Writes a copy that was previewed; a full copy of the current library is saved first.</summary>
     [HttpPost("full")]
     [RequestSizeLimit(MaxImportBytes), RequestFormLimits(MultipartBodyLengthLimit = MaxImportBytes)]
-    public async Task<IActionResult> ImportFullDatabase(IFormFile csvFile)
+    public Task<IActionResult> ImportFullDatabase(IFormFile csvFile, [FromForm] string? confirmation, CancellationToken token) =>
+        string.IsNullOrWhiteSpace(confirmation)
+            ? Task.FromResult<IActionResult>(BadRequest(new { code = "confirmationRequired", message = "Preview the file and confirm it before importing." }))
+            : GuardImportAsync(csvFile, async file => Ok(await _guardedImport.ImportAsync(GetCurrentUserIdOrDefault(1), file, csvFile.FileName, confirmation, token)), token);
+
+    [HttpGet("safety-copies")]
+    public async Task<IActionResult> ListSafetyCopies(CancellationToken token) =>
+        Ok(await _safetyCopies.ListAsync(GetCurrentUserIdOrDefault(1), token));
+
+    [HttpGet("safety-copies/{id}")]
+    public async Task<IActionResult> DownloadSafetyCopy(string id, CancellationToken token) =>
+        await _safetyCopies.ReadAsync(GetCurrentUserIdOrDefault(1), id, token) is { } found
+            ? File(found.Copy, "text/csv", $"games_database_before_import_{id}.csv")
+            : NotFound(new { message = "Copy not found" });
+
+    [HttpPost("safety-copies/{id}/preview")]
+    public Task<IActionResult> PreviewUndo(string id, CancellationToken token) =>
+        RunImportAsync(async () => await _guardedImport.PreviewUndoAsync(GetCurrentUserIdOrDefault(1), id, token) is { } preview
+            ? Ok(preview) : NotFound(new { message = "Copy not found" }));
+
+    /// <summary>Takes back the import that followed this copy; another copy is saved first.</summary>
+    [HttpPost("safety-copies/{id}/restore")]
+    public Task<IActionResult> UndoImport(string id, [FromForm] string? confirmation, CancellationToken token) =>
+        string.IsNullOrWhiteSpace(confirmation)
+            ? Task.FromResult<IActionResult>(BadRequest(new { code = "confirmationRequired", message = "Preview the restore and confirm it first." }))
+            : RunImportAsync(async () => await _guardedImport.UndoAsync(GetCurrentUserIdOrDefault(1), id, confirmation, token) is { } applied
+                ? Ok(applied) : NotFound(new { message = "Copy not found" }));
+
+    private async Task<IActionResult> GuardImportAsync(IFormFile? csvFile, Func<byte[], Task<IActionResult>> action, CancellationToken token)
     {
         if (csvFile == null || csvFile.Length == 0)
             return BadRequest(new { message = "No se proporcionó ningún archivo CSV" });
         if (!csvFile.FileName.EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
             return BadRequest(new { message = "El archivo debe tener extensión .csv" });
+        using var buffer = new MemoryStream();
+        await csvFile.CopyToAsync(buffer, token);
+        return await RunImportAsync(() => action(buffer.ToArray()));
+    }
 
+    private async Task<IActionResult> RunImportAsync(Func<Task<IActionResult>> action)
+    {
         try
         {
-            var userId = GetCurrentUserIdOrDefault(1);
-            using var stream = csvFile.OpenReadStream();
-            var result = await _importExportService.ImportFullDatabaseAsync(stream, userId);
-            return Ok(result);
+            return await action();
         }
         catch (ImportRejectedException ex)
         {
             return BadRequest(new { message = ex.Message, errors = ex.Errors });
+        }
+        catch (ImportStateChangedException ex)
+        {
+            return Conflict(new { code = "importStateChanged", message = ex.Message });
+        }
+        catch (NotLatestImportException ex)
+        {
+            return Conflict(new { code = "notLatestImport", message = ex.Message });
+        }
+        catch (SafetyCopyFailedException ex)
+        {
+            return StatusCode(500, new { code = "safetyCopyFailed", message = ex.Message });
         }
         catch (Exception ex) when (ImportRejectedException.IsBadData(ex))
         {
             _logger.LogWarning(ex, "Rejected a full import");
             return BadRequest(new { message = ImportRejectedException.BadValue, errors = new[] { ImportRejectedException.BadValue } });
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!IsDatabaseBusy(ex))
         {
             _logger.LogError(ex, "Error importing full database");
             return StatusCode(500, new { message = "Error al importar la base de datos completa" });
         }
     }
-
     [HttpPost("selective-games-export")]
     public async Task<IActionResult> SelectiveExportGames([FromBody] SelectiveExportRequest request)
     {

@@ -197,7 +197,8 @@ public static class ServiceCollectionExtensions
                     policy.WithOrigins(corsSettings.AllowedOrigins.ToArray())
                           .AllowAnyHeader()
                           .AllowAnyMethod()
-                          .AllowCredentials();
+                          .AllowCredentials()
+                          .WithExposedHeaders("X-Export-Omitted-Count");
                 }
                 else
                 {
@@ -207,7 +208,8 @@ public static class ServiceCollectionExtensions
                     // Log a warning — admins should set CORS_ALLOWED_ORIGINS.
                     policy.WithOrigins("http://localhost:5173") // safe local-only fallback
                           .AllowAnyHeader()
-                          .AllowAnyMethod();
+                          .AllowAnyMethod()
+                          .WithExposedHeaders("X-Export-Omitted-Count");
                 }
             });
 
@@ -216,7 +218,8 @@ public static class ServiceCollectionExtensions
             {
                 policy.AllowAnyOrigin()
                       .AllowAnyHeader()
-                      .AllowAnyMethod();
+                      .AllowAnyMethod()
+                      .WithExposedHeaders("X-Export-Omitted-Count");
             });
         });
 
@@ -325,6 +328,8 @@ public static class ServiceCollectionExtensions
         }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false, AutomaticDecompression = System.Net.DecompressionMethods.All });
         services.AddScoped<IGameImportExportService, GameImportExportService>();
         services.AddScoped<GamesDatabase.Api.Application.Services.Backup.FullExportBuilder>();
+        services.AddScoped<GamesDatabase.Api.Application.Services.Backup.SafetyCopies>();
+        services.AddScoped<GamesDatabase.Api.Application.Services.Backup.GuardedImport>();
         services.AddScoped<IUserService, UserService>();
         services.AddScoped<IHouseholdIntegrationService, HouseholdIntegrationService>();
         services.AddHttpClient();

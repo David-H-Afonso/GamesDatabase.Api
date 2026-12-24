@@ -77,6 +77,25 @@ error answers `400 { message, errors }` and writes nothing. Records that exist o
 in the library are kept; play-with links and list items of a restored game or list
 become those of the file.
 
+## Importing over a library that has data
+
+A web import never writes blind. `POST /api/DataExport/full/preview` runs the whole
+import and rolls it back, and answers the copy date, how many stored rows would be
+added, overwritten or removed, the rows left out for broken references and a
+`confirmation`. `POST /api/DataExport/full` needs that value; it answers
+`409 importStateChanged` if the file or the library changed since the preview.
+
+Before writing, a full copy of the current library is saved in `pre-import-backups`
+beside the database (`ImportSafety:Path` overrides it), 5 per account. If it cannot
+be saved (`500 safetyCopyFailed`) nothing is imported. The copies are listed and
+downloaded at `GET /api/DataExport/safety-copies[/{id}]`; `{id}/preview` and
+`{id}/restore` undo the latest operation: overwritten rows go back, rows it added
+are deleted, anything else stays. Older copies answer `409 notLatestImport`.
+
+Every full copy reports the rows it leaves out: the `X-Export-Omitted-Count` header,
+`GET /api/DataExport/full/omissions`, the network job result and the scheduled
+backup's last message.
+
 ## Playlist preview and full results
 
 `POST /api/playlists/preview` takes `{ rules, maxLength, previewCount }` and returns

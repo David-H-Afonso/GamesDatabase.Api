@@ -14,6 +14,7 @@ public sealed class GamesDatabaseApiFactory : WebApplicationFactory<Program>
 {
     public const string RedirectUri = "https://household.test/callback";
     private readonly string _databasePath = Path.Combine(Path.GetTempPath(), $"gamesdatabase-household-tests-{Guid.NewGuid():N}.db");
+    public string ImportSafetyPath => _databasePath + ".safety";
     private readonly SemaphoreSlim _seedLock = new(1, 1);
     private bool _seeded;
 
@@ -59,6 +60,7 @@ public sealed class GamesDatabaseApiFactory : WebApplicationFactory<Program>
                 ["DatabaseSettings:DatabasePath"] = _databasePath,
                 ["DatabaseSettings:EnableSensitiveDataLogging"] = "false",
                 ["Wishlist:FitGirl:Enabled"] = "false",
+                ["ImportSafety:Path"] = ImportSafetyPath,
                 ["JwtSettings:SecretKey"] = "TEST_ONLY_NOT_A_DEPLOYMENT_SECRET_32_CHARS_MINIMUM",
                 ["JwtSettings:Issuer"] = "GamesDatabase.Api.Tests",
                 ["JwtSettings:Audience"] = "GamesDatabase.Api.Tests.Client",
@@ -148,6 +150,7 @@ public sealed class GamesDatabaseApiFactory : WebApplicationFactory<Program>
         TryDelete(_databasePath);
         TryDelete(_databasePath + "-shm");
         TryDelete(_databasePath + "-wal");
+        if (Directory.Exists(ImportSafetyPath)) Directory.Delete(ImportSafetyPath, recursive: true);
     }
 
     private static void TryDelete(string path)

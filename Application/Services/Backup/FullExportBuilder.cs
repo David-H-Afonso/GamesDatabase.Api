@@ -20,7 +20,11 @@ public sealed class FullExportBuilder(GamesDbContext db, IOptions<ExportSettings
 {
     public string Delimiter => settings.Value.CsvDelimiter;
 
-    public async Task<byte[]> BuildAsync(int userId, bool changedOnly = false, CancellationToken token = default)
+    public async Task<byte[]> BuildAsync(int userId, bool changedOnly = false, CancellationToken token = default) =>
+        (await BuildWithReportAsync(userId, changedOnly, token)).Content;
+
+    /// <summary>The copy and every stored row it had to leave out because of a broken reference.</summary>
+    public async Task<FullCopy> BuildWithReportAsync(int userId, bool changedOnly = false, CancellationToken token = default)
     {
         // One read snapshot: a game saved while the copy is written cannot appear half.
         if (db.Database.CurrentTransaction is not null) return await WriteAsync(userId, changedOnly, token);
@@ -35,7 +39,7 @@ public sealed class FullExportBuilder(GamesDbContext db, IOptions<ExportSettings
         finally { await db.Database.CloseConnectionAsync(); }
     }
 
-    private async Task<byte[]> WriteAsync(int userId, bool changedOnly, CancellationToken token)
+    private async Task<FullCopy> WriteAsync(int userId, bool changedOnly, CancellationToken token)
     {
         var allRecords = new List<FullExportModel>();
         var platforms = await db.GamePlatforms.Where(p => p.UserId == userId).OrderBy(p => p.SortOrder).ThenBy(p => EF.Functions.Collate(p.Name, "NOCASE")).ToListAsync(token);
@@ -193,13 +197,16 @@ public sealed class FullExportBuilder(GamesDbContext db, IOptions<ExportSettings
 
         if (await CollectionPreferencesArchive.ExportAsync(db, userId, token) is { } preferences) allRecords.Add(preferences);
 
-        if (!changedOnly) allRecords.AddRange(await AccountSnapshot.ExportAsync(db, userId, token));
+        var omitted = new List<string>();
+        if (!changedOnly) allRecords.AddRange(await AccountSnapshot.ExportAsync(db, userId, token, omitted));
 
         using var memoryStream = new MemoryStream();
         using var writer = new StreamWriter(memoryStream, Encoding.UTF8);
         using var csv = new CsvWriter(writer, new CsvConfiguration(CultureInfo.InvariantCulture) { Delimiter = settings.Value.CsvDelimiter });
-        await csv.WriteRecordsAsync(CopySeal.Seal(allRecords), token);
+        await csv.WriteRecordsAsync(CopySeal.Seal(allRecords, omitted.Count), token);
         await writer.FlushAsync(token);
-        return memoryStream.ToArray();
+        return new(memoryStream.ToArray(), omitted);
     }
 }
+
+public sealed record FullCopy(byte[] Content, IReadOnlyList<string> Omitted);

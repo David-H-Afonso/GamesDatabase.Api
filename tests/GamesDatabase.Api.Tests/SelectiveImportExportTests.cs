@@ -105,7 +105,7 @@ public sealed class SelectiveImportExportTests(GamesDatabaseApiFactory factory) 
         (await client.PutAsJsonAsync($"/api/games/{factory.UserAGameId}", new { criticProvider = "Metacritic" })).EnsureSuccessStatusCode();
         using var form = new MultipartFormDataContent();
         form.Add(new StringContent(csv, System.Text.Encoding.UTF8, "text/csv"), "csvFile", "roundtrip.csv");
-        (await client.PostAsync("/api/DataExport/full", form)).EnsureSuccessStatusCode();
+        (await client.PostImportAsync("/api/DataExport/full", form)).EnsureSuccessStatusCode();
         var game = await client.GetFromJsonAsync<GameDto>($"/api/games/{factory.UserAGameId}");
         Assert.Equal("OpenCritic", game!.CriticProvider);
     }

@@ -150,7 +150,7 @@ public sealed class NetworkSyncJobService(IServiceScopeFactory scopes, ILogger<N
     public static NetworkSyncReport Report(NetworkSyncResult result) => new(
         new(result.ElapsedTime.TotalSeconds, result.TotalGames, result.GamesSynced, result.GamesSkipped, result.ImagesSynced,
             result.ImagesRetried, result.ImagesFailed, result.FilesWritten, result.TotalPlaylists, result.PlaylistsSynced, result.PlaylistImagesSynced),
-        result.FailedImages.Select(image => new NetworkSyncFailedImage(image.GameName, image.ImageTypes)).ToList());
+        result.FailedImages.Select(image => new NetworkSyncFailedImage(image.GameName, image.ImageTypes)).ToList(), result.OmittedRows);
 
     private static Task<NetworkSyncJob?> FindAsync(GamesDbContext db, int userId, Guid id, CancellationToken token) =>
         db.NetworkSyncJobs.AsNoTracking().FirstOrDefaultAsync(item => item.Id == id && item.UserId == userId, token);

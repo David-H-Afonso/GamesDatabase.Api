@@ -102,11 +102,11 @@ public sealed class SteamAchievementIntegrationTests(GamesDatabaseApiFactory fac
         Assert.Contains("IsManuallyCompleted", csv);
         Assert.Contains("SteamCompletionPreserved", csv);
         await SetFlagsAsync(false);
-        using (var form = CsvForm(csv)) (await client.PostAsync("/api/DataExport/full", form)).EnsureSuccessStatusCode();
+        using (var form = CsvForm(csv)) (await client.PostImportAsync("/api/DataExport/full", form)).EnsureSuccessStatusCode();
         var restored = await client.GetFromJsonAsync<GameDto>($"/api/games/{factory.UserAGameId}");
         Assert.True(restored!.IsManuallyCompleted);
         Assert.True(restored.SteamCompletionPreserved);
-        using (var form = CsvForm("Type,Name,Status\nGame,Game A,Backlog A\n")) (await client.PostAsync("/api/DataExport/full", form)).EnsureSuccessStatusCode();
+        using (var form = CsvForm("Type,Name,Status\nGame,Game A,Backlog A\n")) (await client.PostImportAsync("/api/DataExport/full", form)).EnsureSuccessStatusCode();
         var oldImport = await client.GetFromJsonAsync<GameDto>($"/api/games/{factory.UserAGameId}");
         Assert.True(oldImport!.IsManuallyCompleted);
         Assert.True(oldImport.SteamCompletionPreserved);

@@ -46,12 +46,23 @@ public sealed class FullBackupLoadTests(ITestOutputHelper output) : IDisposable
         output.WriteLine($"copy: {copy.Length / 1024 / 1024.0:F1} MB");
 
         foreach (var run in new[] { "restore into empty", "restore again" })
+        {
+            using var form = new MultipartFormDataContent { { new ByteArrayContent(copy), "csvFile", "large.csv" } };
+            var confirmation = "";
+            await WhileWritingAsync($"summary of {run}", target, statusId, async () =>
+            {
+                var preview = await target.PostAsync("/api/DataExport/full/preview", form);
+                Assert.True(preview.IsSuccessStatusCode, await preview.Content.ReadAsStringAsync());
+            });
+            // Those writes made the summary stale: confirm a fresh one, and write once the import holds the database.
+            var fresh = await target.PostAsync("/api/DataExport/full/preview", form);
+            confirmation = (await fresh.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("confirmation").GetString()!;
             await WhileWritingAsync(run, target, statusId, async () =>
             {
-                using var form = new MultipartFormDataContent { { new ByteArrayContent(copy), "csvFile", "large.csv" } };
-                var response = await target.PostAsync("/api/DataExport/full", form);
+                var response = await target.ConfirmImportAsync("/api/DataExport/full", form, confirmation);
                 Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
-            });
+            }, TimeSpan.FromSeconds(1.5));
+        }
 
         var restored = await WithUserAsync(factory, "LargeTarget", async (db, userId) => (
             Games: await db.Games.CountAsync(g => g.UserId == userId && g.Name.StartsWith("Large game")),
@@ -60,10 +71,11 @@ public sealed class FullBackupLoadTests(ITestOutputHelper output) : IDisposable
         Assert.Equal((Games, Achievements, History), restored);
     }
 
-    private async Task WhileWritingAsync(string label, HttpClient client, int statusId, Func<Task> operation)
+    private async Task WhileWritingAsync(string label, HttpClient client, int statusId, Func<Task> operation, TimeSpan delay = default)
     {
         var clock = Stopwatch.StartNew();
         var running = operation();
+        await Task.Delay(delay);
         var writes = 0;
         var slowest = 0L;
         do

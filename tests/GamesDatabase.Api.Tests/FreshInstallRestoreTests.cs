@@ -31,7 +31,7 @@ public sealed class FreshInstallRestoreTests : IDisposable
         await SeedAsync("Fresh", ("Playing", SpecialStatusType.Playing), ("Not fulfilled", SpecialStatusType.NotFulfilled), ("Pending", SpecialStatusType.None), ("Done", SpecialStatusType.None), ("Next up", SpecialStatusType.None));
 
         using var form = new MultipartFormDataContent { { new ByteArrayContent(copy), "csvFile", "copy.csv" } };
-        var response = await target.PostAsync("/api/DataExport/full", form);
+        var response = await target.PostImportAsync("/api/DataExport/full", form);
 
         Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
         var games = await WithUserAsync(factory, "Fresh", (db, id) => db.Games.Where(game => game.UserId == id).OrderBy(game => game.Name)

@@ -117,11 +117,11 @@ public class BackupScheduleService : BackgroundService
                 Directory.CreateDirectory(dest);
 
             var userId = schedule.UserId;
-            byte[] copy;
+            FullCopy copy;
             using (var scope = _scopeFactory.CreateScope())
             {
                 var exporter = new FullExportBuilder(db, scope.ServiceProvider.GetRequiredService<IOptions<ExportSettings>>());
-                copy = await exporter.BuildAsync(userId, changedOnly: schedule.BackupType == "partial", ct);
+                copy = await exporter.BuildWithReportAsync(userId, changedOnly: schedule.BackupType == "partial", ct);
             }
 
             var date = now.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
@@ -131,8 +131,9 @@ public class BackupScheduleService : BackgroundService
             var ending = $"-{schedule.BackupType}-u{userId}{suffix}.csv";
             var fileName = $"{prefix}{date}{ending}";
             var filePath = Path.Combine(dest, fileName);
-            await AtomicFile.WriteAsync(filePath, copy, ct);
-            _logger.LogInformation("Backup written to {FilePath} ({Bytes} bytes)", filePath, copy.Length);
+            await AtomicFile.WriteAsync(filePath, copy.Content, ct);
+            _logger.LogInformation("Backup written to {FilePath} ({Bytes} bytes)", filePath, copy.Content.Length);
+            if (copy.Omitted.Count > 0) _logger.LogWarning("Backup of user {UserId} left out {Count} rows with broken references: {Rows}", userId, copy.Omitted.Count, copy.Omitted);
 
             // Retention removes only older files of this same series, never anything else in the folder.
             if (schedule.RetentionCount > 0)
@@ -148,7 +149,8 @@ public class BackupScheduleService : BackgroundService
                 }
             }
             schedule.LastRunStatus = "success";
-            schedule.LastRunMessage = $"Wrote {fileName}";
+            schedule.LastRunMessage = copy.Omitted.Count == 0 ? $"Wrote {fileName}"
+                : $"Wrote {fileName}. Left out {copy.Omitted.Count} rows with broken references: {string.Join("; ", copy.Omitted.Take(5))}{(copy.Omitted.Count > 5 ? "; …" : "")}";
         }
         catch (Exception ex)
         {

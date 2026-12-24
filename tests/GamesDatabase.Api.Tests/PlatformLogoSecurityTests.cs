@@ -76,7 +76,7 @@ public sealed class PlatformLogoSecurityTests(GamesDatabaseApiFactory factory) :
                 });
             using var form = new MultipartFormDataContent();
             form.Add(new ByteArrayContent(Encoding.UTF8.GetBytes(text.ToString())), "csvFile", "platform-fixtures.csv");
-            var imported = await client.PostAsync("/api/DataExport/full", form);
+            var imported = await client.PostImportAsync("/api/DataExport/full", form);
             Assert.Equal(System.Net.HttpStatusCode.BadRequest, imported.StatusCode);
             using var result = JsonDocument.Parse(await imported.Content.ReadAsStringAsync());
             Assert.Equal(2, result.RootElement.GetProperty("errors").GetArrayLength());

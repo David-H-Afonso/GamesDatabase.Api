@@ -70,6 +70,7 @@ public class ExportController : BaseApiController
             Response.Headers["X-Export-Images-Downloaded"] = result.ImagesDownloaded.ToString();
             Response.Headers["X-Export-Images-Retried"] = result.ImagesRetried.ToString();
             Response.Headers["X-Export-Images-Failed"] = result.ImagesFailed.ToString();
+            Response.Headers["X-Export-Omitted-Count"] = result.OmittedRows.Count.ToString();
 
             return File(result.ZipBytes, "application/zip", fileName);
         }

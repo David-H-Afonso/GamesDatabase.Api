@@ -98,7 +98,11 @@ public class NetworkSyncService : INetworkSyncService
 
             // 1. Generate the owner's copy here: no request to ourselves and no credential
             _logger.LogInformation("Generating the full export CSV");
-            var csvBytes = await _exporter.BuildAsync(userId, token: cancellationToken);
+            var copy = await _exporter.BuildWithReportAsync(userId, token: cancellationToken);
+            result.OmittedRows = copy.Omitted.ToList();
+            if (result.OmittedRows.Count > 0)
+                _logger.LogWarning("Network copy left out {Count} rows with broken references: {Rows}", result.OmittedRows.Count, result.OmittedRows);
+            var csvBytes = copy.Content;
             var csvContent = Encoding.UTF8.GetString(csvBytes).TrimStart('\uFEFF');
             // 2. Parse CSV
             var records = ParseCsv(csvContent);
