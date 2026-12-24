@@ -1,6 +1,8 @@
 using System.Net;
 using System.Text;
+using GamesDatabase.Api.Domain.Entities;
 using GamesDatabase.Api.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 using static GamesDatabase.Api.Tests.FullBackupFixture;
@@ -62,6 +64,45 @@ public sealed class FullBackupRoundTripTests : IAsyncLifetime
 
         Assert.Equal(original, await DescribeAsync(source, Source));
     }
+
+    [Fact]
+    public async Task A_stored_wishlist_decision_newer_than_the_copy_is_kept_and_an_older_one_is_updated()
+    {
+        var client = await ClientAsync(target, "Restored");
+        (await ImportAsync(client, copy)).EnsureSuccessStatusCode();
+        await DecideAsync(job => { job.ItemsJson = "[]"; job.UpdatedAt = job.UpdatedAt.AddDays(1); });
+
+        (await ImportAsync(client, copy)).EnsureSuccessStatusCode();
+        Assert.Equal("[]", await DecisionAsync());
+
+        await DecideAsync(job => job.UpdatedAt = job.UpdatedAt.AddDays(-30));
+        (await ImportAsync(client, copy)).EnsureSuccessStatusCode();
+        Assert.Contains("Wished", await DecisionAsync());
+    }
+
+    [Fact]
+    public async Task A_running_wishlist_analysis_stays_on_its_server()
+    {
+        await WithUserAsync(source, Source, async (db, userId) =>
+        {
+            db.SteamWishlistAnalysisJobs.Add(new() { UserId = userId, ActiveUserId = userId, ClientRequestId = Guid.NewGuid(), RequestHash = "running-marker", State = "running" });
+            return await db.SaveChangesAsync();
+        });
+
+        var text = Encoding.UTF8.GetString(await (await ClientAsync(source, Source)).GetByteArrayAsync("/api/DataExport/full"));
+
+        Assert.DoesNotContain("running-marker", text);
+        Assert.Contains("manual:400:akp", text);
+    }
+
+    private Task<int> DecideAsync(Action<SteamWishlistAnalysisJob> change) => WithUserAsync(target, "Restored", async (db, userId) =>
+    {
+        change(await db.SteamWishlistAnalysisJobs.SingleAsync(job => job.UserId == userId && job.State == "manual"));
+        return await db.SaveChangesAsync();
+    });
+
+    private Task<string> DecisionAsync() => WithUserAsync(target, "Restored", async (db, userId) =>
+        (await db.SteamWishlistAnalysisJobs.AsNoTracking().SingleAsync(job => job.UserId == userId && job.State == "manual")).ItemsJson);
 
     [Theory]
     [InlineData(0.05)]

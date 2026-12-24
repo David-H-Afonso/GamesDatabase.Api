@@ -32,7 +32,6 @@ internal static class FullBackupFixture
         [typeof(DailyGamePick)] = "cache",
         [typeof(MetadataAutofillJob)] = "running job",
         [typeof(NetworkSyncJob)] = "running job",
-        [typeof(SteamWishlistAnalysisJob)] = "running job",
         [typeof(SteamWishlistAnalysisGate)] = "running job",
         [typeof(OnboardingState)] = "tutorial progress",
         [typeof(BackupSchedule)] = "server schedule",
@@ -43,7 +42,7 @@ internal static class FullBackupFixture
         typeof(GamePlatform), typeof(GameStatus), typeof(GamePlayWith), typeof(GamePlayedStatus), typeof(GameReplayType),
         typeof(Game), typeof(GamePlayWithMapping), typeof(GameReplay), typeof(GameHistoryEntry),
         typeof(PlaylistGroup), typeof(Playlist), typeof(PlaylistItem), typeof(GameView), typeof(CollectionPreferences),
-        typeof(SteamAchievementSet), typeof(SteamAchievement), typeof(SteamWishlistItem), typeof(SteamWishlistPriceSnapshot),
+        typeof(SteamAchievementSet), typeof(SteamAchievement), typeof(SteamWishlistItem), typeof(SteamWishlistPriceSnapshot), typeof(SteamWishlistAnalysisJob),
         typeof(DuplicateGameDismissal), typeof(SteamMatchDismissal), typeof(SteamGridDbArtworkDismissal), typeof(User),
     ];
 
@@ -151,6 +150,13 @@ internal static class FullBackupFixture
         New<SteamAchievement>(x => { x.GameId = null; x.SteamAppId = 10; x.ApiName = "ACH_2"; });
         New<SteamWishlistItem>(x => x.SteamAppId = 400);
         New<SteamWishlistPriceSnapshot>(x => { x.SteamAppId = 400; x.Status = "ok"; x.DiscountPercent = 25; });
+        foreach (var (state, key) in new[] { ("manual", "manual:400:akp"), ("completed", "import") })
+            New<SteamWishlistAnalysisJob>(x =>
+            {
+                x.State = state; x.RequestHash = key; x.Country = "ES"; x.ClientRequestId = Guid.NewGuid();
+                x.ItemsJson = "[{\"appId\":400,\"name\":\"Wished\"}]";
+                x.ActiveUserId = null; x.LeaseOwner = null; x.LeaseUntil = null; x.NextAttemptAt = null; x.CancelRequested = false;
+            });
         New<DuplicateGameDismissal>(x => { x.GameIdA = first.Id; x.GameIdB = second.Id; });
         New<SteamMatchDismissal>(x => { x.GameId = bare.Id; x.SteamAppId = 55; });
         New<SteamGridDbArtworkDismissal>(x => { x.SteamGridDbId = 7; x.Role = "hero"; x.AssetId = 9; });
