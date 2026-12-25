@@ -30,15 +30,17 @@ public sealed class LegacyCopyImportTests : IDisposable
         Assert.Equal(3, await CountAsync((db, id) => db.GameReplays.CountAsync(replay => replay.UserId == id)));
     }
 
-    [Fact]
-    public async Task Replays_of_games_with_the_same_title_stay_on_their_own_game()
+    [Theory]
+    [InlineData("Twin")]
+    [InlineData("Ébano")]
+    public async Task Replays_of_games_with_the_same_title_stay_on_their_own_game(string title)
     {
         var client = await ClientAsync(factory, Owner);
         var ids = await WithUserAsync(factory, Owner, async (db, userId) =>
         {
             var status = new GameStatus { UserId = userId, Name = "Doing" };
             var type = new GameReplayType { UserId = userId, Name = "Again" };
-            var games = new[] { new Game { UserId = userId, Name = "Twin", Status = status }, new Game { UserId = userId, Name = "Twin", Status = status } };
+            var games = new[] { new Game { UserId = userId, Name = title, Status = status }, new Game { UserId = userId, Name = title, Status = status } };
             db.AddRange(type);
             db.Games.AddRange(games);
             await db.SaveChangesAsync();
@@ -47,8 +49,8 @@ public sealed class LegacyCopyImportTests : IDisposable
             return games.Select(game => game.Id).ToArray();
         });
         // Old copies name the game of a replay only by its title, in any order.
-        var file = Head + Catalog + "Game,Twin,,,,,,Doing,,,,,,\nGame,Twin,,,,,,Doing,,,,,,\n"
-            + "Replay,Twin,,,,,,Again,2024-01-01,,,twin 1,,\nReplay,Twin,,,,,,Again,2024-01-01,,,twin 0,,\n";
+        var file = Head + Catalog + $"Game,{title},,,,,,Doing,,,,,,\nGame,{title},,,,,,Doing,,,,,,\n"
+            + $"Replay,{title},,,,,,Again,2024-01-01,,,twin 1,,\nReplay,{title},,,,,,Again,2024-01-01,,,twin 0,,\n";
 
         Assert.Equal(HttpStatusCode.OK, (await ImportAsync(client, file)).StatusCode);
 
