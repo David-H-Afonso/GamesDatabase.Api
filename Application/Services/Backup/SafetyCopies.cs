@@ -96,9 +96,16 @@ public sealed partial class SafetyCopies(GamesDbContext db, IConfiguration confi
         File.Delete(Path.Combine(folder, id + ".json"));
     }
 
-    public async Task PruneAsync(int userId)
+    /// <summary>Runs after the import is committed, so a copy that cannot be deleted must not report it as failed.</summary>
+    public async Task PruneAsync(int userId, ILogger logger)
     {
         foreach (var old in (await ListAsync(userId, CancellationToken.None)).Skip(Kept))
-            await DeleteAsync(userId, old.Id);
+        {
+            try { await DeleteAsync(userId, old.Id); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                logger.LogWarning(error, "Could not delete an old pre-import copy of user {UserId}", userId);
+            }
+        }
     }
 }

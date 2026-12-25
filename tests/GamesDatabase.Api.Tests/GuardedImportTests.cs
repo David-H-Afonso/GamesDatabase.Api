@@ -56,6 +56,25 @@ public sealed class GuardedImportTests : IDisposable
     }
 
     [Fact]
+    public async Task An_old_copy_that_cannot_be_deleted_does_not_report_the_import_as_failed()
+    {
+        var client = await ClientAsync(factory, Owner);
+        await FillAsync(factory, Owner);
+        var copy = await client.GetByteArrayAsync(Route);
+        for (var run = 0; run < 5; run++)
+            Assert.Equal(HttpStatusCode.OK, (await ConfirmAsync(client, copy, await PreviewAsync(client, copy))).StatusCode);
+        var locked = Directory.GetFiles(factory.ImportSafetyPath, "*", SearchOption.AllDirectories);
+        Array.ForEach(locked, file => File.SetAttributes(file, FileAttributes.ReadOnly));
+        try
+        {
+            var applied = await ConfirmAsync(client, copy, await PreviewAsync(client, copy));
+
+            Assert.Equal(HttpStatusCode.OK, applied.StatusCode);
+        }
+        finally { Array.ForEach(locked.Where(File.Exists).ToArray(), file => File.SetAttributes(file, FileAttributes.Normal)); }
+    }
+
+    [Fact]
     public async Task Undo_removes_only_what_the_import_added()
     {
         var source = await ClientAsync(factory, Source);

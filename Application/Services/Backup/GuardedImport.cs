@@ -134,7 +134,7 @@ public sealed class GuardedImport(
             await copies.DescribeAsync(userId, copyId, new(undoing is null ? "import" : "undo", sourceName, change.CopyDate, change.Omitted, added, overwritten, removed), token);
             await transaction.CommitAsync(token);
             committed = true;
-            await copies.PruneAsync(userId);
+            await copies.PruneAsync(userId, logger);
             return new(copyId, summary, change.Result);
         }
         finally
