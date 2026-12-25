@@ -459,11 +459,21 @@ public class GameImportExportService : IGameImportExportService
         var targets = await MatchImportedGamesAsync(games, userId);
         // Exported ID to stored ID: a title alone cannot tell two same-titled games apart.
         var restoredIds = new Dictionary<int, int>();
+        // Titles are compared here: SQLite only lowers ASCII, so "Ébano" would never be found.
+        ILookup<string, int>? idsByTitle = null;
+        async Task<List<int>> IdsByTitleAsync(string title)
+        {
+            idsByTitle ??= (await _context.Games.Where(game => game.UserId == userId).OrderBy(game => game.Id)
+                .Select(game => new { game.Id, game.Name }).ToListAsync())
+                .ToLookup(game => game.Name, game => game.Id, StringComparer.OrdinalIgnoreCase);
+            return [.. idsByTitle[title]];
+        }
         async Task<Game?> ImportedGameAsync(FullExportModel row)
         {
             if (ParseNullableInt(row.GameId) is { } exported && restoredIds.TryGetValue(exported, out var id))
                 return await _context.Games.FirstOrDefaultAsync(game => game.Id == id && game.UserId == userId);
-            return await _context.Games.FirstOrDefaultAsync(game => game.Name.ToLower() == row.Name.ToLower() && game.UserId == userId);
+            var named = await IdsByTitleAsync(row.Name);
+            return named.Count == 0 ? null : await _context.Games.FirstOrDefaultAsync(game => game.Id == named[0]);
         }
         foreach (var (record, targetId) in games.Zip(targets))
         {
@@ -765,7 +775,7 @@ public class GameImportExportService : IGameImportExportService
                 // An old copy names the game only by its title: the replay may belong to any game with it.
                 var gameIds = ParseNullableInt(record.GameId) is { } exportedId && restoredIds.ContainsKey(exportedId)
                     ? [game.Id]
-                    : await _context.Games.Where(g => g.UserId == userId && g.Name.ToLower() == record.Name.ToLower()).Select(g => g.Id).ToListAsync();
+                    : await IdsByTitleAsync(record.Name);
                 var candidates = await _context.GameReplays.Where(r =>
                     gameIds.Contains(r.GameId) && r.ReplayTypeId == replayType.Id && r.UserId == userId).OrderBy(r => r.Id).ToListAsync();
                 static string Cell(string? value) => string.IsNullOrWhiteSpace(value) ? "" : value;
