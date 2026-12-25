@@ -287,6 +287,14 @@ public static class ServiceCollectionExtensions
         if (!environment.IsEnvironment("Testing")) services.AddHostedService<MetadataAutofillWorker>();
         services.AddSingleton<SteamWishlistAnalysisSignal>();
         services.AddSingleton<FitGirlWishlistCatalog>();
+        services.AddSingleton<GgDealsKeyPrices>();
+        // The key travels in the address: no request logging and no redirects.
+        services.AddHttpClient(GgDealsKeyPrices.ClientName, client =>
+        {
+            client.Timeout = TimeSpan.FromSeconds(15);
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("GamesDatabase/3.0");
+        }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false, AutomaticDecompression = System.Net.DecompressionMethods.All })
+            .RemoveAllLoggers();
         services.AddSingleton<SteamWishlistBrowserPairing>();
         services.AddScoped<SteamWishlistAnalysisJobService>();
         services.AddScoped<ISteamWishlistAnalysisJobService>(provider => provider.GetRequiredService<SteamWishlistAnalysisJobService>());

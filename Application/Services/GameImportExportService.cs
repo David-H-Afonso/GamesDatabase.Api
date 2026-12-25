@@ -65,6 +65,14 @@ public class GameImportExportService : IGameImportExportService
         _imageProbeClient = httpClientFactory?.CreateClient(ExportMediaHttpClient.Name);
     }
 
+    /// <summary>The row with this name, the exact spelling first. Compared here because SQLite only lowers ASCII: "ÉPICA" would never find "Épica".</summary>
+    private static async Task<T?> NamedAsync<T>(IQueryable<T> rows, Func<T, string> nameOf, string name) where T : class
+    {
+        var owned = await rows.ToListAsync();
+        return owned.FirstOrDefault(row => nameOf(row) == name)
+            ?? owned.FirstOrDefault(row => string.Equals(nameOf(row), name, StringComparison.OrdinalIgnoreCase));
+    }
+
     public async Task<UpdateImageUrlsResult> UpdateImageUrlsAsync(int userId, string? imageBaseUrl, string? networkSyncPath, string? configImageBaseUrl, string? networkUsername, string? networkPassword)
     {
         var result = new UpdateImageUrlsResult();
@@ -343,7 +351,7 @@ public class GameImportExportService : IGameImportExportService
                 results.errors.Add($"Logo de plataforma inválido: {record.Name}");
                 continue; // Do not replace an existing legitimate logo with an unsafe import.
             }
-            var existing = await _context.GamePlatforms.FirstOrDefaultAsync(p => p.Name.ToLower() == record.Name.ToLower() && p.UserId == userId);
+            var existing = await NamedAsync(_context.GamePlatforms.Where(p => p.UserId == userId), p => p.Name, record.Name);
             if (existing != null) { existing.Color = record.Color; existing.Logo = PlatformLogoContent.Normalize(record.Logo); existing.IsActive = bool.Parse(record.IsActive ?? "true"); existing.SortOrder = int.Parse(record.SortOrder ?? "0"); results = results with { platformsUpdated = results.platformsUpdated + 1 }; }
             else { _context.GamePlatforms.Add(new GamePlatform { UserId = userId, Name = record.Name, Color = record.Color, Logo = PlatformLogoContent.Normalize(record.Logo), IsActive = bool.Parse(record.IsActive ?? "true"), SortOrder = int.Parse(record.SortOrder ?? "0") }); results = results with { platformsImported = results.platformsImported + 1 }; }
         }
@@ -368,8 +376,7 @@ public class GameImportExportService : IGameImportExportService
             }
             else
             {
-                existing = await _context.GameStatuses.FirstOrDefaultAsync(s =>
-                    s.Name.ToLower() == record.Name.ToLower() && s.UserId == userId && !claimedStatuses.Contains(s.Id));
+                existing = await NamedAsync(_context.GameStatuses.Where(s => s.UserId == userId && !claimedStatuses.Contains(s.Id)), s => s.Name, record.Name);
             }
 
             // Another row may hold the name this one needs: it keeps its games under a suffixed name.
@@ -413,7 +420,7 @@ public class GameImportExportService : IGameImportExportService
         foreach (var record in playWiths)
         {
             if (string.IsNullOrWhiteSpace(record.Name)) continue;
-            var existing = await _context.GamePlayWiths.FirstOrDefaultAsync(p => p.Name.ToLower() == record.Name.ToLower() && p.UserId == userId);
+            var existing = await NamedAsync(_context.GamePlayWiths.Where(p => p.UserId == userId), p => p.Name, record.Name);
             if (existing != null) { existing.Color = record.Color; existing.IsActive = bool.Parse(record.IsActive ?? "true"); existing.SortOrder = int.Parse(record.SortOrder ?? "0"); results = results with { playWithsUpdated = results.playWithsUpdated + 1 }; }
             else { _context.GamePlayWiths.Add(new GamePlayWith { UserId = userId, Name = record.Name, Color = record.Color, IsActive = bool.Parse(record.IsActive ?? "true"), SortOrder = int.Parse(record.SortOrder ?? "0") }); results = results with { playWithsImported = results.playWithsImported + 1 }; }
         }
@@ -421,7 +428,7 @@ public class GameImportExportService : IGameImportExportService
         foreach (var record in playedStatuses)
         {
             if (string.IsNullOrWhiteSpace(record.Name)) continue;
-            var existing = await _context.GamePlayedStatuses.FirstOrDefaultAsync(p => p.Name.ToLower() == record.Name.ToLower() && p.UserId == userId);
+            var existing = await NamedAsync(_context.GamePlayedStatuses.Where(p => p.UserId == userId), p => p.Name, record.Name);
             if (existing != null) { existing.Color = record.Color; existing.IsActive = bool.Parse(record.IsActive ?? "true"); existing.SortOrder = int.Parse(record.SortOrder ?? "0"); results = results with { playedStatusesUpdated = results.playedStatusesUpdated + 1 }; }
             else { _context.GamePlayedStatuses.Add(new GamePlayedStatus { UserId = userId, Name = record.Name, Color = record.Color, IsActive = bool.Parse(record.IsActive ?? "true"), SortOrder = int.Parse(record.SortOrder ?? "0") }); results = results with { playedStatusesImported = results.playedStatusesImported + 1 }; }
         }
@@ -482,8 +489,8 @@ public class GameImportExportService : IGameImportExportService
                 if (string.IsNullOrWhiteSpace(record.Name)) { results.errors.Add("Juego sin nombre encontrado"); continue; }
                 var manualMinutes = ReadManualMinutes(record.ManualPlaytimeMinutes);
                 var additiveMode = hasAdditiveHeader ? ReadManualAdditive(record.ManualPlaytimeIsAdditive) : (bool?)null;
-                var status = string.IsNullOrWhiteSpace(record.Status) ? null : await _context.GameStatuses.FirstOrDefaultAsync(s => s.Name.ToLower() == record.Status.ToLower() && s.UserId == userId);
-                var platform = string.IsNullOrWhiteSpace(record.Platform) ? null : await _context.GamePlatforms.FirstOrDefaultAsync(p => p.Name.ToLower() == record.Platform.ToLower() && p.UserId == userId);
+                var status = string.IsNullOrWhiteSpace(record.Status) ? null : await NamedAsync(_context.GameStatuses.Where(s => s.UserId == userId), s => s.Name, record.Status);
+                var platform = string.IsNullOrWhiteSpace(record.Platform) ? null : await NamedAsync(_context.GamePlatforms.Where(p => p.UserId == userId), p => p.Name, record.Platform);
 
                 var playWithIds = new List<int>();
                 if (!string.IsNullOrWhiteSpace(record.PlayWith))
@@ -491,12 +498,12 @@ public class GameImportExportService : IGameImportExportService
                     var playWithNames = SplitNames(record.PlayWith, await _context.GamePlayWiths.Where(p => p.UserId == userId).Select(p => p.Name).ToListAsync());
                     foreach (var pwName in playWithNames)
                     {
-                        var pw = await _context.GamePlayWiths.FirstOrDefaultAsync(p => p.Name.ToLower() == pwName.ToLower() && p.UserId == userId);
+                        var pw = await NamedAsync(_context.GamePlayWiths.Where(p => p.UserId == userId), p => p.Name, pwName);
                         if (pw != null) playWithIds.Add(pw.Id);
                     }
                 }
 
-                var playedStatus = string.IsNullOrWhiteSpace(record.PlayedStatus) ? null : await _context.GamePlayedStatuses.FirstOrDefaultAsync(p => p.Name.ToLower() == record.PlayedStatus.ToLower() && p.UserId == userId);
+                var playedStatus = string.IsNullOrWhiteSpace(record.PlayedStatus) ? null : await NamedAsync(_context.GamePlayedStatuses.Where(p => p.UserId == userId), p => p.Name, record.PlayedStatus);
                 var existing = targetId is null ? null : await _context.Games.Include(g => g.GamePlayWiths).FirstOrDefaultAsync(g => g.Id == targetId && g.UserId == userId);
 
                 if (existing != null)
@@ -714,8 +721,7 @@ public class GameImportExportService : IGameImportExportService
             }
             else
             {
-                existing = await _context.GameReplayTypes.FirstOrDefaultAsync(rt =>
-                    rt.Name.ToLower() == record.Name.ToLower() && rt.UserId == userId && !claimedTypes.Contains(rt.Id));
+                existing = await NamedAsync(_context.GameReplayTypes.Where(rt => rt.UserId == userId && !claimedTypes.Contains(rt.Id)), rt => rt.Name, record.Name);
             }
 
             var holders = await _context.GameReplayTypes.Where(rt => rt.UserId == userId).ToListAsync();
@@ -767,7 +773,7 @@ public class GameImportExportService : IGameImportExportService
                 var replayTypeName = record.Status ?? "";
                 var replayType = string.IsNullOrWhiteSpace(replayTypeName)
                     ? await _context.GameReplayTypes.FirstOrDefaultAsync(rt => rt.IsDefault && rt.UserId == userId)
-                    : await _context.GameReplayTypes.FirstOrDefaultAsync(rt => rt.Name.ToLower() == replayTypeName.ToLower() && rt.UserId == userId);
+                    : await NamedAsync(_context.GameReplayTypes.Where(rt => rt.UserId == userId), rt => rt.Name, replayTypeName);
                 if (replayType == null) { results.errors.Add($"Replay: ReplayType '{replayTypeName}' not found for game '{record.Name}'"); continue; }
 
                 // Without a start date only the rest of the replay tells two of them apart.
@@ -1203,7 +1209,7 @@ public class GameImportExportService : IGameImportExportService
 
                 var status = string.IsNullOrWhiteSpace(resolvedStatus)
                     ? notFulfilledStatus
-                    : await _context.GameStatuses.FirstOrDefaultAsync(s => s.Name.ToLower() == resolvedStatus.ToLower() && s.UserId == userId)
+                    : await NamedAsync(_context.GameStatuses.Where(s => s.UserId == userId), s => s.Name, resolvedStatus)
                       ?? notFulfilledStatus;
 
                 if (status == null)
@@ -1214,11 +1220,11 @@ public class GameImportExportService : IGameImportExportService
 
                 var platform = string.IsNullOrWhiteSpace(resolvedPlatform)
                     ? null
-                    : await _context.GamePlatforms.FirstOrDefaultAsync(p => p.Name.ToLower() == resolvedPlatform.ToLower() && p.UserId == userId);
+                    : await NamedAsync(_context.GamePlatforms.Where(p => p.UserId == userId), p => p.Name, resolvedPlatform);
 
                 var playedStatus = string.IsNullOrWhiteSpace(resolvedPlayedStatus)
                     ? null
-                    : await _context.GamePlayedStatuses.FirstOrDefaultAsync(p => p.Name.ToLower() == resolvedPlayedStatus.ToLower() && p.UserId == userId);
+                    : await NamedAsync(_context.GamePlayedStatuses.Where(p => p.UserId == userId), p => p.Name, resolvedPlayedStatus);
 
                 var playWithIds = new List<int>();
                 if (!string.IsNullOrWhiteSpace(resolvedPlayWith))
@@ -1226,7 +1232,7 @@ public class GameImportExportService : IGameImportExportService
                     var pwNames = SplitNames(resolvedPlayWith, await _context.GamePlayWiths.Where(p => p.UserId == userId).Select(p => p.Name).ToListAsync());
                     foreach (var pwName in pwNames)
                     {
-                        var pw = await _context.GamePlayWiths.FirstOrDefaultAsync(p => p.Name.ToLower() == pwName.ToLower() && p.UserId == userId);
+                        var pw = await NamedAsync(_context.GamePlayWiths.Where(p => p.UserId == userId), p => p.Name, pwName);
                         if (pw != null) playWithIds.Add(pw.Id);
                     }
                 }

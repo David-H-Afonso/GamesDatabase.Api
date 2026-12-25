@@ -6,6 +6,10 @@ namespace GamesDatabase.Api.Application.Services;
 public sealed partial class SteamWishlistAnalysisJobService
 {
     private sealed record BrowserLease(Guid Id, string Provider, bool Probe, DateTime Until);
+    /// <summary>After this many failures in a row the provider is down or refusing: the rest is skipped, not retried for hours.</summary>
+    private const int MaxBrowserFailures = 3;
+    /// <summary>AllKeyShop limits by number of requests, so the extension asks for these titles together with the claimed one.</summary>
+    private const int UpcomingTitles = 19;
     private static bool BrowserPending(SteamWishlistBrowserObservation source) => source.Status == "pending";
 
     public async Task<SteamWishlistBrowserTask?> ClaimBrowserAsync(int userId, Guid jobId, CancellationToken token, string? lane = null)
@@ -40,7 +44,11 @@ public sealed partial class SteamWishlistAnalysisJobService
             await db.SaveChangesAsync(token);
             await transaction.CommitAsync(token);
             return new(lease.Id, provider, item.AppId, item.Name, job.Country, lease.Probe,
-                provider == "fitgirl" && !lease.Probe ? item.Sources[provider].Previous?.SourceUrl : null, item.IsDlc);
+                provider == "fitgirl" && !lease.Probe ? item.Sources[provider].Previous?.SourceUrl : null, item.IsDlc,
+                provider == "akp" && !lease.Probe
+                    ? items.Where(entry => entry != item && entry.Sources?.TryGetValue(provider, out var source) == true && BrowserPending(source))
+                        .Select(entry => entry.Name).Take(UpcomingTitles).ToList()
+                    : null);
         }
         return null;
     }
@@ -74,7 +82,14 @@ public sealed partial class SteamWishlistAnalysisJobService
         {
             items[0].Probed!.Add(provider);
         }
-        if (result.Status == "blocked" || lease.Probe && result.Status == "unavailable")
+        var refused = result.Status == "blocked" || result is { Status: "unavailable", Reason: "unreachable" };
+        var failures = 0;
+        if (!lease.Probe)
+        {
+            var streaks = items[0].Failures ??= new();
+            failures = streaks[provider] = refused ? streaks.GetValueOrDefault(provider) + 1 : 0;
+        }
+        if (lease.Probe && result.Status is ("blocked" or "unavailable") || failures >= MaxBrowserFailures)
         {
             if (provider == "fitgirl") items[0].FitGirlBrowserBlockedReason = result.Reason ?? result.Status;
             foreach (var entry in items.Where(entry => BrowserPending(entry.Sources![provider]) &&
@@ -90,7 +105,7 @@ public sealed partial class SteamWishlistAnalysisJobService
         {
             if (provider == "akp" && DifferentRelease(item, result)) result = RejectDifferentRelease(result);
             result.Attempts = item.Sources![provider].Attempts + 1;
-            if (result.Status == "unavailable" && result.Attempts < 2) result.Status = "pending";
+            if (result.Status is ("unavailable" or "blocked") && result.Attempts < 2) result.Status = "pending";
             result.Previous = result.Status == "ok" ? null : item.Sources[provider].Previous;
             if (result.Status != "ok") result.CatalogCoverage = item.Sources[provider].CatalogCoverage;
             item.Sources[provider] = result;

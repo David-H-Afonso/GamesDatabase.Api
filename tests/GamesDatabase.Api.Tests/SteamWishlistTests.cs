@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging.Abstractions;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -473,6 +474,18 @@ public sealed class SteamWishlistTests(GamesDatabaseApiFactory factory) : IClass
         var prices = await owner.GetFromJsonAsync<List<SteamWishlistPriceDto>>("/api/steam/wishlist/prices?country=ES");
         Assert.Equal(2, prices!.Count);
         Assert.All(prices, price => Assert.Equal(499, price.FinalMinor));
+
+        // A later check that finds no price keeps the last one, dated and apart from the current one.
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<GamesDbContext>();
+            var read = await db.SteamWishlistPriceSnapshots.SingleAsync(snapshot => snapshot.SteamAppId == prices[0].AppId);
+            db.SteamWishlistPriceSnapshots.Add(new() { UserId = read.UserId, SteamAppId = read.SteamAppId, Country = "ES", Status = "unknown", CheckedAt = read.CheckedAt.AddDays(1) });
+            await db.SaveChangesAsync();
+        }
+        var later = (await owner.GetFromJsonAsync<List<SteamWishlistPriceDto>>("/api/steam/wishlist/prices?country=ES"))!;
+        Assert.Equal(("unknown", null, 499, "EUR", prices[0].CheckedAt), (later[0].Status, later[0].FinalMinor, later[0].LastKnownMinor, later[0].LastKnownCurrency, later[0].LastKnownAt));
+        Assert.Null(later[1].LastKnownMinor);
     }
 
     [Fact]
@@ -496,6 +509,65 @@ public sealed class SteamWishlistTests(GamesDatabaseApiFactory factory) : IClass
         Assert.Equal("cancelled", cancelled!.State);
         Assert.All(cancelled.Items, item => Assert.Equal("cancelled", item.Status));
         Assert.Equal(0, cancelled.Processed);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Key_prices_are_read_in_one_batch_before_steam_and_a_failure_keeps_the_job_and_the_last_price(bool fails)
+    {
+        await LinkUsersAsync();
+        var down = false;
+        var site = new GgDealsKeyPricesTests.Site(_ => down
+            ? new(HttpStatusCode.ServiceUnavailable)
+            : GgDealsKeyPricesTests.Json("""{"data":{"620":{"url":"https://gg.deals/game/a/","prices":{"currentKeyshops":"8.06","currency":"EUR"}}}}"""));
+        using var files = new FitGirlCatalogFixture();
+        await using var app = factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<ISteamStoreService>();
+            services.AddSingleton<ISteamStoreService>(new FakeStore());
+            services.RemoveAll<TimeProvider>();
+            services.AddSingleton<TimeProvider>(files.Clock);
+            services.RemoveAll<GgDealsKeyPrices>();
+            services.AddSingleton(GgDealsKeyPricesTests.Reader(site, NullLogger<GgDealsKeyPrices>.Instance));
+        }));
+        using var owner = await ClientAsync(app);
+        const string endpoint = "/api/steam/wishlist/analysis-jobs";
+        (await owner.PostAsJsonAsync("/api/steam/wishlist/import", new SteamWishlistImportRequest
+        {
+            Source = "steam-browser",
+            Items = [new() { AppId = 620, Name = "Game 620" }, new() { AppId = 730, Name = "Game 730" }]
+        })).EnsureSuccessStatusCode();
+
+        async Task<SteamWishlistAnalysisJobDto> Run()
+        {
+            var started = await owner.PostAsJsonAsync(endpoint, new SteamWishlistAnalysisStartRequest { ClientRequestId = Guid.NewGuid() });
+            started.EnsureSuccessStatusCode();
+            var id = (await started.Content.ReadFromJsonAsync<SteamWishlistAnalysisJobDto>())!.Id;
+            for (var operation = 0; operation < 3; operation++)
+            {
+                await using var scope = app.Services.CreateAsyncScope();
+                Assert.True(await scope.ServiceProvider.GetRequiredService<ISteamWishlistAnalysisJobService>().ProcessNextAsync("steam-worker"));
+                files.Clock.Now = files.Clock.Now.AddSeconds(2);
+            }
+            return (await owner.GetFromJsonAsync<SteamWishlistAnalysisJobDto>($"{endpoint}/{id}"))!;
+        }
+
+        var job = await Run();
+        Assert.Single(site.Requests);
+        Assert.Equal("completed", job.State);
+        Assert.Equal(806, job.Items.Single(item => item.AppId == 620).KeyPrices!.KeyshopMinor);
+        Assert.Null(job.Items.Single(item => item.AppId == 730).KeyPrices!.KeyshopMinor);
+        if (!fails) return;
+
+        down = true;
+        files.Clock.Now = files.Clock.Now.AddDays(2);
+        job = await Run();
+        Assert.Equal(2, site.Requests.Count);
+        Assert.Equal("completed", job.State);
+        Assert.All(job.Items, item => Assert.Null(item.KeyPrices));
+        var saved = (await owner.GetFromJsonAsync<List<SteamWishlistAnalysisItemDto>>("/api/steam/wishlist/observations?country=ES"))!;
+        Assert.Equal(806, saved.Single(item => item.AppId == 620).KeyPrices!.KeyshopMinor);
     }
 
     [Fact]
@@ -546,12 +618,30 @@ public sealed class SteamWishlistTests(GamesDatabaseApiFactory factory) : IClass
         Assert.Equal("fitgirlDaily", results[730].Sources!["fitgirl"].CatalogSource);
         Assert.Equal("dlc", results[400].Sources!["fitgirl"].Reason);
         Assert.Equal("catalogNoCandidate", results[410].Sources!["fitgirl"].CatalogCoverage);
+        Assert.Equal("noExactMatch", results[410].Sources!["fitgirl"].Reason);
         await using (var browserScope = app.Services.CreateAsyncScope())
         {
             var browserJobs = browserScope.ServiceProvider.GetRequiredService<SteamWishlistAnalysisJobService>();
-            Assert.Equal(410, (await browserJobs.ClaimBrowserAsync(userId, job.Id, default, "fitgirl"))?.AppId);
+            Assert.Null(await browserJobs.ClaimBrowserAsync(userId, job.Id, default, "fitgirl"));
         }
         (await owner.DeleteAsync($"{endpoint}/{job.Id}")).EnsureSuccessStatusCode();
+
+        // Asking for one game is the way to check a repack published after the daily catalog.
+        var recheck = await owner.PostAsJsonAsync(endpoint, new SteamWishlistAnalysisStartRequest
+        {
+            ClientRequestId = Guid.NewGuid(),
+            AppId = 410,
+            BrowserSources = true
+        });
+        var recheckJob = (await recheck.Content.ReadFromJsonAsync<SteamWishlistAnalysisJobDto>())!;
+        await using (var recheckScope = app.Services.CreateAsyncScope())
+        {
+            var recheckJobs = recheckScope.ServiceProvider.GetRequiredService<SteamWishlistAnalysisJobService>();
+            Assert.True(await recheckJobs.ProcessNextAsync("steam-worker"));
+            files.Clock.Now = files.Clock.Now.AddSeconds(2);
+            Assert.Equal(410, (await recheckJobs.ClaimBrowserAsync(userId, recheckJob.Id, default, "fitgirl"))?.AppId);
+        }
+        (await owner.DeleteAsync($"{endpoint}/{recheckJob.Id}")).EnsureSuccessStatusCode();
 
         var refresh = await owner.PostAsJsonAsync(endpoint, new SteamWishlistAnalysisStartRequest
         {
@@ -569,6 +659,56 @@ public sealed class SteamWishlistTests(GamesDatabaseApiFactory factory) : IClass
         var refreshed = (await owner.GetFromJsonAsync<SteamWishlistAnalysisJobDto>($"{endpoint}/{refreshJob.Id}"))!;
         Assert.Equal("fitgirlDaily", Assert.Single(refreshed.Items).Sources!["fitgirl"].CatalogSource);
         Assert.Null(await singleJobs.ClaimBrowserAsync(userId, refreshJob.Id, default, "fitgirl"));
+    }
+
+    [Fact]
+    public async Task One_refusal_retries_the_game_and_only_three_in_a_row_skip_the_rest()
+    {
+        await LinkUsersAsync();
+        var clock = new BrowserTestClock();
+        await using var app = factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<ISteamStoreService>();
+            services.AddSingleton<ISteamStoreService>(new FakeStore());
+            services.RemoveAll<TimeProvider>();
+            services.AddSingleton<TimeProvider>(clock);
+        }));
+        using var owner = await ClientAsync(app);
+        const string endpoint = "/api/steam/wishlist/analysis-jobs";
+        (await owner.PostAsJsonAsync("/api/steam/wishlist/import", new SteamWishlistImportRequest
+        {
+            Source = "steam-browser",
+            Items = Enumerable.Range(1, 5).Select(id => new SteamWishlistImportItem { AppId = id, Name = $"Game {id}", Position = id }).ToList()
+        })).EnsureSuccessStatusCode();
+        var started = await owner.PostAsJsonAsync(endpoint, new SteamWishlistAnalysisStartRequest { ClientRequestId = Guid.NewGuid(), BrowserSources = true });
+        var job = (await started.Content.ReadFromJsonAsync<SteamWishlistAnalysisJobDto>())!;
+        await using var scope = app.Services.CreateAsyncScope();
+        var jobs = scope.ServiceProvider.GetRequiredService<SteamWishlistAnalysisJobService>();
+        var userId = await scope.ServiceProvider.GetRequiredService<GamesDbContext>().Users
+            .Where(user => user.Username == "HouseholdUserA").Select(user => user.Id).SingleAsync();
+        async Task<int> Answer(string status, string? reason)
+        {
+            clock.Now = clock.Now.AddSeconds(15);
+            var task = (await jobs.ClaimBrowserAsync(userId, job.Id, default, "akp"))!;
+            Assert.True(await jobs.ReportBrowserAsync(userId, job.Id, new(task.Lease, new() { Status = status, Reason = reason }), default));
+            return task.AppId;
+        }
+        async Task<string[]> States() => (await owner.GetFromJsonAsync<SteamWishlistAnalysisJobDto>($"{endpoint}/{job.Id}"))!
+            .Items.Select(item => item.Sources!["akp"].Status).ToArray();
+
+        clock.Now = clock.Now.AddSeconds(15);
+        var first = (await jobs.ClaimBrowserAsync(userId, job.Id, default, "akp"))!;
+        Assert.Equal(new[] { "Game 2", "Game 3", "Game 4", "Game 5" }, first.Upcoming);
+        clock.Now = clock.Now.AddMinutes(3);
+
+        Assert.Equal(1, await Answer("blocked", "blocked"));
+        Assert.All(await States(), status => Assert.Equal("pending", status));
+        Assert.Equal(1, await Answer("unknown", "noExactMatch"));
+        Assert.Equal(2, await Answer("unavailable", "unreachable"));
+        Assert.Equal(2, await Answer("unavailable", "unreachable"));
+        Assert.Equal(new[] { "unknown", "unavailable", "pending", "pending", "pending" }, await States());
+        Assert.Equal(3, await Answer("blocked", "blocked"));
+        Assert.Equal(new[] { "unknown", "unavailable", "skipped", "skipped", "skipped" }, await States());
     }
 
     [Fact]

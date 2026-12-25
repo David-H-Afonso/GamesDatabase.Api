@@ -30,6 +30,25 @@ public sealed class LegacyCopyImportTests : IDisposable
         Assert.Equal(3, await CountAsync((db, id) => db.GameReplays.CountAsync(replay => replay.UserId == id)));
     }
 
+    [Fact]
+    public async Task Catalog_names_with_accented_capitals_find_their_row()
+    {
+        var client = await ClientAsync(factory, Owner);
+        await WithUserAsync(factory, Owner, async (db, userId) =>
+        {
+            db.AddRange(new GamePlatform { UserId = userId, Name = "Época" }, new GameStatus { UserId = userId, Name = "Último" });
+            return await db.SaveChangesAsync();
+        });
+        var file = Head.Replace("GameId", "Platform") + "Platform,ÉPOCA,#123456,True,3,,,,,,,,,\nGame,Old,,,,,,ÚLTIMO,,,,,,ÉPOCA\n";
+
+        Assert.Equal(HttpStatusCode.OK, (await ImportAsync(client, file)).StatusCode);
+
+        var game = await WithUserAsync(factory, Owner, (db, userId) => db.Games.AsNoTracking().Where(row => row.UserId == userId)
+            .Select(row => new { Status = row.Status.Name, Platform = row.Platform!.Name, row.Platform.SortOrder }).SingleAsync());
+        Assert.Equal(new { Status = "Último", Platform = "Época", SortOrder = 3 }, game);
+        Assert.Equal(1, await CountAsync((db, id) => db.GamePlatforms.CountAsync(row => row.UserId == id && row.SortOrder == 3)));
+    }
+
     [Theory]
     [InlineData("Twin")]
     [InlineData("Ébano")]

@@ -24,7 +24,8 @@ public sealed class SteamWishlistAnalysisWorker(
                 await using var scope = scopes.CreateAsyncScope();
                 var jobs = scope.ServiceProvider.GetRequiredService<GamesDatabase.Api.Application.Interfaces.ISteamWishlistAnalysisJobService>();
                 if (await jobs.ProcessNextAsync(workerId, stoppingToken))
-                    await Task.Delay(TimeSpan.FromMilliseconds(250), stoppingToken);
+                    // As long as the Steam turn: coming back earlier finds it taken and costs another second.
+                    await Task.Delay(TimeSpan.FromSeconds(1), stoppingToken);
                 else
                     await signal.WaitAsync(stoppingToken);
             }

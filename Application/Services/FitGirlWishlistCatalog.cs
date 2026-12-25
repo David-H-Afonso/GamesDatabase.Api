@@ -208,10 +208,6 @@ public sealed class FitGirlWishlistCatalog(IConfiguration configuration, TimePro
             if (root.ValueKind != JsonValueKind.Object) return null;
             var size = root.TryGetProperty("repack_size_text", out var sizeField) &&
                 sizeField.ValueKind == JsonValueKind.String ? sizeField.GetString() : null;
-            var languages = root.TryGetProperty("languages", out var languageField) && languageField.ValueKind == JsonValueKind.Array
-                ? string.Join(", ", languageField.EnumerateArray().Where(value => value.ValueKind == JsonValueKind.String)
-                    .Select(value => value.GetString()).Where(value => value is { Length: > 0 and <= 32 }).Take(6))
-                : null;
             var links = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             if (allowDownload && root.TryGetProperty("magnets", out var magnets) && magnets.ValueKind == JsonValueKind.Array)
                 foreach (var entry in magnets.EnumerateArray())
@@ -233,7 +229,7 @@ public sealed class FitGirlWishlistCatalog(IConfiguration configuration, TimePro
                     .Distinct(StringComparer.OrdinalIgnoreCase).Take(8).ToArray()
                 : [];
             var downloads = links.Values.Take(8).ToArray();
-            return new(size is { Length: > 0 and <= 80 } ? size : null, languages, downloads.Length == 1 ? downloads[0] : null,
+            return new(size is { Length: > 0 and <= 80 } ? size : null, downloads.Length == 1 ? downloads[0] : null,
                 cover, tags, downloads);
         }
         catch (JsonException) { return null; }

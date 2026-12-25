@@ -17,6 +17,7 @@ public sealed partial class SteamWishlistAnalysisJobService(
     TimeProvider clock,
     SteamWishlistAnalysisSignal signal,
     FitGirlWishlistCatalog fitGirlCatalog,
+    GgDealsKeyPrices keyPrices,
     ILogger<SteamWishlistAnalysisJobService> logger) : ISteamWishlistAnalysisJobService
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
@@ -30,6 +31,11 @@ public sealed partial class SteamWishlistAnalysisJobService(
         public HashSet<string>? Probed { get; set; }
         public bool WaitForFitGirlCatalog { get; set; }
         public string? FitGirlBrowserBlockedReason { get; set; }
+        /// <summary>One game checked on request: its repack is looked up in the browser even when the daily catalog lacks it.</summary>
+        public bool RecheckInBrowser { get; set; }
+        public bool KeyPricesAsked { get; set; }
+        /// <summary>Failures in a row per provider, kept on the first entry of the job.</summary>
+        public Dictionary<string, int>? Failures { get; set; }
     }
     private static List<Entry> Entries(SteamWishlistAnalysisJob job) =>
         JsonSerializer.Deserialize<List<Entry>>(job.ItemsJson, Json) ?? [];
@@ -49,6 +55,7 @@ public sealed partial class SteamWishlistAnalysisJobService(
                     results[item.AppId] = output = new() { AppId = item.AppId, Name = item.Name, Sources = new() };
                 output.IsDlc ??= item.IsDlc;
                 output.OnlineHeavy ??= item.OnlineHeavy;
+                output.KeyPrices ??= item.KeyPrices;
                 foreach (var (provider, source) in item.Sources ?? [])
                 {
                     if (source.Status is "pending" or "cancelled") continue;
@@ -124,7 +131,8 @@ public sealed partial class SteamWishlistAnalysisJobService(
                 ErrorCode = item.ErrorCode,
                 IsDlc = item.IsDlc,
                 OnlineHeavy = item.OnlineHeavy,
-                Sources = item.Sources
+                Sources = item.Sources,
+                KeyPrices = item.KeyPrices
             }).ToList()
         };
     }
@@ -222,6 +230,7 @@ public sealed partial class SteamWishlistAnalysisJobService(
             Status = "pending",
             // The existing one-game refresh is an explicit DealForge recheck.
             WaitForFitGirlCatalog = request.BrowserSources && fitGirlCatalog.Enabled,
+            RecheckInBrowser = request.AppId.HasValue,
             Sources = request.BrowserSources ? new() { ["akp"] = new(), ["fitgirl"] = new() } : null
         }).ToList();
         if (request.BrowserSources)
@@ -328,6 +337,7 @@ public sealed partial class SteamWishlistAnalysisJobService(
         SteamWishlistAnalysisJob job;
         List<Entry> items;
         Entry? item;
+        int[] keyPriceBatch;
         await using (var transaction = await db.Database.BeginTransactionAsync(token))
         {
             db.ChangeTracker.Clear();
@@ -342,16 +352,25 @@ public sealed partial class SteamWishlistAnalysisJobService(
                 return true;
             }
 
-            // Persist the in-flight item before making the external request. Expired leases resume this item.
-            item.Status = "working";
-            item.Attempts++;
-            job.State = "running";
-            job.NextAttemptAt = null;
-            job.ItemsJson = JsonSerializer.Serialize(items, Json);
-            job.UpdatedAt = Now;
-            job.Revision++;
-            await db.SaveChangesAsync(token);
-            await transaction.CommitAsync(token);
+            keyPriceBatch = NextKeyPriceBatch(job.Country, items);
+            if (keyPriceBatch.Length == 0)
+            {
+                // Persist the in-flight item before making the external request. Expired leases resume this item.
+                item.Status = "working";
+                item.Attempts++;
+                job.State = "running";
+                job.NextAttemptAt = null;
+                job.ItemsJson = JsonSerializer.Serialize(items, Json);
+                job.UpdatedAt = Now;
+                job.Revision++;
+                await db.SaveChangesAsync(token);
+                await transaction.CommitAsync(token);
+            }
+        }
+        if (keyPriceBatch.Length > 0)
+        {
+            await ReadKeyPricesAsync(candidate.Id, candidate.Country, keyPriceBatch, workerId, token);
+            return true;
         }
 
         // A DB-backed gate coordinates multiple worker instances and survives restarts.
@@ -389,9 +408,12 @@ public sealed partial class SteamWishlistAnalysisJobService(
             var isKnownPrice = app.IsFree || price?.Final is >= 0 && !string.IsNullOrWhiteSpace(price.Currency);
             var localFitGirl = item.WaitForFitGirlCatalog &&
                 string.Equals(app.Type, "game", StringComparison.OrdinalIgnoreCase) &&
-                app.ReleaseDate?.ComingSoon == false && !string.IsNullOrWhiteSpace(app.Name)
+                app.ReleaseDate is not null && !string.IsNullOrWhiteSpace(app.Name)
                 ? await fitGirlCatalog.FindAsync(app.Name, token)
                 : (Observation: (SteamWishlistBrowserObservation?)null, Coverage: (string?)null);
+            // A match for a game that is not out yet is an older one with the same name; only its absence counts.
+            if (localFitGirl.Observation is not null && app.ReleaseDate?.ComingSoon != false)
+                localFitGirl = (null, null);
             var snapshot = new SteamWishlistPriceSnapshot
             {
                 UserId = job.UserId,
@@ -441,6 +463,16 @@ public sealed partial class SteamWishlistAnalysisJobService(
                     (previous.CatalogSource == local.CatalogSource ||
                      previous.SourceUrl == local.SourceUrl && EquivalentHypervisor(previous.Hypervisor, local.Hypervisor))))
                     item.Sources["fitgirl"] = local;
+                // The daily catalog lists every repack, so opening the site for a missing one only adds minutes.
+                else if (localFitGirl.Coverage == "catalogNoCandidate" && previous is null && !item.RecheckInBrowser)
+                    item.Sources["fitgirl"] = new()
+                    {
+                        Status = "unknown",
+                        Reason = "noExactMatch",
+                        CheckedAt = Now,
+                        CatalogSource = "fitgirlDaily",
+                        CatalogCoverage = localFitGirl.Coverage
+                    };
                 else
                 {
                     fitGirl.CatalogCoverage = local is not null ? "catalogNeedsReview" : localFitGirl.Coverage;

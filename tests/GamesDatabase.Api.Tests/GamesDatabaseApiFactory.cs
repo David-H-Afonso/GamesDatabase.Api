@@ -33,6 +33,8 @@ public sealed class GamesDatabaseApiFactory : WebApplicationFactory<Program>
         Environment.SetEnvironmentVariable("JWT_SECRET_KEY", "TEST_ONLY_NOT_A_DEPLOYMENT_SECRET_32_CHARS_MINIMUM");
         Environment.SetEnvironmentVariable("JWT_ISSUER", "GamesDatabase.Api.Tests");
         Environment.SetEnvironmentVariable("JWT_AUDIENCE", "GamesDatabase.Api.Tests.Client");
+        // A real key on this computer must never make a test call gg.deals.
+        Environment.SetEnvironmentVariable("GGDEALS_API_KEY", null);
         Environment.SetEnvironmentVariable("HOUSEHOLD_CLIENT_ID", "household");
         Environment.SetEnvironmentVariable("HOUSEHOLD_REDIRECT_URIS", RedirectUri);
     }

@@ -393,6 +393,10 @@ public sealed class SteamWishlistPriceDto
 {
     public long? ObservedLowMinor { get; set; }
     public DateTime? ObservedSince { get; set; }
+    /// <summary>The last price that could be read, when the latest check found none.</summary>
+    public long? LastKnownMinor { get; set; }
+    public string? LastKnownCurrency { get; set; }
+    public DateTime? LastKnownAt { get; set; }
     public int AppId { get; set; }
     public string Provider { get; set; } = "steam";
     public string Country { get; set; } = string.Empty;
@@ -427,6 +431,19 @@ public class SteamWishlistAnalysisItemDto
     public bool? IsComingSoon { get; set; }
     public int? SteamReleaseYear { get; set; }
     public Dictionary<string, SteamWishlistBrowserObservation>? Sources { get; set; }
+    public SteamWishlistKeyPrices? KeyPrices { get; set; }
+}
+
+/// <summary>What gg.deals knows about one game: the cheapest key shop and the cheapest official store, now and ever.</summary>
+public sealed class SteamWishlistKeyPrices
+{
+    public long? KeyshopMinor { get; set; }
+    public long? StoreMinor { get; set; }
+    public long? LowestKeyshopMinor { get; set; }
+    public long? LowestStoreMinor { get; set; }
+    public string? Currency { get; set; }
+    public string? SourceUrl { get; set; }
+    public DateTime CheckedAt { get; set; }
 }
 
 public sealed class SteamWishlistBrowserObservation
@@ -453,10 +470,10 @@ public sealed class SteamWishlistBrowserObservation
 }
 
 public sealed record SteamWishlistUnverifiedGift(long FinalMinor, string Currency, string Merchant);
-public sealed record SteamWishlistRepackDetails(string? Size, string? Languages, string? Magnet,
+public sealed record SteamWishlistRepackDetails(string? Size, string? Magnet,
     string? CoverUrl = null, string[]? Tags = null, string[]? Magnets = null);
 
-public sealed record SteamWishlistBrowserTask(Guid Lease, string Provider, int AppId, string Name, string Country, bool Probe, string? PreviousUrl = null, bool? IsDlc = null);
+public sealed record SteamWishlistBrowserTask(Guid Lease, string Provider, int AppId, string Name, string Country, bool Probe, string? PreviousUrl = null, bool? IsDlc = null, IReadOnlyList<string>? Upcoming = null);
 
 public sealed record SteamWishlistBrowserReport(Guid Lease, SteamWishlistBrowserObservation Result);
 
