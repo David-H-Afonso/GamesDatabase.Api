@@ -269,8 +269,6 @@ public class GameImportExportService : IGameImportExportService
         return await _networkSyncService.AnalyzeDatabaseDuplicatesAsync(userId);
     }
 
-    public Task<byte[]> ExportFullDatabaseAsync(int userId) => _exporter.BuildAsync(userId);
-
     public Task<FullCopy> ExportFullCopyAsync(int userId) => _exporter.BuildWithReportAsync(userId);
 
     // Two imports of one file at the same time would each create the same new games.

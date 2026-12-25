@@ -55,15 +55,11 @@ El CSV se genera directamente en el servidor; no hay ninguna URL que configurar.
 
 - **`ExportRecord.cs`**: Modelo para parsear las filas del CSV usando CsvHelper
 
-#### Configuration
-
-- **`DataExportOptions.cs`**: Opciones de configuración para la URL del CSV
-
 #### Services
 
 - **`IZipExportService.cs`**: Interfaz del servicio
 - **`ZipExportService.cs`**: Implementación completa del servicio que:
-  - Descarga el CSV completo
+  - Genera la copia completa del propietario con el mismo exportador que `/api/DataExport/full`
   - Lo parsea con CsvHelper
   - Construye el ZIP en memoria con `ZipArchive`
   - Descarga imágenes (logo/cover) de forma segura
@@ -78,10 +74,6 @@ El CSV se genera directamente en el servidor; no hay ninguna URL que configurar.
 En `Program.cs` se registraron:
 
 ```csharp
-// Configuración
-builder.Services.Configure<DataExportOptions>(
-    builder.Configuration.GetSection(DataExportOptions.SectionName));
-
 // HttpClient para descargas
 builder.Services.AddHttpClient();
 

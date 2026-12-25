@@ -45,7 +45,7 @@ public sealed class GameViewTransferTests(GamesDatabaseApiFactory factory) : ICl
         await using var scope = factory.Services.CreateAsyncScope(); var db = scope.ServiceProvider.GetRequiredService<GamesDbContext>(); var service = scope.ServiceProvider.GetRequiredService<IGameImportExportService>();
         var source = await User(db); var destination = await User(db); var other = await User(db);
         var original = await View(db, source.Id, "Favorites", 2, 4); await View(db, source.Id, "Short games", 1, 7); var untouched = await View(db, other.Id, "Favorites", 1, 19); var untouchedAt = untouched.UpdatedAt;
-        var bytes = await service.ExportFullDatabaseAsync(source.Id); using var stream = new MemoryStream(bytes); var result = Json(await service.ImportFullDatabaseAsync(stream, destination.Id)); Assert.Equal(JsonValueKind.Null, result.GetProperty("errors").ValueKind);
+        var bytes = (await service.ExportFullCopyAsync(source.Id)).Content; using var stream = new MemoryStream(bytes); var result = Json(await service.ImportFullDatabaseAsync(stream, destination.Id)); Assert.Equal(JsonValueKind.Null, result.GetProperty("errors").ValueKind);
         var restored = await db.GameViews.AsNoTracking().Where(view => view.UserId == destination.Id).OrderBy(view => view.SortOrder).ToListAsync(); Assert.Equal(2, restored.Count); Assert.Equal(new int?[] { 2, 1 }, restored.Select(view => view.PinnedSlot)); Assert.Equal(new[] { 4, 7 }, restored.Select(view => view.SortOrder)); Assert.All(restored, view => Assert.Equal(Used, view.LastUsedAt)); Assert.Equal(original.FiltersJson, restored[0].FiltersJson);
         await db.Entry(untouched).ReloadAsync(); Assert.Equal(1, untouched.PinnedSlot); Assert.Equal(19, untouched.SortOrder); Assert.Equal(untouchedAt, untouched.UpdatedAt);
     }
@@ -85,7 +85,7 @@ public sealed class GameViewTransferTests(GamesDatabaseApiFactory factory) : ICl
     [Fact]
     public async Task ZIP_network_settings_and_one_shot_backup_include_real_pin_usage_and_order_without_starting_schedulers()
     {
-        await using var scope = factory.Services.CreateAsyncScope(); var db = scope.ServiceProvider.GetRequiredService<GamesDbContext>(); var service = scope.ServiceProvider.GetRequiredService<IGameImportExportService>(); var owner = await User(db); await View(db, owner.Id, "Archived view", 2, 17); var bytes = await service.ExportFullDatabaseAsync(owner.Id);
+        await using var scope = factory.Services.CreateAsyncScope(); var db = scope.ServiceProvider.GetRequiredService<GamesDbContext>(); var service = scope.ServiceProvider.GetRequiredService<IGameImportExportService>(); var owner = await User(db); await View(db, owner.Id, "Archived view", 2, 17); var bytes = (await service.ExportFullCopyAsync(owner.Id)).Content;
         var root = Path.Combine(Path.GetTempPath(), "opencode", "gdb-view-transfer-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);
         try
         {

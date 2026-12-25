@@ -799,7 +799,9 @@ Game,The Legend of Zelda,Playing,Nintendo Switch,Solo,Completed,2017-03-03,2017-
 
 #### POST `/api/dataexport/full`
 
-Import data for the current user
+Import data for the current user. Send the same file to `POST /api/dataexport/full/preview` first: it
+writes nothing and answers the summary with a `confirmation`. Without that field the import answers
+`400 confirmationRequired`; if the file or the library changed since, `409 importStateChanged`.
 
 **Headers**: `Authorization: Bearer {token}` or `X-User-Id: 1`
 
@@ -808,6 +810,7 @@ Import data for the current user
 ```javascript
 const formData = new FormData();
 formData.append("csvFile", file);
+formData.append("confirmation", preview.confirmation); // from /full/preview
 
 await fetch("/api/dataexport/full", {
   method: "POST",
