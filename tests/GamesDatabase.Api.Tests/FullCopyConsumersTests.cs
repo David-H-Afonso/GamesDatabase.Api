@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.RegularExpressions;
 using GamesDatabase.Api.Domain.Entities;
+using Microsoft.EntityFrameworkCore;
 using Xunit;
 using static GamesDatabase.Api.Tests.FullBackupFixture;
 
@@ -25,6 +26,12 @@ public sealed class FullCopyConsumersTests : IDisposable
         using var target = new GamesDatabaseApiFactory();
         var bystander = await ClientAsync(target, "Bystander");
         await FillAsync(target, "Bystander");
+        // Someone else's account has its own Steam link; the fixture would give both the same one.
+        await WithUserAsync(target, "Bystander", async (db, userId) =>
+        {
+            (await db.Users.SingleAsync(user => user.Id == userId)).SteamId = "76561190000000002";
+            return await db.SaveChangesAsync();
+        });
         var before = await DescribeAsync(target, "Bystander");
         var restored = await ClientAsync(target, "Restored");
 

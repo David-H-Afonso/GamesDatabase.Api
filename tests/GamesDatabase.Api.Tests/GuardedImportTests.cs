@@ -75,6 +75,27 @@ public sealed class GuardedImportTests : IDisposable
     }
 
     [Fact]
+    public async Task A_steam_account_linked_to_another_user_is_not_copied()
+    {
+        var source = await ClientAsync(factory, Source);
+        await ChangeAsync(Source, async (db, userId) =>
+        {
+            (await db.Users.SingleAsync(user => user.Id == userId)).SteamId = "76561190000000001";
+            await db.SaveChangesAsync();
+        });
+        var copy = await source.GetByteArrayAsync(Route);
+        var client = await ClientAsync(factory, Owner);
+
+        var preview = await PreviewAsync(client, copy);
+        var applied = await ConfirmAsync(client, copy, preview);
+
+        Assert.Equal(HttpStatusCode.OK, applied.StatusCode);
+        Assert.Contains("Steam link left out", preview.GetProperty("warnings").ToString());
+        await ChangeAsync(Owner, async (db, userId) => Assert.Null((await db.Users.SingleAsync(user => user.Id == userId)).SteamId));
+        await ChangeAsync(Source, async (db, userId) => Assert.Equal("76561190000000001", (await db.Users.SingleAsync(user => user.Id == userId)).SteamId));
+    }
+
+    [Fact]
     public async Task Undo_removes_only_what_the_import_added()
     {
         var source = await ClientAsync(factory, Source);
