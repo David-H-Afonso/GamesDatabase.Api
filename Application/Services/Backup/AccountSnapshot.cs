@@ -149,7 +149,14 @@ internal static class AccountSnapshot
                 foreach (var values in incoming) Remap(columns, values, maps, table);
                 if (table == typeof(User))
                 {
-                    foreach (var values in incoming) RestoreAccount((User)owned.Single(), values);
+                    foreach (var values in incoming)
+                    {
+                        // One Steam account signs into one user: never give it to a second one.
+                        var steamId = values.GetValueOrDefault(nameof(User.SteamId)) as string;
+                        var taken = !string.IsNullOrEmpty(steamId) && await db.Users.AnyAsync(user => user.Id != userId && user.SteamId == steamId, token);
+                        if (taken) result.Warnings.Add("Steam link left out: that Steam account belongs to another user here");
+                        RestoreAccount((User)owned.Single(), values, taken);
+                    }
                     await db.SaveChangesAsync(token);
                     continue;
                 }
@@ -283,10 +290,10 @@ internal static class AccountSnapshot
         result.Warnings.Add($"Unsafe platform logo left out: {values.GetValueOrDefault(nameof(GamePlatform.Name))}");
     }
 
-    private static void RestoreAccount(User account, Dictionary<string, object?> values)
+    private static void RestoreAccount(User account, Dictionary<string, object?> values, bool steamTaken)
     {
         // A Steam account already linked here wins over the one in the copy.
-        var linked = !string.IsNullOrEmpty(account.SteamId);
+        var linked = steamTaken || !string.IsNullOrEmpty(account.SteamId);
         foreach (var (name, value) in values)
             if (AccountPreferences.Contains(name) || !linked && AccountSteamLink.Contains(name))
                 typeof(User).GetProperty(name)!.SetValue(account, value);
