@@ -762,11 +762,18 @@ public class GameImportExportService : IGameImportExportService
 
                 // Without a start date only the rest of the replay tells two of them apart.
                 // Each stored replay answers for one row of the file.
+                // An old copy names the game only by its title: the replay may belong to any game with it.
+                var gameIds = ParseNullableInt(record.GameId) is { } exportedId && restoredIds.ContainsKey(exportedId)
+                    ? [game.Id]
+                    : await _context.Games.Where(g => g.UserId == userId && g.Name.ToLower() == record.Name.ToLower()).Select(g => g.Id).ToListAsync();
                 var candidates = await _context.GameReplays.Where(r =>
-                    r.GameId == game.Id && r.ReplayTypeId == replayType.Id && r.UserId == userId).OrderBy(r => r.Id).ToListAsync();
+                    gameIds.Contains(r.GameId) && r.ReplayTypeId == replayType.Id && r.UserId == userId).OrderBy(r => r.Id).ToListAsync();
                 static string Cell(string? value) => string.IsNullOrWhiteSpace(value) ? "" : value;
-                var existingReplay = candidates.FirstOrDefault(r => !claimedReplays.Contains(r.Id) && Cell(r.Started) == Cell(record.Started)
-                    && (Cell(record.Started) != "" || Cell(r.Finished) == Cell(record.Finished) && r.Grade == ParseNullableInt(record.Grade) && Cell(r.Notes) == Cell(record.Comment)));
+                bool SameStart(GameReplay r) => !claimedReplays.Contains(r.Id) && Cell(r.Started) == Cell(record.Started);
+                bool SameRest(GameReplay r) => Cell(r.Finished) == Cell(record.Finished) && r.Grade == ParseNullableInt(record.Grade) && Cell(r.Notes) == Cell(record.Comment);
+                // An identical replay first, wherever it is; only then an edited one of the matched game.
+                var existingReplay = candidates.FirstOrDefault(r => SameStart(r) && SameRest(r))
+                    ?? candidates.FirstOrDefault(r => r.GameId == game.Id && SameStart(r) && Cell(record.Started) != "");
 
                 if (existingReplay != null)
                 {
