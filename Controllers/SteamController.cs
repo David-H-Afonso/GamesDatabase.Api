@@ -438,6 +438,24 @@ public class SteamController : BaseApiController
                 SourceUrl = snapshot.SourceUrl,
                 CheckedAt = snapshot.CheckedAt
             }).ToListAsync(cancellationToken);
+        if (prices.Any(price => price.Status != "ok"))
+        {
+            var lastKnownIds = _db.SteamWishlistPriceSnapshots
+                .Where(snapshot => snapshot.UserId == userId && snapshot.Country == country && snapshot.Status == "ok" &&
+                    snapshot.FinalMinor > 0 && snapshot.Currency != null)
+                .GroupBy(snapshot => new { snapshot.SteamAppId, snapshot.Provider })
+                .Select(group => group.Max(snapshot => snapshot.Id));
+            var lastKnown = await _db.SteamWishlistPriceSnapshots.AsNoTracking()
+                .Where(snapshot => lastKnownIds.Contains(snapshot.Id))
+                .ToDictionaryAsync(snapshot => (snapshot.SteamAppId, snapshot.Provider), cancellationToken);
+            foreach (var price in prices.Where(price => price.Status != "ok"))
+            {
+                if (!lastKnown.TryGetValue((price.AppId, price.Provider), out var last)) continue;
+                price.LastKnownMinor = last.FinalMinor;
+                price.LastKnownCurrency = last.Currency;
+                price.LastKnownAt = last.CheckedAt;
+            }
+        }
         var cutoff = DateTime.UtcNow.Date.AddYears(-2);
         var observed = await _db.SteamWishlistPriceSnapshots.AsNoTracking()
             .Where(snapshot => snapshot.UserId == userId && snapshot.Country == country && snapshot.Provider == "steam" &&

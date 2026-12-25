@@ -105,6 +105,11 @@ job-bound credential. The browser sends that credential in `X-DealForge-Token`
 to `POST .../browser/claim` and `POST .../browser/report`. Claims are serial
 with a two-minute lease, and report writes require its current ID. Failed
 probes skip only that provider, and unknown results do not assert absence.
+With `GGDEALS_API_KEY` set, a job first reads gg.deals by Steam AppID, a hundred
+games per request, and each item and observation exposes `keyPrices`: cheapest key
+shop and official store, now and ever. A failed read leaves the earlier prices with
+their date and never stops the job. Every page that shows them must link to gg.deals.
+
 Job items expose per-provider results, including the last valid observation
 carried forward for the same market. A job with unresolved source observations
 ends `completedPartial`. No new schema is needed beyond the existing wishlist
