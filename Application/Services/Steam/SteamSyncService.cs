@@ -324,7 +324,11 @@ public class SteamSyncService : ISteamSyncService
 
         // Fetch store details
         var appDetails = await _steamStore.GetOrCacheAppDetailsAsync(appId);
-        var gameName = appDetails?.Name ?? $"Steam App {appId}";
+        // Without an answer from the store, the wishlist may still know the title.
+        var gameName = appDetails?.Name
+            ?? await _context.SteamWishlistItems.Where(item => item.UserId == userId && item.SteamAppId == appId && item.Name != "")
+                .Select(item => item.Name).FirstOrDefaultAsync()
+            ?? $"Steam App {appId}";
         var assets = await _steamStore.GetAssetUrlsAsync(appId);
         var resolvedHeroUrl = IsLegacySteamAssetUrl(heroUrl) ? assets?.HeroUrl : heroUrl;
         resolvedHeroUrl ??= assets?.HeroUrl ?? appDetails?.HeaderImageUrl ?? $"https://cdn.cloudflare.steamstatic.com/steam/apps/{appId}/header.jpg";
