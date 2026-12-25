@@ -20,9 +20,6 @@ public sealed class FullExportBuilder(GamesDbContext db, IOptions<ExportSettings
 {
     public string Delimiter => settings.Value.CsvDelimiter;
 
-    public async Task<byte[]> BuildAsync(int userId, bool changedOnly = false, CancellationToken token = default) =>
-        (await BuildWithReportAsync(userId, changedOnly, token)).Content;
-
     /// <summary>The copy and every stored row it had to leave out because of a broken reference.</summary>
     public async Task<FullCopy> BuildWithReportAsync(int userId, bool changedOnly = false, CancellationToken token = default)
     {
