@@ -30,6 +30,32 @@ public sealed class LegacyCopyImportTests : IDisposable
         Assert.Equal(3, await CountAsync((db, id) => db.GameReplays.CountAsync(replay => replay.UserId == id)));
     }
 
+    [Fact]
+    public async Task Replays_of_games_with_the_same_title_stay_on_their_own_game()
+    {
+        var client = await ClientAsync(factory, Owner);
+        var ids = await WithUserAsync(factory, Owner, async (db, userId) =>
+        {
+            var status = new GameStatus { UserId = userId, Name = "Doing" };
+            var type = new GameReplayType { UserId = userId, Name = "Again" };
+            var games = new[] { new Game { UserId = userId, Name = "Twin", Status = status }, new Game { UserId = userId, Name = "Twin", Status = status } };
+            db.AddRange(type);
+            db.Games.AddRange(games);
+            await db.SaveChangesAsync();
+            db.GameReplays.AddRange(games.Select((game, index) => new GameReplay { UserId = userId, GameId = game.Id, ReplayTypeId = type.Id, Started = "2024-01-01", Notes = $"twin {index}" }));
+            await db.SaveChangesAsync();
+            return games.Select(game => game.Id).ToArray();
+        });
+        // Old copies name the game of a replay only by its title, in any order.
+        var file = Head + Catalog + "Game,Twin,,,,,,Doing,,,,,,\nGame,Twin,,,,,,Doing,,,,,,\n"
+            + "Replay,Twin,,,,,,Again,2024-01-01,,,twin 1,,\nReplay,Twin,,,,,,Again,2024-01-01,,,twin 0,,\n";
+
+        Assert.Equal(HttpStatusCode.OK, (await ImportAsync(client, file)).StatusCode);
+
+        var replays = await WithUserAsync(factory, Owner, (db, userId) => db.GameReplays.AsNoTracking().Where(replay => replay.UserId == userId).OrderBy(replay => replay.GameId).Select(replay => new { replay.GameId, replay.Notes }).ToListAsync());
+        Assert.Equal([new { GameId = ids[0], Notes = (string?)"twin 0" }, new { GameId = ids[1], Notes = (string?)"twin 1" }], replays);
+    }
+
     [Theory]
     [InlineData("/api/DataExport/full")]
     [InlineData("/api/DataExport/selective-games-import")]
