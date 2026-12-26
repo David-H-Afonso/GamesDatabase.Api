@@ -26,7 +26,7 @@ Content-Type: application/json
 Optional identities are `steamAppId`, `wikidataId`, `dekuDealsSlug` and `launchBoxId`; validate and
 retain deliberate choices across subsequent edition selection. A stored Steam App
 ID cannot be changed through this endpoint. `reviewVersion` defaults to 1; group
-flags default true. Preview is bounded to 12 requests/minute per account.
+flags default true. Preview is bounded to 30 requests/minute per account.
 Optional `bestMatch: true` also accepts one unique cosmetic Steam/Wikidata title
 match; exact matches stay preferred. Deku accepts unique cosmetic matches too.
 Numbers and edition words remain significant; no first/fuzziest result is guessed.
@@ -73,6 +73,26 @@ Invalid/expired/tampered reviews return 400, another account's plan 403, missing
 foreign game 404, and a changed game 409. Clients must validate matching game ID,
 field receipts, saved values and critic provider before reporting success. An
 uncertain transport result is not permission to blindly repeat a mutation.
+
+### Unified review
+
+`unified: true` (v2 only) is what the web client sends. It resolves the game before its
+images whatever the artwork source, and reuses recent source reads unless `refresh: true`.
+`overwrite: true` returns filled fields too; the client decides what starts checked.
+
+- `searchName` (1-250 characters) looks up another title. It never renames the game.
+- `candidates` (up to 8) groups `matches` into games: `name`, `releaseYear`, `platforms`,
+  `imageUrl`, `selected` and `sources`. Soundtracks, demos, DLC and unrelated titles are
+  left out unless searched by name. Choosing one sends all its source IDs in one request.
+- `confirmDekuDeals: true` with `dekuDealsSlug` accepts that page as the same game when the
+  years or platforms differ. Without it the page is ignored and `editionMismatch` returned.
+- Steam images come first, then SteamGridDB, official catalogs and LaunchBox.
+
+All lookups benefit from these rules: PC stores are the same platform as Steam; Deku pages
+with one title are settled by the verified release year; a console game that reached Steam
+later matches when the page lists PC and no other page has its title; and the Steam App ID
+published by Wikidata links games whose store title differs. A store search without results
+is repeated without its edition wording only to offer candidates.
 
 ## Compatibility, sources and automatic batches
 
@@ -159,6 +179,7 @@ platform match. Steam-edition Metacritic still wins; actual providers are retain
 | `POST /api/metadata-autofill/jobs/{id}/dismiss` | Hide an inactive banner, not delete history |
 | `POST /api/metadata-autofill/jobs/{id}/accept-listed-critics` | One explicit acceptance for platform-only rating choices; genuine ambiguity remains |
 | `POST /api/metadata-autofill/jobs/{id}/items/{gameId}/review` | Apply an explicit fresh `{token,fields}` review and resolve only that item atomically |
+| `POST /api/metadata-autofill/jobs/{id}/items/{gameId}/keep` | Close that pending item without changing the game |
 
 Every route requires the authenticated owner and `no-store`; foreign job IDs return
 404. DTOs contain safe status codes, public matches and actual saved field names,

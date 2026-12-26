@@ -41,6 +41,8 @@ public sealed class MetadataAutofillJobsController(IMetadataAutofillJobService j
     public async Task<IActionResult> Dismiss(Guid id, CancellationToken token) => !CurrentUserId.HasValue ? Unauthorized() : Result(await jobs.DismissAsync(CurrentUserId.Value, id, token));
     [HttpPost("{id:guid}/accept-listed-critics"), EnableRateLimiting("metadata")]
     public async Task<IActionResult> AcceptListedCritics(Guid id, CancellationToken token) => !CurrentUserId.HasValue ? Unauthorized() : Result(await jobs.AcceptListedCriticsAsync(CurrentUserId.Value, id, token));
+    [HttpPost("{id:guid}/items/{gameId:int}/keep")]
+    public async Task<IActionResult> Keep(Guid id, int gameId, CancellationToken token) => !CurrentUserId.HasValue ? Unauthorized() : Result(await jobs.KeepAsync(CurrentUserId.Value, id, gameId, token));
     [HttpPost("{id:guid}/items/{gameId:int}/review")]
     public async Task<IActionResult> Review(Guid id, int gameId, GameMetadataApplyRequest request, CancellationToken token) => !CurrentUserId.HasValue ? Unauthorized() : Result(await jobs.ApplyReviewAsync(CurrentUserId.Value, id, gameId, request, token));
 }

@@ -220,6 +220,19 @@ public sealed class MetadataAutofillJobService(GamesDbContext db, IGameMetadataS
         return saved;
     }
 
+    public async Task<CatalogServiceResult<MetadataAutofillJobDto>> KeepAsync(int userId, Guid jobId, int gameId, CancellationToken token = default)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(token);
+        var job = await Owned(userId, jobId, token);
+        if (job is null) return Missing<MetadataAutofillJobDto>();
+        var items = Entries(job); var item = items.SingleOrDefault(item => item.GameId == gameId);
+        if (item is null || item.Status is not ("review" or "failed" or "partial")) return Conflict<MetadataAutofillJobDto>("metadataJobReviewChanged");
+        item.Status = item.AppliedFields.Count > 0 ? "updated" : "unchanged"; item.Notices = []; item.Matches = [];
+        Store(job, items, releaseLease: job.LeaseOwner is null || job.LeaseUntil <= Now);
+        await db.SaveChangesAsync(token); await transaction.CommitAsync(token);
+        return CatalogServiceResult<MetadataAutofillJobDto>.Ok(Snapshot(job));
+    }
+
     public async Task<bool> ProcessNextAsync(string workerId, CancellationToken token = default)
     {
         var now = Now;

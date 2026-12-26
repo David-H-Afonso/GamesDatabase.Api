@@ -77,7 +77,9 @@ public sealed partial class DekuDealsDurationProvider(IHttpClientFactory clients
             if (!href.StartsWith("/items/", StringComparison.Ordinal)) continue;
             var slug = href[7..]; var name = Text(anchor);
             if (!ValidSlug(slug) || name.Length is < 1 or > 250 || matches.Any(match => match.DekuDealsSlug == slug)) continue;
-            matches.Add(new() { Source = "dekudeals", DekuDealsSlug = slug, Name = name, Url = Origin + href });
+            // Deku separates equal titles by year in the address: resident-evil-4 and resident-evil-4-2023.
+            var year = slug.Length > 5 && slug[^5] == '-' && !name.Contains(slug[^4..], StringComparison.Ordinal) ? MetadataEditionMatching.Year(slug[^4..]) : null;
+            matches.Add(new() { Source = "dekudeals", DekuDealsSlug = slug, Name = name, Url = Origin + href, ReleaseYear = year });
             if (matches.Count == 8) break;
         }
         return matches;

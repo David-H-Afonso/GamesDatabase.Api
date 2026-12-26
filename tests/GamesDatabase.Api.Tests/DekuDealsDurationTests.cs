@@ -245,4 +245,13 @@ public sealed class DekuDealsDurationTests
         using var http = new HttpClient(new Handler((request, _) => Task.FromResult(Html(request.RequestUri!.AbsolutePath == "/search" ? Search : page)))); using var cache = new MemoryCache(new MemoryCacheOptions());
         Assert.Null((await Provider(http, cache).LookupAsync("Amber Trail", null, default)).Metadata);
     }
+
+    [Fact]
+    public async Task Equal_titles_keep_the_year_that_the_catalog_puts_in_the_address()
+    {
+        const string search = "<main><a class='main-link' href='/items/amber-2023'>Amber</a><a class='main-link' href='/items/amber'>Amber</a><a class='main-link' href='/items/racer-2019'>Racer 2019</a></main>";
+        using var http = new HttpClient(new Handler((_, _) => Task.FromResult(Html(search)))); using var cache = new MemoryCache(new MemoryCacheOptions());
+        var result = await Provider(http, cache).LookupAsync("Amber", null, default);
+        Assert.Null(result.Metadata); Assert.Equal(new int?[] { 2023, null, null }, result.Matches.Select(match => match.ReleaseYear));
+    }
 }

@@ -13,5 +13,7 @@ public interface IMetadataAutofillJobService
     Task<CatalogServiceResult<MetadataAutofillJobDto>> DismissAsync(int userId, Guid jobId, CancellationToken token = default);
     Task<CatalogServiceResult<MetadataAutofillJobDto>> AcceptListedCriticsAsync(int userId, Guid jobId, CancellationToken token = default);
     Task<CatalogServiceResult<GameMetadataApplyDto>> ApplyReviewAsync(int userId, Guid jobId, int gameId, GameMetadataApplyRequest request, CancellationToken token = default);
+    /// <summary>Closes a pending review without changing the game.</summary>
+    Task<CatalogServiceResult<MetadataAutofillJobDto>> KeepAsync(int userId, Guid jobId, int gameId, CancellationToken token = default);
     Task<bool> ProcessNextAsync(string workerId, CancellationToken token = default);
 }

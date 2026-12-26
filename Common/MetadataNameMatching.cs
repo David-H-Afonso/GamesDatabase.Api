@@ -17,7 +17,18 @@ public static class MetadataNameMatching
             if (Rune.IsLetterOrDigit(rune)) result.Append(Rune.ToLowerInvariant(rune));
             else if (rune.Value is not (0x0027 or 0x2019 or 0x2018)) result.Append(' ');
         }
-        return string.Join(' ', result.ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        var words = result.ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var joined = new List<string>();
+        for (var index = 0; index < words.Length; index++)
+        {
+            // S.T.A.L.K.E.R. is one word. Two letters are not enough evidence of an acronym.
+            var end = index;
+            while (end < words.Length && words[end].Length == 1 && char.IsLetter(words[end][0])) end++;
+            if (end - index < 3) { joined.Add(words[index]); continue; }
+            joined.Add(string.Concat(words[index..end]));
+            index = end - 1;
+        }
+        return string.Join(' ', joined);
     }
 
     public static T? Best<T>(IEnumerable<T> candidates, string name, Func<T, string> title) where T : class

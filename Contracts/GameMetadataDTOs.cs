@@ -20,6 +20,14 @@ public sealed class GameMetadataLookupRequest
     public List<string>? ArtworkProviders { get; set; }
     public bool IncludeArtworkWordmarks { get; set; }
     public bool BestMatch { get; set; }
+    /// <summary>One review for everything: resolves the game first, whatever the artwork source, and groups its candidates.</summary>
+    public bool Unified { get; set; }
+    /// <summary>Title to look up instead of the library name, which is never changed by searching.</summary>
+    public string? SearchName { get; set; }
+    /// <summary>The user says DekuDealsSlug is this same game, although years or platforms differ.</summary>
+    public bool ConfirmDekuDeals { get; set; }
+    /// <summary>Unified reviews reuse recent source reads unless a fresh one is requested.</summary>
+    public bool Refresh { get; set; }
     /// <summary>Optional role scope for explicit artwork lookups; omitted keeps the legacy all-role behavior.</summary>
     public List<string>? ArtworkRoles { get; set; }
 }
@@ -35,6 +43,18 @@ public sealed class GameMetadataIdentityDto
     public int? SteamGridDbId { get; set; }
     public int? ReleaseYear { get; set; }
     public List<string> Platforms { get; set; } = [];
+    public string? ImageUrl { get; set; }
+}
+/// <summary>One game, with the identity each source gives it.</summary>
+public sealed class GameMetadataCandidateDto
+{
+    public string Name { get; set; } = string.Empty;
+    public int? ReleaseYear { get; set; }
+    public List<string> Platforms { get; set; } = [];
+    public string? ImageUrl { get; set; }
+    /// <summary>The proposals in this preview come from this game.</summary>
+    public bool Selected { get; set; }
+    public List<GameMetadataIdentityDto> Sources { get; set; } = [];
 }
 public sealed class GameMetadataFieldDto
 {
@@ -57,6 +77,7 @@ public sealed class GameMetadataPreviewDto
     public string? Token { get; set; }
     public int? ReviewExpiresInSeconds { get; set; }
     public List<GameMetadataIdentityDto> Matches { get; set; } = [];
+    public List<GameMetadataCandidateDto> Candidates { get; set; } = [];
     public List<GameMetadataFieldDto> Fields { get; set; } = [];
     public Dictionary<string, List<GameMetadataArtworkOptionDto>> ArtworkOptions { get; set; } = [];
     public List<string> Notices { get; set; } = [];

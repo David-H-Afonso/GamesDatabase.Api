@@ -395,4 +395,18 @@ public sealed class MetadataAutofillJobTests(GamesDatabaseApiFactory factory) : 
         source.UnexpectedFailure = false; (await owner.Client.PostAsync($"{Route}/{job.Id}/retry", null)).EnsureSuccessStatusCode(); await Step(host.Services);
         Assert.Equal(1, (await Read(owner, job.Id)).UpdatedGames);
     }
+
+    [Fact]
+    public async Task Keeping_a_review_as_it_is_closes_only_that_item_without_touching_the_game()
+    {
+        using var host = Host(new() { Ambiguous = true }); var owner = await Seed(host.Services, host.CreateClient(), 2); var job = await Start(owner);
+        await Step(host.Services); await Step(host.Services);
+        var before = await owner.Client.GetStringAsync($"/api/games/{owner.Ids[0]}"); var other = await Seed(host.Services, host.CreateClient(), 1);
+        Assert.Equal(HttpStatusCode.NotFound, (await other.Client.PostAsync($"{Route}/{job.Id}/items/{owner.Ids[0]}/keep", null)).StatusCode);
+        using var kept = await owner.Client.PostAsync($"{Route}/{job.Id}/items/{owner.Ids[0]}/keep", null); kept.EnsureSuccessStatusCode();
+        var result = await Read(owner, job.Id); Assert.Equal(1, result.ReviewGames);
+        Assert.NotEqual("review", result.Items.Single(item => item.GameId == owner.Ids[0]).Status); Assert.Equal("review", result.Items.Single(item => item.GameId == owner.Ids[1]).Status);
+        Assert.Equal(before, await owner.Client.GetStringAsync($"/api/games/{owner.Ids[0]}"));
+        Assert.Equal(HttpStatusCode.Conflict, (await owner.Client.PostAsync($"{Route}/{job.Id}/items/{owner.Ids[0]}/keep", null)).StatusCode);
+    }
 }

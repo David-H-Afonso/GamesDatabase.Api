@@ -23,7 +23,9 @@ public sealed class MetadataEditionIntegrationTests(GamesDatabaseApiFactory fact
         public List<PublicGameMetadata> Items { get; set; } = [];
         public bool Failed { get; set; }
         public PublicGameMetadata? Steam { get; set; }
-        public Task<List<GameMetadataIdentityDto>> SearchSteamAsync(string name, CancellationToken token) => Task.FromResult(new List<GameMetadataIdentityDto>());
+        public List<GameMetadataIdentityDto> Store { get; set; } = [];
+        public string? Searched { get; private set; }
+        public Task<List<GameMetadataIdentityDto>> SearchSteamAsync(string name, CancellationToken token) { Searched = name; return Task.FromResult(Store.ToList()); }
         public Task<PublicGameMetadata?> SteamAsync(int id, bool images, CancellationToken token, bool includeArtworkAlternatives = false) => Task.FromResult(Steam);
         public Task<List<PublicGameMetadata>> WikidataAsync(string name, int? appId, CancellationToken token, string? selectedId = null, bool forceRefresh = false) => Failed
             ? throw new MetadataSourceUnavailableException("Wikidata", 90)
@@ -506,5 +508,82 @@ public sealed class MetadataEditionIntegrationTests(GamesDatabaseApiFactory fact
         using var host = Host(facts, deku, images); var owner = await Seed(host.Services, host.CreateClient(), name, platform: "PS5");
         var preview = await Preview(owner, new() { ReviewVersion = 2, IncludeArtwork = false });
         Assert.Contains("wikidataUnavailable", preview.Notices); Assert.DoesNotContain("noChanges", preview.Notices); Assert.Equal(90, preview.RetryAfterSeconds); Assert.Contains(preview.Fields, field => field.Field == "critic" && field.Value.GetInt32() == 95);
+    }
+
+    private static GameMetadataLookupRequest Unified(Action<GameMetadataLookupRequest>? change = null)
+    {
+        var request = new GameMetadataLookupRequest { ReviewVersion = 2, Overwrite = true, Unified = true, ArtworkProvider = "all" };
+        change?.Invoke(request); return request;
+    }
+    private static PublicGameMetadata SteamGame(string name, int appId, int year) => new()
+    {
+        Identity = new() { Source = "steam", SteamAppId = appId, Name = name, ReleaseYear = year, Platforms = ["PC"], Url = $"https://store.steampowered.com/app/{appId}/" },
+        Fields = new() { ["name"] = name, ["released"] = $"{year}-11-05", ["developer"] = "Store studio", ["hero"] = $"https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{appId}/library_hero.jpg" }
+    };
+
+    [Theory]
+    [InlineData("Epic Games")]
+    [InlineData("Emulator")]
+    [InlineData(null)]
+    public async Task A_unified_review_finds_Steam_for_an_unlinked_game_and_shows_its_images_first(string? platform)
+    {
+        var steam = SteamGame("Amber Trail", 100, 2025); var facts = new Facts { Steam = steam, Store = [steam.Identity] };
+        using var host = Host(facts, new Supplemental(Deku("Amber Trail", 2025, "PC", "Switch")), new Artwork());
+        var owner = await Seed(host.Services, host.CreateClient(), "Amber Trail", platform: platform);
+        var preview = await Preview(owner, Unified());
+        Assert.Equal("Store studio", preview.Fields.Single(field => field.Field == "developer").Value.GetString());
+        Assert.Equal(20, preview.Fields.Single(field => field.Field == "story").Value.GetInt32());
+        Assert.Equal("steam", preview.ArtworkOptions["hero"][0].Source); Assert.Contains(preview.ArtworkOptions["hero"], option => option.Source != "steam");
+        var game = Assert.Single(preview.Candidates); Assert.True(game.Selected); Assert.Contains(game.Sources, source => source.DekuDealsSlug == "verified-edition");
+        Assert.DoesNotContain("editionMismatch", preview.Notices);
+    }
+
+    [Fact]
+    public async Task A_console_copy_never_takes_the_PC_store_identity()
+    {
+        var steam = SteamGame("Amber Trail", 100, 2025); var wiki = Wiki("Amber Trail", "Q100", 2025, "Nintendo Switch"); wiki.Identity.SteamAppId = 100;
+        using var host = Host(new Facts { Steam = steam, Store = [steam.Identity], Items = [wiki] }, new Supplemental(Deku("Amber Trail", 2025, "Switch")), new Artwork());
+        var owner = await Seed(host.Services, host.CreateClient(), "Amber Trail", platform: "Nintendo Switch");
+        var preview = await Preview(owner, Unified());
+        Assert.Equal("Verified studio 2025", preview.Fields.Single(field => field.Field == "developer").Value.GetString());
+        Assert.DoesNotContain(preview.Fields, field => field.Source == "steam");
+    }
+
+    [Fact]
+    public async Task Another_search_title_never_renames_the_game_by_itself_and_invalid_searches_are_rejected()
+    {
+        var steam = SteamGame("Amber Trail", 100, 2025); var facts = new Facts { Steam = steam, Store = [steam.Identity] };
+        using var host = Host(facts, new Supplemental(Deku("Amber Trail", 2025, "PC")), new Artwork());
+        var owner = await Seed(host.Services, host.CreateClient(), "Amber Trail Remake");
+        Assert.DoesNotContain((await Preview(owner, Unified())).Fields, field => field.Source == "steam"); Assert.Equal("Amber Trail Remake", facts.Searched);
+        var preview = await Preview(owner, Unified(request => request.SearchName = " Amber Trail "));
+        Assert.Equal("Amber Trail", facts.Searched);
+        Assert.Equal("Amber Trail Remake", preview.Fields.Single(field => field.Field == "name").Current.GetString());
+        foreach (var invalid in new[] { Unified(request => request.SearchName = " "), Unified(request => request.SearchName = new string('a', 251)), Unified(request => { request.ReviewVersion = 1; request.ArtworkProvider = null; }) })
+            Assert.Equal(HttpStatusCode.BadRequest, (await owner.Client.PostAsJsonAsync($"/api/games/{owner.Id}/metadata/preview", invalid)).StatusCode);
+    }
+
+    [Fact]
+    public async Task The_App_ID_published_by_Wikidata_links_a_game_whose_store_title_differs()
+    {
+        var steam = SteamGame("S.T.A.L.K.E.R. 2: Heart of Fixture", 100, 2024); var wiki = Wiki("Stalker 2", "Q100", 2024, "PC"); wiki.Identity.SteamAppId = 100;
+        using var host = Host(new Facts { Steam = steam, Items = [wiki] }, new Supplemental(Deku("S.T.A.L.K.E.R. 2: Heart of Fixture", 2024, "PC")), new Artwork());
+        var owner = await Seed(host.Services, host.CreateClient(), "STALKER 2");
+        var preview = await Preview(owner, Unified());
+        Assert.Equal("steam", preview.Fields.Single(field => field.Field == "developer").Source); Assert.Contains(preview.Fields, field => field.Field == "story");
+        Assert.DoesNotContain("editionMismatch", preview.Notices); Assert.True(Assert.Single(preview.Candidates).Selected);
+    }
+
+    [Fact]
+    public async Task Only_a_confirmed_catalog_page_settles_a_year_mismatch()
+    {
+        var facts = new Facts { Steam = SteamGame("Amber Trail", 100, 2022) };
+        using var host = Host(facts, new Supplemental(Deku("Amber Trail", 2018, "PlayStation 4")), new Artwork());
+        var owner = await Seed(host.Services, host.CreateClient(), "Amber Trail", steamAppId: 100);
+        var doubtful = await Preview(owner, Unified()); Assert.Contains("editionMismatch", doubtful.Notices); Assert.DoesNotContain(doubtful.Fields, field => field.Field == "story");
+        Assert.Contains("editionMismatch", (await Preview(owner, Unified(request => request.DekuDealsSlug = "verified-edition"))).Notices);
+        var chosen = await Preview(owner, Unified(request => { request.DekuDealsSlug = "verified-edition"; request.ConfirmDekuDeals = true; }));
+        Assert.DoesNotContain("editionMismatch", chosen.Notices); Assert.Contains(chosen.Fields, field => field.Field == "story");
+        Assert.Equal("2022-11-05", chosen.Fields.Single(field => field.Field == "released").Value.GetString());
     }
 }

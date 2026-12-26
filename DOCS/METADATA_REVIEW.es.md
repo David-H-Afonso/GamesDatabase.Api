@@ -73,6 +73,26 @@ inexistente/ajeno, 404; juego cambiado, 409. El cliente debe verificar ID, recib
 valores guardados y proveedor antes de anunciar éxito. Una respuesta perdida no
 autoriza repetir una mutación a ciegas.
 
+### Revisión unificada
+
+`unified: true` (solo v2) es lo que envía la web. Resuelve el juego antes que sus imágenes
+sea cual sea la fuente, y reutiliza lecturas recientes salvo con `refresh: true`.
+`overwrite: true` devuelve también campos rellenados; el cliente decide qué sale marcado.
+
+- `searchName` (1-250 caracteres) busca otro título. Nunca renombra el juego.
+- `candidates` (hasta 8) agrupa `matches` por juego: `name`, `releaseYear`, `platforms`,
+  `imageUrl`, `selected` y `sources`. Bandas sonoras, demos, DLC y títulos ajenos no salen
+  si no se buscan por su nombre. Al elegir uno se envían todos sus IDs en una petición.
+- `confirmDekuDeals: true` con `dekuDealsSlug` acepta esa ficha como el mismo juego aunque
+  difieran años o plataformas. Sin él se ignora y se devuelve `editionMismatch`.
+- Van primero las imágenes de Steam, después SteamGridDB, catálogos oficiales y LaunchBox.
+
+Estas reglas mejoran todas las búsquedas: las tiendas de PC son la misma plataforma que
+Steam; las fichas de Deku con igual título se resuelven por el año verificado; un juego de
+consola que llegó después a Steam coincide si la ficha incluye PC y no hay otra con su
+título; y el App ID que publica Wikidata enlaza juegos con otro nombre en la tienda. Una
+búsqueda en la tienda sin resultados se repite sin la edición solo para ofrecer candidatos.
+
 ## Compatibilidad, fuentes y lotes automáticos
 
 - v1 conserva la crítica Steam-Metacritic anterior y la API nueva acepta esos
@@ -161,6 +181,7 @@ plataforma Steam. Metacritic Steam conserva prioridad y se guarda el proveedor r
 | `POST /api/metadata-autofill/jobs/{id}/dismiss` | Ocultar el aviso inactivo, sin borrar historial |
 | `POST /api/metadata-autofill/jobs/{id}/accept-listed-critics` | Aceptar juntas las dudas solo de plataforma; no resuelve ambigüedades reales |
 | `POST /api/metadata-autofill/jobs/{id}/items/{gameId}/review` | Aplicar un `{token,fields}` nuevo y explícito y resolver solo ese elemento de forma atómica |
+| `POST /api/metadata-autofill/jobs/{id}/items/{gameId}/keep` | Cerrar ese elemento pendiente sin cambiar el juego |
 
 Todas las rutas exigen cuenta autenticada y `no-store`; un ID de trabajo ajeno da
 404. Los DTO llevan códigos seguros, coincidencias públicas y nombres de campos

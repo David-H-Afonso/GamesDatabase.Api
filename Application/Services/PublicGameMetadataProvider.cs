@@ -8,7 +8,7 @@ using Microsoft.Extensions.Caching.Memory;
 namespace GamesDatabase.Api.Application.Services;
 
 /// <summary>Public facts only. Bounded Wikidata entity JSON avoids the fragile SPARQL join.</summary>
-public sealed class PublicGameMetadataProvider(IHttpClientFactory clients, ISteamStoreService steam, ISteamArtworkService artwork, IMemoryCache cache, TimeProvider clock) : IPublicGameMetadataProvider
+public sealed partial class PublicGameMetadataProvider(IHttpClientFactory clients, ISteamStoreService steam, ISteamArtworkService artwork, IMemoryCache cache, TimeProvider clock) : IPublicGameMetadataProvider
 {
     private readonly HttpClient client = clients.CreateClient("game-metadata");
     private static string? Text(JsonElement element, string property) => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
@@ -45,14 +45,29 @@ public sealed class PublicGameMetadataProvider(IHttpClientFactory clients, IStea
         return data;
     }
 
+    [GeneratedRegex(@"[\s:\-–—(]+(?:the\s+)?(?:remake|remaster(?:ed)?|goty|game of the year|(?:definitive|complete|enhanced|deluxe|ultimate|gold|special|anniversary|legendary|premium|standard|game of the year|goty)\s+edition)\)?\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex EditionSuffix();
+
+    /// <summary>A store search without results is repeated without the edition wording; the full title still decides a match.</summary>
     public async Task<List<GameMetadataIdentityDto>> SearchSteamAsync(string name, CancellationToken cancellationToken)
+    {
+        var key = "metadata-steam-search:" + name;
+        if (cache.TryGetValue<List<GameMetadataIdentityDto>>(key, out var cached) && cached is not null) return cached.ToList();
+        var result = await StoreSearchAsync(name, cancellationToken);
+        if (result.Count == 0 && EditionSuffix().Replace(name, "").Trim() is { Length: > 1 } shorter && shorter.Length < name.Trim().Length)
+            result = await StoreSearchAsync(shorter, cancellationToken);
+        cache.Set(key, result, TimeSpan.FromMinutes(result.Count == 0 ? 2 : 30));
+        return result.ToList();
+    }
+
+    private async Task<List<GameMetadataIdentityDto>> StoreSearchAsync(string name, CancellationToken cancellationToken)
     {
         using var data = await ReadAsync("https://store.steampowered.com/api/storesearch/?term=" + Uri.EscapeDataString(name) + "&l=english&cc=US", cancellationToken);
         if (data is null || !data.RootElement.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array) throw new MetadataSourceUnavailableException("Steam");
         var result = new List<GameMetadataIdentityDto>();
         foreach (var item in items.EnumerateArray().Take(6))
             if (item.ValueKind == JsonValueKind.Object && item.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.Number && id.TryGetInt32(out var appId) && appId > 0 && Text(item, "name") is { Length: > 0 } title)
-                result.Add(new() { Source = "steam", SteamAppId = appId, Name = title, Platforms = ["PC"], Url = $"https://store.steampowered.com/app/{appId}/" });
+                result.Add(new() { Source = "steam", SteamAppId = appId, Name = title, Platforms = ["PC"], Url = $"https://store.steampowered.com/app/{appId}/", ImageUrl = Text(item, "tiny_image") is { } image && SteamImage(image) ? image : null });
         return result;
     }
 
@@ -115,6 +130,11 @@ public sealed class PublicGameMetadataProvider(IHttpClientFactory clients, IStea
         entity.ValueKind == JsonValueKind.Object && entity.TryGetProperty("claims", out var claims) && claims.ValueKind == JsonValueKind.Object && claims.TryGetProperty(property, out var values) && values.ValueKind == JsonValueKind.Array
         ? values.EnumerateArray().Where(claim => claim.ValueKind == JsonValueKind.Object && Text(claim, "rank") != "deprecated" && claim.TryGetProperty("mainsnak", out var snak) && snak.ValueKind == JsonValueKind.Object && snak.TryGetProperty("datavalue", out var data) && data.ValueKind == JsonValueKind.Object && data.TryGetProperty("value", out _)).Select(claim => claim.GetProperty("mainsnak").GetProperty("datavalue").GetProperty("value")) : [];
     private static List<string> ClaimIds(JsonElement entity, string property) => Claims(entity, property).Where(value => value.ValueKind == JsonValueKind.Object).Select(value => Text(value, "id")).Where(EntityId).Cast<string>().Distinct().Take(20).ToList();
+    private static int? SteamClaim(JsonElement entity)
+    {
+        var ids = Claims(entity, "P1733").Where(value => value.ValueKind == JsonValueKind.String).Select(value => value.GetString()).Distinct().Take(2).ToList();
+        return ids.Count == 1 && int.TryParse(ids[0], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var id) && id > 0 ? id : null;
+    }
     private static List<string> Aliases(JsonElement entity) => entity.TryGetProperty("aliases", out var aliases) && aliases.ValueKind == JsonValueKind.Object
         ? new[] { "en", "mul" }.SelectMany(language => aliases.TryGetProperty(language, out var values) && values.ValueKind == JsonValueKind.Array ? values.EnumerateArray().ToList() : [])
             .Select(value => Text(value, "value")).Where(value => value is { Length: > 0 and <= 250 }).Cast<string>().Distinct().Take(15).ToList() : [];
@@ -157,6 +177,16 @@ public sealed class PublicGameMetadataProvider(IHttpClientFactory clients, IStea
     public async Task<List<PublicGameMetadata>> WikidataAsync(string name, int? appId, CancellationToken cancellationToken, string? selectedId = null, bool forceRefresh = false)
     {
         if (name.Length > 250 || appId is <= 0 || selectedId is not null && !EntityId(selectedId)) return [];
+        // One lookup is several requests and Wikidata limits anonymous readers: reuse the verified facts, not raw pages.
+        var key = $"metadata-wikidata:{selectedId}:{appId}:{name}";
+        if (!forceRefresh && cache.TryGetValue<List<PublicGameMetadata>>(key, out var cached) && cached is not null) return cached.ToList();
+        var output = await WikidataFactsAsync(name, appId, cancellationToken, selectedId);
+        if (output.All(item => item.Notices.Count == 0)) cache.Set(key, output, output.Count == 0 ? TimeSpan.FromMinutes(5) : TimeSpan.FromHours(6));
+        return output.ToList();
+    }
+
+    private async Task<List<PublicGameMetadata>> WikidataFactsAsync(string name, int? appId, CancellationToken cancellationToken, string? selectedId)
+    {
         var found = selectedId is not null ? new List<(string Id, string? Label)> { (selectedId, null) } : await SearchWikiAsync(name, cancellationToken);
         if (selectedId is null && !found.Any(item => item.Label is not null && MetadataEditionMatching.SameTitle(item.Label, name)))
         {
@@ -217,7 +247,7 @@ public sealed class PublicGameMetadataProvider(IHttpClientFactory clients, IStea
                 {
                     Source = "wikidata",
                     WikidataId = match.Id,
-                    SteamAppId = appId,
+                    SteamAppId = appId ?? SteamClaim(entity),
                     Name = title,
                     Url = $"https://www.wikidata.org/wiki/{match.Id}",
                     ReleaseYear = years.Count > 0 ? years.Min() : null,

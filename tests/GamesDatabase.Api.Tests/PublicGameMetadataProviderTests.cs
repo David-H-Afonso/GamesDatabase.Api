@@ -287,4 +287,20 @@ public sealed class PublicGameMetadataProviderTests
         var request = Provider(http, cache).SearchSteamAsync("Cancellable fixture", cancellation.Token); await entered.Task.WaitAsync(TimeSpan.FromSeconds(5)); cancellation.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request);
     }
+
+    [Fact]
+    public async Task An_empty_store_search_is_repeated_without_the_edition_wording_and_reused()
+    {
+        var terms = new List<string>();
+        using var http = new HttpClient(new Handler((request, _) =>
+        {
+            var term = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(request.RequestUri!.Query)["term"].ToString(); terms.Add(term);
+            return Task.FromResult(Json(new { items = term == "Evil 4" ? new object[] { new { type = "app", name = "Evil 4", id = 10, tiny_image = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/10/capsule.jpg" } } : [] }));
+        }));
+        using var cache = new MemoryCache(new MemoryCacheOptions()); var provider = Provider(http, cache);
+        var found = Assert.Single(await provider.SearchSteamAsync("Evil 4 Remake", default));
+        Assert.Equal(10, found.SteamAppId); Assert.NotNull(found.ImageUrl); Assert.Equal(["Evil 4 Remake", "Evil 4"], terms);
+        await provider.SearchSteamAsync("Evil 4 Remake", default); Assert.Equal(2, terms.Count);
+        Assert.Empty(await provider.SearchSteamAsync("Remake", default)); Assert.Equal(3, terms.Count);
+    }
 }

@@ -14,7 +14,10 @@ public static class MetadataEditionMatching
         "switch" or "nintendo switch" => "switch",
         "n64" or "nintendo 64" => "n64",
         "3ds" or "nintendo 3ds" => "3ds",
-        "pc" or "steam" or "windows" or "microsoft windows" => "pc",
+        // Stores and launchers are where a PC copy lives, not another edition of the game.
+        "pc" or "steam" or "windows" or "microsoft windows" or "epic" or "epic games" or "epic games store" or "gog" or "gog com" or "gog galaxy"
+            or "itch io" or "itch" or "ea" or "ea app" or "origin" or "ubisoft" or "ubisoft connect" or "uplay" or "battle net" or "amazon games"
+            or "humble" or "humble bundle" or "rockstar" or "rockstar games launcher" or "microsoft store" or "steam deck" or "linux" => "pc",
         "ps5" or "playstation 5" or "sony playstation 5" => "ps5",
         "ps4" or "playstation 4" or "sony playstation 4" => "ps4",
         "xbox series x" or "xbox series s" or "xbox series x s" or "xbox series" or "microsoft xbox series x s" => "xboxseries",
@@ -30,6 +33,27 @@ public static class MetadataEditionMatching
         if (left.WikidataId is not null && right.WikidataId is not null) return left.WikidataId != right.WikidataId;
         return left.ReleaseYear.HasValue && right.ReleaseYear.HasValue && left.ReleaseYear != right.ReleaseYear
             || left.Platforms.Count > 0 && right.Platforms.Count > 0 && !left.Platforms.Select(Platform).Intersect(right.Platforms.Select(Platform), StringComparer.Ordinal).Any();
+    }
+
+    /// <summary>An emulator does not say which edition was emulated.</summary>
+    public static bool KnownPlatform(string value) => Platform(value) is not ("emulator" or "emulador" or "emulation" or "other" or "otra" or "otros");
+
+    /// <summary>
+    /// A console game that reached PC later keeps its first date in a multi-platform catalog. The catalog must
+    /// list PC itself and know no other game with that title, or an older game could pass for its remake.
+    /// </summary>
+    public static bool SameGameReleasedLaterOnSteam(GameMetadataIdentityDto catalog, GameMetadataIdentityDto steam, IEnumerable<GameMetadataIdentityDto> catalogMatches) =>
+        steam.Source == "steam" && SameTitle(catalog.Name, steam.Name) && catalog.ReleaseYear < steam.ReleaseYear
+        && catalog.Platforms.Any(platform => Platform(platform) == "pc")
+        && catalogMatches.Count(match => SameTitle(match.Name, steam.Name)) <= 1;
+
+    /// <summary>Settles equal titles with a year another source already verified; still null when it cannot.</summary>
+    public static GameMetadataIdentityDto? ByYear(IEnumerable<GameMetadataIdentityDto> candidates, string name, GameMetadataIdentityDto context)
+    {
+        if (context.ReleaseYear is null) return null;
+        var titled = candidates.Where(candidate => SameTitle(candidate.Name, name) && (candidate.ReleaseYear is null || candidate.ReleaseYear == context.ReleaseYear)).ToList();
+        var dated = titled.Where(candidate => candidate.ReleaseYear.HasValue).ToList();
+        return dated.Count == 1 ? dated[0] : dated.Count == 0 && titled.Count == 1 ? titled[0] : null;
     }
 
     public static T? Best<T>(IEnumerable<T> candidates, string name, Func<T, GameMetadataIdentityDto> identity, GameMetadataIdentityDto context) where T : class =>
