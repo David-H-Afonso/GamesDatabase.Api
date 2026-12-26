@@ -99,7 +99,8 @@ a fabricated negative. The worker resumes persisted requested work after restart
 No recurring refresh is scheduled.
 
 Set `browserSources: true` when starting an analysis to include AllKeyShop and
-FitGirl. After Steam work the job enters `waitingBrowser`. The owner can call
+FitGirl. After Steam work the job enters `waitingBrowser`; `DELETE` then gives up
+only the remaining browser checks and ends it `completedPartial`. The owner can call
 `POST /api/steam/wishlist/analysis-jobs/{id}/browser/pair` for a seven-day,
 job-bound credential. The browser sends that credential in `X-DealForge-Token`
 to `POST .../browser/claim` and `POST .../browser/report`. Claims are serial

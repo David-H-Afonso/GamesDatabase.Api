@@ -141,10 +141,12 @@ public sealed partial class SteamWishlistAnalysisJobService(
     {
         if (job.CancelRequested)
         {
+            // With every game read, only the browser checks are given up: the analysis did finish.
+            var unread = items.Any(Pending);
             foreach (var item in items.Where(Pending)) item.Status = "cancelled";
             foreach (var source in items.SelectMany(item => item.Sources?.Values.AsEnumerable() ?? []).Where(BrowserPending))
                 source.Status = "cancelled";
-            job.State = "cancelled";
+            job.State = unread ? "cancelled" : "completedPartial";
         }
         else if (!items.Any(Pending))
         {

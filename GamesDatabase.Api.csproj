@@ -6,9 +6,9 @@
         <ImplicitUsings>enable</ImplicitUsings>
         <!-- One-household API on a shared NAS: server GC keeps a heap per core and held several GiB. DOTNET_gcServer=1 restores it. -->
         <ServerGarbageCollection>false</ServerGarbageCollection>
-        <Version>3.18.1</Version>
-        <AssemblyVersion>3.18.1.0</AssemblyVersion>
-        <FileVersion>3.18.1.0</FileVersion>
+        <Version>3.18.2</Version>
+        <AssemblyVersion>3.18.2.0</AssemblyVersion>
+        <FileVersion>3.18.2.0</FileVersion>
         <Authors>David H. Afonso</Authors>
         <Product>Games Database API</Product>
         <Description>Owned game libraries, playthroughs, Steam integrations and safe data workflows with ASP.NET Core</Description>
