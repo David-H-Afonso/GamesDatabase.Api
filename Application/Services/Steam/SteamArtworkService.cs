@@ -11,7 +11,11 @@ public sealed class SteamArtworkService(ISteamStoreService store) : ISteamArtwor
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(appId);
         cancellationToken.ThrowIfCancellationRequested();
-        var assets = await store.GetAssetUrlsAsync(appId, cancellationToken);
+        // Alternatives always need the store page too: ask for both at once.
+        var storePage = includeAlternatives ? store.GetCommunityIconUrlAsync(appId, cancellationToken) : null;
+        var published = store.GetAssetUrlsAsync(appId, cancellationToken);
+        if (storePage is not null) await Task.WhenAll(published, storePage);
+        var assets = await published;
         cancellationToken.ThrowIfCancellationRequested();
         var result = new SteamAssetUrlsDto
         {
@@ -27,7 +31,7 @@ public sealed class SteamArtworkService(ISteamStoreService store) : ISteamArtwor
             logoOptions.Insert(0, new("community-icon", primaryLogo));
         if (includeAlternatives || result.LogoUrl is null)
         {
-            var fallbackLogo = LogoCandidate(await store.GetCommunityIconUrlAsync(appId, cancellationToken), appId);
+            var fallbackLogo = LogoCandidate(await (storePage ?? store.GetCommunityIconUrlAsync(appId, cancellationToken)), appId);
             cancellationToken.ThrowIfCancellationRequested();
             if (fallbackLogo is not null && logoOptions.All(option => option.Url != fallbackLogo))
                 logoOptions.Add(new("store-page", fallbackLogo));

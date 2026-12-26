@@ -26,7 +26,7 @@ Content-Type: application/json
 Optional identities are `steamAppId`, `wikidataId`, `dekuDealsSlug` and `launchBoxId`; validate and
 retain deliberate choices across subsequent edition selection. A stored Steam App
 ID cannot be changed through this endpoint. `reviewVersion` defaults to 1; group
-flags default true. Preview is bounded to 30 requests/minute per account.
+flags default true. Preview is bounded to 60 requests/minute per account.
 Optional `bestMatch: true` also accepts one unique cosmetic Steam/Wikidata title
 match; exact matches stay preferred. Deku accepts unique cosmetic matches too.
 Numbers and edition words remain significant; no first/fuzziest result is guessed.
@@ -87,6 +87,11 @@ images whatever the artwork source, and reuses recent source reads unless `refre
 - `confirmDekuDeals: true` with `dekuDealsSlug` accepts that page as the same game when the
   years or platforms differ. Without it the page is ignored and `editionMismatch` returned.
 - Steam images come first, then SteamGridDB, official catalogs and LaunchBox.
+- To show the facts sooner, the web client first sends `includeArtwork: false` and then the
+  same search with `includeArtwork: true`. The second reuses what was just read, and its
+  signed plan covers facts and images. Independent sources are read at the same time.
+- Two or three Deku pages with one title are settled when only one links the verified Steam
+  App ID or names the same developer. Otherwise the client is still asked.
 
 All lookups benefit from these rules: PC stores are the same platform as Steam; Deku pages
 with one title are settled by the verified release year; a console game that reached Steam
@@ -139,7 +144,7 @@ Without it, the other sources remain available.
 Discovery is bounded and cached; URLs use an HTTPS host/path allowlist, requests
 have no cookies/automatic redirects, and 403/429 Retry-After windows are respected.
 Raster bytes must fully decode within 8MB/20MP and fit the requested role. Public
-LaunchBox HTML is cached for six hours and image verification for 24 hours; explicit
+LaunchBox HTML is kept compressed for 30 minutes and image verification for 24 hours; explicit
 replacement refreshes these caches without bypassing cooldowns. Deku empty searches
 expire after five minutes, not an hour. Its page also supplies verified release dates
 and artwork when critic/duration fields need no changes.
@@ -190,7 +195,9 @@ optional source supplied data. A review can coexist with fields already saved.
 The worker starts no unsolicited scan. It consumes only persisted explicit work,
 claims a two-minute process lease and checkpoints every item. The game mutation,
 history and durable job receipt share one SQLite transaction. If a commit response
-is uncertain, the ledger—not a repeated blind write—determines recovery. Closing
+is uncertain, the ledger—not a repeated blind write—determines recovery. Games are saved
+one at a time and in order, while the sources of the next three are read ahead. After 40
+lookups in a row it slows to one every 1.75 s to respect Steam's limits. Closing
 the browser/logging out stops only observation; API restart resumes pending work
 after the previous lease expires. The server must be running to process work.
 

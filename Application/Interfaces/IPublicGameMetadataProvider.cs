@@ -13,6 +13,9 @@ public sealed class PublicGameMetadata
     public string? CriticScope { get; set; }
     // Server-side discovery evidence, never accepted as arbitrary client URLs.
     public List<string> OfficialUrls { get; set; } = [];
+    /// <summary>Steam pages a catalog links to. They confirm an identity; another ID can be a different package of the same game.</summary>
+    public List<int> SteamAppIds { get; set; } = [];
+    public string? ListedDeveloper { get; set; }
     public string? CommonsLogo { get; set; }
     public Dictionary<string, string> ArtworkCandidates { get; set; } = [];
     public List<string> Aliases { get; set; } = [];

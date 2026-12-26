@@ -26,7 +26,7 @@ Content-Type: application/json
 Las identidades opcionales son `steamAppId`, `wikidataId`, `dekuDealsSlug` y `launchBoxId`.
 Valídalas y conserva las elecciones deliberadas al seleccionar otra fuente/edición.
 Esta ruta no cambia el App ID Steam guardado. `reviewVersion` vale 1 por defecto;
-los grupos valen true. La consulta tiene un límite de 12/minuto por cuenta.
+los grupos valen true. La consulta tiene un límite de 60/minuto por cuenta.
 `bestMatch: true` opcional acepta también una única coincidencia cosmética en Steam/
 Wikidata, priorizando la exacta. Deku admite coincidencias cosméticas únicas.
 Los números y palabras de edición siguen contando; no se elige el primer resultado.
@@ -86,6 +86,11 @@ sea cual sea la fuente, y reutiliza lecturas recientes salvo con `refresh: true`
 - `confirmDekuDeals: true` con `dekuDealsSlug` acepta esa ficha como el mismo juego aunque
   difieran años o plataformas. Sin él se ignora y se devuelve `editionMismatch`.
 - Van primero las imágenes de Steam, después SteamGridDB, catálogos oficiales y LaunchBox.
+- Para enseñar antes los datos, la web pide primero `includeArtwork: false` y luego la misma
+  búsqueda con `includeArtwork: true`. La segunda reutiliza lo ya leído y su plan firmado
+  incluye datos e imágenes. Las fuentes independientes se consultan a la vez.
+- Dos o tres fichas de Deku con igual título se resuelven si solo una enlaza el App ID de
+  Steam verificado o nombra a la misma desarrolladora. Si no, se sigue preguntando.
 
 Estas reglas mejoran todas las búsquedas: las tiendas de PC son la misma plataforma que
 Steam; las fichas de Deku con igual título se resuelven por el año verificado; un juego de
@@ -141,7 +146,7 @@ disponibles las demás fuentes.
 Las consultas están acotadas y usan caché, HTTPS y una lista de hosts/rutas; no
 envían cookies ni siguen redirecciones automáticas y respetan Retry-After/403/429.
 La imagen debe decodificarse entera dentro de 8MB/20MP y tener dimensiones adecuadas
-para su rol. El HTML público de LaunchBox se conserva seis horas y su verificación
+para su rol. El HTML público de LaunchBox se conserva 30 minutos comprimido y su verificación
 de imagen, 24 horas. Reemplazar refresca esas cachés sin saltarse las pausas. Las
 búsquedas vacías de Deku caducan en cinco minutos; su página aporta fecha e imágenes
 aunque crítica/duraciones no necesiten cambios.
@@ -194,6 +199,8 @@ El worker no inicia escaneos por sí solo: consume trabajo explícito persistido
 reclama un lease de dos minutos y confirma cada elemento. Mutación del juego,
 historial y recibo del lote comparten una transacción SQLite. Ante un resultado de
 commit incierto decide el registro persistido, no un guardado repetido a ciegas.
+Se guarda un juego cada vez y en orden, pero las fuentes de los tres siguientes se leen por
+adelantado. Tras 40 consultas seguidas baja a una cada 1,75 s para respetar a Steam.
 Cerrar web/sesión detiene solo la observación; tras reiniciar la API se retoma lo
 pendiente al caducar el lease anterior. El servidor debe estar encendido.
 

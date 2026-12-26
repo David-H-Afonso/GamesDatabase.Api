@@ -34,6 +34,9 @@ public sealed partial class DekuDealsDurationProvider(IHttpClientFactory clients
     [GeneratedRegex(@"^https://opencritic\.com/game/[1-9][0-9]*/[a-z0-9]+(?:-[a-z0-9]+)*$")]
     private static partial Regex OpenCriticLink();
 
+    [GeneratedRegex(@"^https://store\.steampowered\.com/app/(?<id>[1-9][0-9]{0,8})(?:[/?]|$)")]
+    private static partial Regex SteamLink();
+
     public static bool ValidSlug(string? slug) => slug is { Length: > 0 and <= 160 } && SlugPattern().IsMatch(slug);
     public static bool ValidCriticUrl(string? provider, string? url) => url is { Length: > 0 and <= 600 } && (provider == "Metacritic" ? MetacriticLink().IsMatch(url) : provider == "OpenCritic" && OpenCriticLink().IsMatch(url));
     private static string Text(HtmlNode node) => Whitespace().Replace(HtmlEntity.DeEntitize(node.InnerText), " ").Trim();
@@ -121,6 +124,10 @@ public sealed partial class DekuDealsDurationProvider(IHttpClientFactory clients
             identity.Platforms = Text(platformRows[0])["Platforms:".Length..].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Where(value => value.Length <= 80).Take(12).ToList();
         result.OfficialUrls = document.DocumentNode.SelectNodes("//main//a[@href]")?.Select(anchor => HtmlEntity.DeEntitize(anchor.GetAttributeValue("href", "")))
             .Where(url => url.StartsWith("https://www.nintendo.com/", StringComparison.Ordinal) && url.Length <= 600).Distinct().Take(5).ToList() ?? [];
+        result.SteamAppIds = document.DocumentNode.SelectNodes("//main//a[@href]")?.Select(anchor => SteamLink().Match(anchor.GetAttributeValue("href", "")))
+            .Where(match => match.Success).Select(match => int.Parse(match.Groups["id"].Value, CultureInfo.InvariantCulture)).Distinct().Take(10).ToList() ?? [];
+        var developerRows = details?.Where(row => Text(row.SelectSingleNode("./strong")!) == "Developer:").ToList();
+        if (developerRows?.Count == 1 && Text(developerRows[0])["Developer:".Length..].Trim() is { Length: > 0 and <= 150 } developer) result.ListedDeveloper = developer;
         var screenshot = document.DocumentNode.SelectNodes("//main//*[@id='screenshotsCarousel']//img[@alt='Screenshot']")?
             .Select(node => HtmlEntity.DeEntitize(node.GetAttributeValue("data-src", node.GetAttributeValue("src", "")))).FirstOrDefault(PublicArtworkUrl.Valid);
         if (screenshot is not null) result.ArtworkCandidates["hero"] = screenshot;

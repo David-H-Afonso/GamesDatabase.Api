@@ -75,7 +75,8 @@ public sealed class PublicGameMetadataProviderTests
         var result = await Provider(http, cache, store, artwork).SteamAsync(100, true, default);
         Assert.Equal(new[] { "logo", "name" }, result!.Fields.Keys.Order()); Assert.Contains("content-hash", (string)result.Fields["logo"]);
         store.Details = null;
-        var artworkWithoutStoreDetails = await Provider(http, cache, store, artwork).SteamAsync(100, true, default);
+        using var later = new MemoryCache(new MemoryCacheOptions());
+        var artworkWithoutStoreDetails = await Provider(http, later, store, artwork).SteamAsync(100, true, default);
         Assert.Equal("steam", artworkWithoutStoreDetails!.Identity.Source);
         Assert.Contains("logo", artworkWithoutStoreDetails.Fields.Keys);
         Assert.Equal(2, artwork.Reads);

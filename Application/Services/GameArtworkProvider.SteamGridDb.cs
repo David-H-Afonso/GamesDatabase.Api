@@ -19,7 +19,7 @@ public sealed partial class GameArtworkProvider
         if (key is null || !Regex.IsMatch(key, "^[A-Za-z0-9_-]{16,128}$")) return null;
         const string origin = "https://www.steamgriddb.com/api/v2";
         var path = edition.SteamAppId.HasValue ? "/games/steam/" + edition.SteamAppId.Value.ToString(CultureInfo.InvariantCulture) : "/search/autocomplete/" + Uri.EscapeDataString(edition.Name);
-        using var response = await JsonAsync(origin + path, token, key);
+        using var response = await JsonAsync(origin + path, token, search.Refresh, key);
         if (response is null || response.RootElement.ValueKind != JsonValueKind.Object || !response.RootElement.TryGetProperty("success", out var success) || success.ValueKind != JsonValueKind.True || !response.RootElement.TryGetProperty("data", out var data)) throw new JsonException("Invalid SteamGridDB search response.");
         var rows = data.ValueKind == JsonValueKind.Array ? data.EnumerateArray().Take(15).ToList() : data.ValueKind == JsonValueKind.Object ? [data] : [];
         var candidates = new List<(int Id, GameMetadataIdentityDto Identity)>();
@@ -33,7 +33,7 @@ public sealed partial class GameArtworkProvider
         }
         candidates = candidates.DistinctBy(candidate => candidate.Id).Take(10).ToList();
         if (!edition.SteamAppId.HasValue)
-            search.Result.Matches.AddRange(candidates.Select(candidate => candidate.Identity));
+            lock (search.Result) search.Result.Matches.AddRange(candidates.Select(candidate => candidate.Identity));
         var selected = selectedId.HasValue
             ? candidates.SingleOrDefault(candidate => candidate.Id == selectedId.Value)
             : edition.SteamAppId.HasValue || candidates.Count == 1 ? candidates.FirstOrDefault() : default;
@@ -51,12 +51,14 @@ public sealed partial class GameArtworkProvider
             var filters = $"?types=static&nsfw=false&humor=false&epilepsy=false&limit={limit}";
             try
             {
-                using var assets = await JsonAsync(origin + "/" + resource + "/game/" + selected.Id.ToString(CultureInfo.InvariantCulture) + filters, token, key);
+                using var assets = await JsonAsync(origin + "/" + resource + "/game/" + selected.Id.ToString(CultureInfo.InvariantCulture) + filters, token, search.Refresh, key);
                 if (assets is null || assets.RootElement.ValueKind != JsonValueKind.Object || !assets.RootElement.TryGetProperty("success", out var ok) || ok.ValueKind != JsonValueKind.True || !assets.RootElement.TryGetProperty("data", out var items) || items.ValueKind != JsonValueKind.Array) throw new JsonException("Invalid SteamGridDB artwork response.");
                 var assetCandidates = items.EnumerateArray().Take(includeArtworkOptions ? int.MaxValue : limit)
                     .Where(item => item.ValueKind == JsonValueKind.Object)
                     .Where(asset => !new[] { "nsfw", "humor", "epilepsy" }.Any(flag => asset.TryGetProperty(flag, out var value) && value.ValueKind == JsonValueKind.True))
-                    .Select(asset => (Url: Text(asset, "url"), Id: asset.TryGetProperty("id", out var assetId) && assetId.ValueKind == JsonValueKind.Number && assetId.TryGetInt32(out var id) && id > 0 ? id : 0))
+                    .Select(asset => (Url: Text(asset, "url"), Id: Number(asset, "id"),
+                        HasSize: Number(asset, "width") > 0 && Number(asset, "height") > 0,
+                        Published: ArtworkQuality.Published(manualIcon ? "icon" : role, Number(asset, "width"), Number(asset, "height"))))
                     .Where(candidate => (!includeArtworkOptions || candidate.Id > 0) && candidate.Url is { } url
                         && SteamGridDbAssetUrl(url, resource, manualIcon))
                     .DistinctBy(candidate => includeArtworkOptions ? candidate.Id.ToString(CultureInfo.InvariantCulture) : candidate.Url!)
@@ -65,7 +67,10 @@ public sealed partial class GameArtworkProvider
                     return (role, [], await BestImageAsync(assetCandidates.Select(candidate => candidate.Url!), role, search, token));
 
                 var verified = new List<(int Id, string Url, ArtworkQuality Quality)>();
-                foreach (var batch in assetCandidates.Chunk(6))
+                // SteamGridDB publishes the size of every image. A person looks at these alternatives before saving one,
+                // so downloading up to fifty originals only to sort them made the review wait for seconds.
+                verified.AddRange(assetCandidates.Where(candidate => candidate.Published is not null).Select(candidate => (candidate.Id, candidate.Url!, candidate.Published!)));
+                foreach (var batch in assetCandidates.Where(candidate => !candidate.HasSize).Chunk(6))
                 {
                     if (token.IsCancellationRequested || verified.Count >= ManualArtworkLimit) break;
                     var measured = await Task.WhenAll(batch.Select(async candidate =>
@@ -116,6 +121,9 @@ public sealed partial class GameArtworkProvider
             return automatic.ToArray();
         }
     }
+
+    private static int Number(JsonElement value, string key) =>
+        value.TryGetProperty(key, out var item) && item.ValueKind == JsonValueKind.Number && item.TryGetInt32(out var number) && number > 0 ? number : 0;
 
     private static bool SteamGridDbAssetUrl(string url, string resource, bool allowIcon)
     {

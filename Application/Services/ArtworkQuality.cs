@@ -22,6 +22,22 @@ internal sealed record ArtworkQuality(int Width, int Height, long VisiblePixels,
         };
     }
 
+    /// <summary>The same size rules for a catalog that publishes dimensions. Transparency stays unknown.</summary>
+    public static ArtworkQuality? Published(string role, int width, int height)
+    {
+        if (width <= 0 || height <= 0) return null;
+        var ratio = (double)width / height;
+        var valid = role switch
+        {
+            "cover" => width >= 200 && ratio is >= 0.45 and <= 0.95,
+            "hero" => width >= 600 && ratio >= 1.4,
+            "logo" => width >= 200 && height >= 60,
+            "icon" => width >= 16 && height >= 16,
+            _ => false
+        };
+        return valid ? new(width, height, (long)width * height, false, null) : null;
+    }
+
     private static ArtworkQuality? MeasureLogo(SKBitmap bitmap)
     {
         var pixels = bitmap.GetPixelSpan();

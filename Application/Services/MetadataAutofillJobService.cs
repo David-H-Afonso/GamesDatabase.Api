@@ -233,12 +233,24 @@ public sealed class MetadataAutofillJobService(GamesDbContext db, IGameMetadataS
         return CatalogServiceResult<MetadataAutofillJobDto>.Ok(Snapshot(job));
     }
 
+    public async Task<List<MetadataAutofillUpcoming>?> UpcomingAsync(int count, CancellationToken token = default)
+    {
+        var now = Now;
+        var job = await Available(now).AsNoTracking().FirstOrDefaultAsync(token);
+        if (job is null) return null;
+        return job.CancelRequested ? []
+            : Entries(job).Where(Pending).Take(count).Select(item => new MetadataAutofillUpcoming(job.Id, job.UserId, item.GameId, item.Attempts, LookupRequest(job))).ToList();
+    }
+
+    private static GameMetadataLookupRequest LookupRequest(MetadataAutofillJob job) => new() { ReviewVersion = 2, Overwrite = job.Overwrite, BestMatch = true };
+    private IQueryable<MetadataAutofillJob> Available(DateTime now) => db.MetadataAutofillJobs
+        .Where(job => job.ActiveUserId != null && (job.NextAttemptAt == null || job.NextAttemptAt <= now || job.CancelRequested) && (job.LeaseOwner == null || job.LeaseUntil <= now))
+        .OrderBy(job => job.UpdatedAt).ThenBy(job => job.CreatedAt);
+
     public async Task<bool> ProcessNextAsync(string workerId, CancellationToken token = default)
     {
         var now = Now;
-        var candidate = await db.MetadataAutofillJobs.AsNoTracking()
-            .Where(job => job.ActiveUserId != null && (job.NextAttemptAt == null || job.NextAttemptAt <= now || job.CancelRequested) && (job.LeaseOwner == null || job.LeaseUntil <= now))
-            .OrderBy(job => job.UpdatedAt).ThenBy(job => job.CreatedAt).FirstOrDefaultAsync(token);
+        var candidate = await Available(now).AsNoTracking().FirstOrDefaultAsync(token);
         if (candidate is null) return false;
         var claimed = await db.MetadataAutofillJobs.Where(job => job.Id == candidate.Id && job.Revision == candidate.Revision && (job.LeaseOwner == null || job.LeaseUntil <= now))
             .ExecuteUpdateAsync(setters => setters.SetProperty(job => job.LeaseOwner, workerId).SetProperty(job => job.LeaseUntil, now.AddMinutes(2)).SetProperty(job => job.Revision, job => job.Revision + 1), token);
@@ -260,7 +272,7 @@ public sealed class MetadataAutofillJobService(GamesDbContext db, IGameMetadataS
             var current = await db.Games.AsNoTracking().Where(game => game.Id == item.GameId && game.UserId == job.UserId).Select(game => new { game.UpdatedAt }).SingleOrDefaultAsync(token);
             if (current is null) { await RecordOutcome(job.Id, item.GameId, workerId, "failed", ["gameUnavailable"], token); return true; }
             if (current.UpdatedAt != item.ExpectedUpdatedAt) { await RecordOutcome(job.Id, item.GameId, workerId, "review", ["gameChanged"], token); return true; }
-            var response = await metadata.PreviewAsync(item.GameId, job.UserId, new() { ReviewVersion = 2, Overwrite = job.Overwrite, BestMatch = true }, token);
+            var response = await metadata.PreviewAsync(item.GameId, job.UserId, LookupRequest(job), token);
             if (!response.Success || response.Data is null) { await RecordOutcome(job.Id, item.GameId, workerId, "failed", ["lookupFailed"], token); return true; }
             var preview = response.Data;
             var sourceFailed = preview.Notices.Any(SourceFailures.Contains);

@@ -128,6 +128,29 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
         _ => false
     };
 
+    /// <summary>
+    /// Two games can share a title. The catalog page settles it when it links to this exact Steam game, or when
+    /// it names the same developer and links to no other one. Anything less stays a choice for the user.
+    /// </summary>
+    private async Task<GameDurationLookup> ConfirmedBySteamAsync(GameDurationLookup unsettled, string name, PublicGameMetadata steam, CancellationToken token)
+    {
+        var titled = unsettled.Matches.Where(match => match.DekuDealsSlug is not null && MetadataEditionMatching.SameTitle(match.Name, name)).ToList();
+        if (titled.Count is < 2 or > 3 || steam.Identity.SteamAppId is not { } appId) return unsettled;
+        var pages = new List<GameDurationLookup>();
+        foreach (var match in titled)
+        {
+            var page = await durations.LookupAsync(name, match.DekuDealsSlug, token);
+            if (page.Unavailable) return unsettled;
+            if (page.Metadata is not null) pages.Add(page);
+        }
+        var linked = pages.Where(page => page.Metadata!.SteamAppIds.Contains(appId)).ToList();
+        if (linked.Count > 0) return linked.Count == 1 ? linked[0] : unsettled;
+        var developer = steam.Fields.GetValueOrDefault("developer") as string;
+        var credited = pages.Where(page => page.Metadata!.SteamAppIds.Count == 0 && developer is not null && page.Metadata.ListedDeveloper is { } listed
+            && MetadataEditionMatching.SameTitle(listed, developer)).ToList();
+        return credited.Count == 1 ? credited[0] : unsettled;
+    }
+
     public async Task<CatalogServiceResult<GameMetadataPreviewDto>> PreviewAsync(int gameId, int userId, GameMetadataLookupRequest request, CancellationToken cancellationToken = default)
     {
         if (request.ReviewVersion is not (1 or 2)) return CatalogServiceResult<GameMetadataPreviewDto>.BadRequest("Invalid metadata review version.");
@@ -162,7 +185,8 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
             return CatalogServiceResult<GameMetadataPreviewDto>.BadRequest("Steam artwork requires a linked App ID.");
         var result = new GameMetadataPreviewDto { Overwrite = request.Overwrite, ReviewVersion = request.ReviewVersion };
         var library = new GameMetadataIdentityDto { Name = title, ReleaseYear = MetadataEditionMatching.Year(game.Released), Platforms = game.Platform?.UserId == userId && MetadataEditionMatching.KnownPlatform(game.Platform.Name) ? [game.Platform.Name] : [] };
-        var refresh = request.Unified ? request.Refresh : request.ReviewVersion == 2 && request.Overwrite;
+        // A batch reuses what its worker has just prepared; only a person asks for a fresh reading.
+        var refresh = request.Unified || request.BestMatch ? request.Refresh : request.ReviewVersion == 2 && request.Overwrite;
         void Unavailable(string notice, Exception? error = null)
         {
             result.Notices.Add(notice);
@@ -176,6 +200,14 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
         deadline.CancelAfter(TimeSpan.FromSeconds(25));
         var token = deadline.Token;
         PublicGameMetadata? steam = null;
+        var needsDurations = request.IncludeDurations && (request.Overwrite || Empty(game.Story) || Empty(game.Completion));
+        // Deku Deals is asked by name and does not need Steam's answer, only its title. Start as soon as one is known.
+        (string Name, Task<GameDurationLookup> Lookup)? early = null;
+        void StartDurations(string name)
+        {
+            if ((request.Unified || request.BestMatch) && needsDurations && request.DekuDealsSlug is null && request.WikidataId is null)
+                early ??= (name, durations.LookupAsync(name, null, token, forceRefresh: refresh));
+        }
         var requireExplicitArtworkIdentity = !request.Unified && request.ArtworkProvider is "steamgriddb" or "all" && !game.SteamAppId.HasValue
             && !request.SteamAppId.HasValue && !request.SteamGridDbId.HasValue;
         if (!appId.HasValue && request.WikidataId is null && request.DekuDealsSlug is null && !requireExplicitArtworkIdentity)
@@ -184,13 +216,17 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
             {
                 var matches = await sources.SearchSteamAsync(title, token);
                 result.Matches.AddRange(matches);
-                appId = MetadataEditionMatching.Best(matches, title, match => match, library)?.SteamAppId;
+                var match = MetadataEditionMatching.Best(matches, title, match => match, library);
+                appId = match?.SteamAppId;
+                StartDurations(match?.Name ?? title);
             }
             catch (Exception error) when (error is HttpRequestException or JsonException or OperationCanceledException && !cancellationToken.IsCancellationRequested) { Unavailable("steamUnavailable", error); }
         }
         if (request.Unified && appId.HasValue) includeSteamArtwork = request.IncludeArtwork && IncludesProvider("steam");
         if (appId.HasValue)
         {
+            // The store name is not known yet and a library title can be personal: only a review bets on it, and only a matching answer is used.
+            if (request.Unified) StartDurations(title);
             try { steam = await sources.SteamAsync(appId.Value, includeSteamArtwork, token, includeArtworkAlternatives: request.ArtworkProvider is "steam" or "all"); }
             catch (Exception error) when (error is HttpRequestException or JsonException or OperationCanceledException && !cancellationToken.IsCancellationRequested) { Unavailable("steamUnavailable", error); }
         }
@@ -225,12 +261,12 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
         }
         var durationName = request.WikidataId is not null && chosenWiki is null ? null
             : !string.IsNullOrWhiteSpace(steam?.Identity.Name) ? steam.Identity.Name : chosenWiki?.Identity.Name;
-        var needsDurations = request.IncludeDurations && (request.Overwrite || Empty(game.Story) || Empty(game.Completion));
         var needsCritic = request.IncludeCritic && request.ReviewVersion == 2 && (request.Overwrite || Empty(game.Critic)) && !HasCritic(steam);
         var needsDate = (request.Overwrite || Empty(game.Released)) && steam?.Fields.ContainsKey("released") != true && chosenWiki?.Fields.ContainsKey("released") != true;
         var needsArtwork = request.IncludeArtwork && artworkRoles.Any(field => (request.Overwrite || Empty(Current(game, field)))
             && (request.ArtworkProvider is not null || steam?.Fields.ContainsKey(field) != true || field == "logo" && steam?.Fields.GetValueOrDefault("logo") is string steamLogo && PublicArtworkUrl.IsSteamCommunityIcon(steamLogo)));
         GameDurationLookup? duration = null;
+        var settledBySteam = false;
         if (needsDurations || needsCritic || needsDate || needsArtwork || request.DekuDealsSlug is not null)
         {
             // A reviewed edition must not silently revert to the custom library
@@ -238,14 +274,22 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
             if (durationName is null && (request.SteamAppId.HasValue || request.WikidataId is not null || request.BestMatch && game.SteamAppId.HasValue)) result.Notices.Add("chooseIdentity");
             else try
                 {
-                    duration = await durations.LookupAsync(durationName ?? title, request.DekuDealsSlug, token, forceRefresh: refresh);
+                    var catalogName = durationName ?? title;
+                    if (early is { } started && MetadataEditionMatching.SameTitle(started.Name, catalogName)) (catalogName, duration) = (started.Name, await started.Lookup);
+                    else duration = await durations.LookupAsync(catalogName, request.DekuDealsSlug, token, forceRefresh: refresh);
                     if (duration.Metadata is null && !duration.Unavailable && !duration.IdentityConfirmed && request.DekuDealsSlug is null
-                        && MetadataEditionMatching.ByYear(duration.Matches, durationName ?? title, steam?.Identity ?? chosenWiki?.Identity ?? library) is { DekuDealsSlug: { } sameYear })
-                        duration = await durations.LookupAsync(durationName ?? title, sameYear, token);
+                        && MetadataEditionMatching.ByYear(duration.Matches, catalogName, steam?.Identity ?? chosenWiki?.Identity ?? library) is { DekuDealsSlug: { } sameYear })
+                        duration = await durations.LookupAsync(catalogName, sameYear, token);
+                    if (duration.Metadata is null && !duration.Unavailable && !duration.IdentityConfirmed && request.DekuDealsSlug is null && steam is not null)
+                    {
+                        var settled = await ConfirmedBySteamAsync(duration, catalogName, steam, token);
+                        settledBySteam = settled != duration;
+                        duration = settled;
+                    }
                     if (duration.Metadata is null && !duration.Unavailable && request.DekuDealsSlug is null && chosenWiki is not null)
                     {
                         var aliasMatches = duration.Matches.Where(match => match.Source == "dekudeals" && DekuDealsDurationProvider.ValidSlug(match.DekuDealsSlug) && chosenWiki.Aliases.Any(alias => MetadataEditionMatching.SameTitle(alias, match.Name))).ToList();
-                        if (aliasMatches.Count == 1) duration = await durations.LookupAsync(durationName ?? title, aliasMatches[0].DekuDealsSlug, token);
+                        if (aliasMatches.Count == 1) duration = await durations.LookupAsync(catalogName, aliasMatches[0].DekuDealsSlug, token);
                     }
                     result.Matches.AddRange(duration.Matches);
                     if (duration.RetryAfterSeconds.HasValue) result.RetryAfterSeconds = Math.Max(result.RetryAfterSeconds ?? 0, duration.RetryAfterSeconds.Value);
@@ -266,6 +310,8 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
                 }
                 catch (Exception error) when (error is HttpRequestException or OperationCanceledException && !cancellationToken.IsCancellationRequested) { Unavailable(needsDurations ? "durationSourceUnavailable" : needsCritic ? "criticSourceUnavailable" : "catalogSourceUnavailable", error); }
         }
+        // An early lookup for another title was only a head start: its outcome, failures included, belongs to nobody.
+        if (early is { } unused) await Task.WhenAny(unused.Lookup);
         var deku = duration?.Metadata;
         var explicitRoot = request.WikidataId is not null || request.SteamAppId.HasValue || game.SteamAppId.HasValue || request.DekuDealsSlug is not null;
         if (request.DekuDealsSlug is not null && deku is not null && request.WikidataId is null && steam is null)
@@ -283,7 +329,7 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
         {
             var anchor = steam?.Identity ?? chosenWiki?.Identity ?? (request.DekuDealsSlug is not null ? deku.Identity : library);
             var chosenByUser = request.Unified && request.ConfirmDekuDeals && request.DekuDealsSlug is not null;
-            var port = steam is not null && MetadataEditionMatching.SameGameReleasedLaterOnSteam(deku.Identity, steam.Identity, duration!.Matches);
+            var port = settledBySteam || steam?.Identity.SteamAppId is { } confirmedId && deku.SteamAppIds.Contains(confirmedId) || steam is not null && MetadataEditionMatching.SameGameReleasedLaterOnSteam(deku.Identity, steam.Identity, duration!.Matches);
             if (!chosenByUser && !port && (disagreement || !(chosenWiki is not null ? SameMetadataTitle(chosenWiki, deku) : MetadataEditionMatching.SameTitle(deku.Identity.Name, anchor.Name)) || MetadataEditionMatching.Conflicts(deku.Identity, anchor))) result.Notices.Add("editionMismatch");
             else facts.Add(deku);
         }

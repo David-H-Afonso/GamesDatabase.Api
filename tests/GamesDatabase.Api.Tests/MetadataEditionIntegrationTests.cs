@@ -39,6 +39,15 @@ public sealed class MetadataEditionIntegrationTests(GamesDatabaseApiFactory fact
             Reads++; return Task.FromResult(new GameDurationLookup { Metadata = value, Matches = [value.Identity], IdentityConfirmed = true });
         }
     }
+    /// <summary>A catalog with several games of the same title: nothing is confirmed until one page is opened.</summary>
+    private sealed class SameTitleCatalog(params PublicGameMetadata[] pages) : IGameDurationProvider
+    {
+        public Task<GameDurationLookup> LookupAsync(string name, string? selectedSlug, CancellationToken token, bool forceRefresh = false)
+        {
+            var page = pages.SingleOrDefault(item => item.Identity.DekuDealsSlug == selectedSlug);
+            return Task.FromResult(new GameDurationLookup { Metadata = page, IdentityConfirmed = page is not null, Matches = pages.Select(item => new GameMetadataIdentityDto { Source = "dekudeals", Name = item.Identity.Name, DekuDealsSlug = item.Identity.DekuDealsSlug, Url = item.Identity.Url }).ToList() });
+        }
+    }
     private sealed class Artwork(bool available = true) : IGameArtworkProvider
     {
         public int Reads { get; private set; }
@@ -102,10 +111,10 @@ public sealed class MetadataEditionIntegrationTests(GamesDatabaseApiFactory fact
         CriticUrl = "https://www.metacritic.com/game/verified-edition/",
         CriticScope = "listed-platform"
     };
-    private Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<Program> Host(Facts facts, Supplemental deku, Artwork artwork) => factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+    private Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<Program> Host(Facts facts, IGameDurationProvider deku, Artwork artwork) => factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
     {
         services.RemoveAll<IPublicGameMetadataProvider>(); services.AddSingleton<IPublicGameMetadataProvider>(facts);
-        services.RemoveAll<IGameDurationProvider>(); services.AddSingleton<IGameDurationProvider>(deku);
+        services.RemoveAll<IGameDurationProvider>(); services.AddSingleton(deku);
         services.RemoveAll<IGameArtworkProvider>(); services.AddSingleton<IGameArtworkProvider>(artwork);
     }));
     private static async Task<(int Id, HttpClient Client)> Seed(IServiceProvider services, HttpClient client, string name, string? released = null, string? platform = null, bool filled = false, int? steamAppId = null, string? logo = null)
@@ -585,5 +594,55 @@ public sealed class MetadataEditionIntegrationTests(GamesDatabaseApiFactory fact
         var chosen = await Preview(owner, Unified(request => { request.DekuDealsSlug = "verified-edition"; request.ConfirmDekuDeals = true; }));
         Assert.DoesNotContain("editionMismatch", chosen.Notices); Assert.Contains(chosen.Fields, field => field.Field == "story");
         Assert.Equal("2022-11-05", chosen.Fields.Single(field => field.Field == "released").Value.GetString());
+    }
+
+    [Theory]
+    [InlineData(new[] { 100 }, "Someone else", new int[0], "Store studio", 11)]
+    [InlineData(new int[0], "Store Studio", new[] { 200 }, "Other studio", 11)]
+    [InlineData(new int[0], "Store studio", new int[0], "Store studio", null)]
+    [InlineData(new[] { 300 }, "Store studio", new[] { 200 }, "Other studio", null)]
+    public async Task Two_catalog_games_with_the_same_title_are_settled_only_by_published_Steam_evidence(int[] firstApps, string firstDeveloper, int[] secondApps, string secondDeveloper, int? story)
+    {
+        PublicGameMetadata Page(string slug, int hours, int[] apps, string developer)
+        {
+            var page = Deku("Amber Trail", 2018, "PC", "Switch");
+            page.Identity.DekuDealsSlug = slug; page.Identity.Url = "https://www.dekudeals.com/items/" + slug;
+            page.Fields["story"] = hours; page.SourceHours["story"] = hours; page.SteamAppIds = apps.ToList(); page.ListedDeveloper = developer;
+            return page;
+        }
+        var catalog = new SameTitleCatalog(Page("amber-trail", 11, firstApps, firstDeveloper), Page("amber-trail-k3x9", 2, secondApps, secondDeveloper));
+        using var host = Host(new Facts { Steam = SteamGame("Amber Trail", 100, 2011) }, catalog, new Artwork());
+        var owner = await Seed(host.Services, host.CreateClient(), "Amber Trail", steamAppId: 100);
+        var preview = await Preview(owner, Unified());
+        Assert.Equal(story, preview.Fields.SingleOrDefault(field => field.Field == "story")?.Value.GetInt32());
+        Assert.Equal(story is null, preview.Notices.Contains("chooseDurationIdentity")); Assert.DoesNotContain("editionMismatch", preview.Notices);
+    }
+
+    private sealed class SlowSteam(PublicGameMetadata steam) : IPublicGameMetadataProvider
+    {
+        public TaskCompletionSource CatalogAsked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task<List<GameMetadataIdentityDto>> SearchSteamAsync(string name, CancellationToken token) => Task.FromResult(new List<GameMetadataIdentityDto> { steam.Identity });
+        public async Task<PublicGameMetadata?> SteamAsync(int id, bool images, CancellationToken token, bool includeArtworkAlternatives = false) { await CatalogAsked.Task.WaitAsync(TimeSpan.FromSeconds(5), token); return steam; }
+        public Task<List<PublicGameMetadata>> WikidataAsync(string name, int? appId, CancellationToken token, string? selectedId = null, bool forceRefresh = false) => Task.FromResult(new List<PublicGameMetadata>());
+    }
+    private sealed class AskedCatalog(SlowSteam steam, PublicGameMetadata value) : IGameDurationProvider
+    {
+        public int Reads { get; private set; }
+        public Task<GameDurationLookup> LookupAsync(string name, string? selectedSlug, CancellationToken token, bool forceRefresh = false) { Reads++; steam.CatalogAsked.TrySetResult(); return Task.FromResult(new GameDurationLookup { Metadata = value, Matches = [value.Identity], IdentityConfirmed = true }); }
+    }
+
+    [Fact]
+    public async Task The_catalog_is_asked_while_Steam_is_still_answering_and_only_once()
+    {
+        var steam = new SlowSteam(SteamGame("Amber Trail", 100, 2025)); var catalog = new AskedCatalog(steam, Deku("Amber Trail", 2025, "PC"));
+        using var host = factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<IPublicGameMetadataProvider>(); services.AddSingleton<IPublicGameMetadataProvider>(steam);
+            services.RemoveAll<IGameDurationProvider>(); services.AddSingleton<IGameDurationProvider>(catalog);
+            services.RemoveAll<IGameArtworkProvider>(); services.AddSingleton<IGameArtworkProvider>(new Artwork());
+        }));
+        var preview = await Preview(await Seed(host.Services, host.CreateClient(), "Amber Trail"), Unified());
+        Assert.Equal("Store studio", preview.Fields.Single(field => field.Field == "developer").Value.GetString());
+        Assert.Contains(preview.Fields, field => field.Field == "story"); Assert.Equal(1, catalog.Reads);
     }
 }

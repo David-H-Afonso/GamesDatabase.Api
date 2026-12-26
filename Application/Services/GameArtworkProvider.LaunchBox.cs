@@ -84,7 +84,7 @@ public sealed partial class GameArtworkProvider
             if (!MetadataEditionMatching.Conflicts(identity, edition)) matches.Add(identity);
         }
         matches = matches.DistinctBy(identity => identity.LaunchBoxId).Take(10).ToList();
-        search.Result.Matches.AddRange(matches);
+        lock (search.Result) search.Result.Matches.AddRange(matches);
         var selected = selectedId.HasValue ? matches.SingleOrDefault(identity => identity.LaunchBoxId == selectedId) : MetadataEditionMatching.Best(matches, edition.Name, identity => identity, edition);
         if (selected is null) return null;
         html = await HtmlAsync(selected.Url, token, search.Refresh);

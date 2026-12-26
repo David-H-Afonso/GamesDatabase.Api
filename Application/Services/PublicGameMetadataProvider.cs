@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using GamesDatabase.Api.Application.Interfaces;
 using GamesDatabase.Api.Common;
 using GamesDatabase.Api.Contracts;
+using GamesDatabase.Api.Contracts.Steam;
 using Microsoft.Extensions.Caching.Memory;
 
 namespace GamesDatabase.Api.Application.Services;
@@ -10,6 +11,7 @@ namespace GamesDatabase.Api.Application.Services;
 /// <summary>Public facts only. Bounded Wikidata entity JSON avoids the fragile SPARQL join.</summary>
 public sealed partial class PublicGameMetadataProvider(IHttpClientFactory clients, ISteamStoreService steam, ISteamArtworkService artwork, IMemoryCache cache, TimeProvider clock) : IPublicGameMetadataProvider
 {
+    private static readonly TimeSpan SteamReuse = TimeSpan.FromMinutes(5);
     private readonly HttpClient client = clients.CreateClient("game-metadata");
     private static string? Text(JsonElement element, string property) => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
     private async Task<JsonDocument?> ReadAsync(string url, CancellationToken cancellationToken)
@@ -76,7 +78,16 @@ public sealed partial class PublicGameMetadataProvider(IHttpClientFactory client
 
     public async Task<PublicGameMetadata?> SteamAsync(int appId, bool includeArtwork, CancellationToken cancellationToken, bool includeArtworkAlternatives = false)
     {
-        var details = await steam.GetAppDetailsAsync(appId, cancellationToken);
+        // Details and artwork are independent requests. The short cache lets a review show facts first and
+        // a batch prepare its next games without asking Steam twice; failures are never kept.
+        var artworkRead = includeArtwork ? ArtworkAsync() : null;
+        var detailsKey = "metadata-steam-details:" + appId;
+        if (!cache.TryGetValue<SteamAppDetailsDto>(detailsKey, out var details))
+        {
+            try { details = await steam.GetAppDetailsAsync(appId, cancellationToken); }
+            catch when (artworkRead is not null) { await artworkRead; throw; }
+            if (details is not null) cache.Set(detailsKey, details, SteamReuse);
+        }
         if (details is null) { cancellationToken.ThrowIfCancellationRequested(); }
         var result = new PublicGameMetadata { Identity = new() { Source = "steam", SteamAppId = appId, Name = details?.Name ?? string.Empty, Platforms = ["PC"], Url = $"https://store.steampowered.com/app/{appId}/" } };
         if (details?.Name is { Length: > 0 and <= 250 } name) result.Fields["name"] = name.Trim();
@@ -85,9 +96,9 @@ public sealed partial class PublicGameMetadataProvider(IHttpClientFactory client
         if (details?.MetacriticScore is >= 0 and <= 100) { result.Fields["critic"] = details.MetacriticScore.Value; result.CriticProvider = "Metacritic"; result.CriticScope = "steam-edition"; }
         if (includeArtwork)
         {
-            try
+            var assets = await artworkRead!;
+            if (assets is not null)
             {
-                var assets = await artwork.GetAsync(appId, cancellationToken, includeAlternatives: includeArtworkAlternatives);
                 if (SteamImage(assets?.LogoUrl)) result.Fields["logo"] = assets!.LogoUrl!;
                 // Single-game reviews and durable batches use the same recommended
                 // Hero as the editor. Its optional layouts are for manual choice.
@@ -113,14 +124,27 @@ public sealed partial class PublicGameMetadataProvider(IHttpClientFactory client
                         }).ToList();
                 }
             }
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        return result;
+
+        async Task<SteamAssetUrlsDto?> ArtworkAsync()
+        {
+            var key = $"metadata-steam-artwork:{appId}:{includeArtworkAlternatives}";
+            if (cache.TryGetValue<SteamAssetUrlsDto>(key, out var known)) return known;
+            try
+            {
+                var assets = await artwork.GetAsync(appId, cancellationToken, includeAlternatives: includeArtworkAlternatives);
+                if (assets is not null) cache.Set(key, assets, SteamReuse);
+                return assets;
+            }
             catch (Exception error) when (error is HttpRequestException or JsonException or OperationCanceledException)
             {
                 // Optional artwork availability must not discard already verified store facts.
                 // Request cancellation is still enforced before returning any facts.
+                return null;
             }
         }
-        cancellationToken.ThrowIfCancellationRequested();
-        return result;
     }
 
     private static bool EntityId(string? id) => id is not null && Regex.IsMatch(id, "^Q[1-9][0-9]{0,14}$");
@@ -162,7 +186,7 @@ public sealed partial class PublicGameMetadataProvider(IHttpClientFactory client
         {
             var game = IsGame(id, []);
             if (game) known.Add(id);
-            cache.Set("wikidata-game-type:" + id, game, TimeSpan.FromHours(6));
+            cache.Set("wikidata-game-type:" + id, game, TimeSpan.FromDays(7));
         }
         return known;
     }
@@ -183,6 +207,27 @@ public sealed partial class PublicGameMetadataProvider(IHttpClientFactory client
         var output = await WikidataFactsAsync(name, appId, cancellationToken, selectedId);
         if (output.All(item => item.Notices.Count == 0)) cache.Set(key, output, output.Count == 0 ? TimeSpan.FromMinutes(5) : TimeSpan.FromHours(6));
         return output.ToList();
+    }
+
+    /// <summary>Company and platform names barely change and repeat across a library, so only new ones are requested.</summary>
+    private async Task<(Dictionary<string, string> Labels, bool Failed)> LabelsAsync(List<string> ids, CancellationToken cancellationToken)
+    {
+        var labels = new Dictionary<string, string>();
+        var missing = new List<string>();
+        foreach (var id in ids)
+            if (cache.TryGetValue<string>("wikidata-label:" + id, out var known) && known is not null) labels[id] = known;
+            else missing.Add(id);
+        if (missing.Count == 0) return (labels, false);
+        try
+        {
+            using var names = await ReadAsync("https://www.wikidata.org/w/api.php?action=wbgetentities&format=json&props=labels&languages=en%7Cmul&languagefallback=1&maxlag=5&ids=" + Uri.EscapeDataString(string.Join('|', missing)), cancellationToken);
+            if (names is not null && names.RootElement.TryGetProperty("entities", out var values) && values.ValueKind == JsonValueKind.Object)
+                foreach (var id in missing)
+                    if (values.TryGetProperty(id, out var entity) && Label(entity) is { Length: > 0 and <= 150 } label && !EntityId(label))
+                        cache.Set("wikidata-label:" + id, labels[id] = label, TimeSpan.FromDays(1));
+            return (labels, false);
+        }
+        catch (Exception error) when (error is HttpRequestException or JsonException or OperationCanceledException && !cancellationToken.IsCancellationRequested) { return (labels, true); }
     }
 
     private async Task<List<PublicGameMetadata>> WikidataFactsAsync(string name, int? appId, CancellationToken cancellationToken, string? selectedId)
@@ -209,25 +254,18 @@ public sealed partial class PublicGameMetadataProvider(IHttpClientFactory client
         using var data = await ReadAsync("https://www.wikidata.org/w/api.php?action=wbgetentities&format=json&props=labels%7Caliases%7Cclaims&languages=en%7Cmul&languagefallback=1&maxlag=5&ids=" + Uri.EscapeDataString(string.Join('|', found.Select(item => item.Id))), cancellationToken);
         if (data is null || !data.RootElement.TryGetProperty("entities", out var entities) || entities.ValueKind != JsonValueKind.Object) throw new MetadataSourceUnavailableException("Wikidata");
         var directTypes = new HashSet<string>(StringComparer.Ordinal) { "Q7889", "Q209163", "Q16070115" };
-        var unknownTypes = found.Where(item => entities.TryGetProperty(item.Id, out var entity) && !ClaimIds(entity, "P31").Any(directTypes.Contains)
+        var unknown = found.Where(item => entities.TryGetProperty(item.Id, out var entity) && !ClaimIds(entity, "P31").Any(directTypes.Contains)
             && (selectedId is not null || appId.HasValue || Aliases(entity).Append(Label(entity) ?? item.Label ?? "").Any(title => MetadataEditionMatching.SameTitle(title, name))))
-            .SelectMany(item => ClaimIds(entities.GetProperty(item.Id), "P31"));
-        var gameTypes = await GameTypesAsync(unknownTypes, cancellationToken);
+            .ToList();
+        // Names are requested while unusual types are still being resolved, for every entity that can end up valid.
+        var labelRead = LabelsAsync(found.Where(item => entities.TryGetProperty(item.Id, out var entity) && ClaimIds(entity, "P31").Any(directTypes.Contains)).Concat(unknown)
+            .SelectMany(item => ClaimIds(entities.GetProperty(item.Id), "P178").Concat(ClaimIds(entities.GetProperty(item.Id), "P400"))).Distinct().Take(50).ToList(), cancellationToken);
+        HashSet<string> gameTypes;
+        try { gameTypes = await GameTypesAsync(unknown.SelectMany(item => ClaimIds(entities.GetProperty(item.Id), "P31")), cancellationToken); }
+        catch { await Task.WhenAny(labelRead); throw; }
+        var (labels, labelsFailed) = await labelRead;
         var valid = found.Where(item => entities.TryGetProperty(item.Id, out var entity) && ClaimIds(entity, "P31").Any(gameTypes.Contains)
             && (!appId.HasValue || Claims(entity, "P1733").Any(value => value.ValueKind == JsonValueKind.String && value.GetString() == appId.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)))).ToList();
-        var labelIds = valid.SelectMany(item => ClaimIds(entities.GetProperty(item.Id), "P178").Concat(ClaimIds(entities.GetProperty(item.Id), "P400"))).Distinct().Take(40).ToList();
-        var labels = new Dictionary<string, string>(); var labelsFailed = false;
-        if (labelIds.Count > 0)
-        {
-            try
-            {
-                using var names = await ReadAsync("https://www.wikidata.org/w/api.php?action=wbgetentities&format=json&props=labels&languages=en%7Cmul&languagefallback=1&maxlag=5&ids=" + Uri.EscapeDataString(string.Join('|', labelIds)), cancellationToken);
-                if (names is not null && names.RootElement.TryGetProperty("entities", out var values) && values.ValueKind == JsonValueKind.Object)
-                    foreach (var id in labelIds)
-                        if (values.TryGetProperty(id, out var entity) && Label(entity) is { Length: > 0 and <= 150 } label && !EntityId(label)) labels[id] = label;
-            }
-            catch (Exception error) when (error is HttpRequestException or JsonException or OperationCanceledException && !cancellationToken.IsCancellationRequested) { labelsFailed = true; }
-        }
         var output = new List<PublicGameMetadata>();
         foreach (var match in valid)
         {

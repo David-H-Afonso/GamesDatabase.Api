@@ -7,6 +7,7 @@ using GamesDatabase.Api.Contracts;
 using GamesDatabase.Api.Domain.Entities;
 using GamesDatabase.Api.Infrastructure.Persistence;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -22,8 +23,12 @@ public sealed class MetadataAutofillJobTests(GamesDatabaseApiFactory factory) : 
     public Task DisposeAsync()
     {
         foreach (var path in databasePaths)
+        {
+            // A pooled connection keeps the file open on Windows, and it could not be deleted.
+            using (var connection = new SqliteConnection($"Data Source={path}")) SqliteConnection.ClearPool(connection);
             foreach (var suffix in new[] { "", "-wal", "-shm" })
                 try { File.Delete(path + suffix); } catch (IOException) { /* Exact synthetic fixture only; Windows pools may release later. */ }
+        }
         return Task.CompletedTask;
     }
     private sealed class Clock : TimeProvider
@@ -339,8 +344,25 @@ public sealed class MetadataAutofillJobTests(GamesDatabaseApiFactory factory) : 
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         MetadataAutofillJobDto resumed;
         do { resumed = await Read(owner, jobId); if (resumed.Active) await Task.Delay(50, deadline.Token); } while (resumed.Active);
-        Assert.Equal(jobId, resumed.Id); Assert.Equal(3, resumed.UpdatedGames); Assert.Equal(3, durations.Reads);
+        Assert.Equal(jobId, resumed.Id); Assert.Equal(3, resumed.UpdatedGames);
+        // The hosted worker reads each remaining game ahead of its turn; the committed one is never read again.
+        Assert.Equal(1 + 2 * 2, durations.Reads);
         Assert.Equal(3, (await newClient.GetFromJsonAsync<List<MetadataAutofillJobDto>>(Route))!.Single().TotalGames);
+    }
+
+    [Fact]
+    public async Task The_worker_reads_the_next_games_ahead_but_saves_none_before_its_turn()
+    {
+        var durations = new Durations { Continue = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+        using var host = Host(durations, hosted: true); var owner = await Seed(host.Services, host.CreateClient(), 5); var job = await Start(owner);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        while (durations.Reads < 3) await Task.Delay(20, deadline.Token);
+        await Task.Delay(100, deadline.Token);
+        Assert.Equal(3, durations.Reads); Assert.Equal(0, (await Read(owner, job.Id)).ProcessedGames);
+        durations.Continue.SetResult();
+        MetadataAutofillJobDto done;
+        do { done = await Read(owner, job.Id); if (done.Active) await Task.Delay(50, deadline.Token); } while (done.Active);
+        Assert.Equal(5, done.UpdatedGames);
     }
 
     [Fact]

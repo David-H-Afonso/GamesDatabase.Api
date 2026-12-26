@@ -54,6 +54,16 @@ public sealed class DekuDealsDurationTests
     }
 
     [Fact]
+    public async Task Reads_the_linked_Steam_games_and_the_developer_as_identity_evidence_only()
+    {
+        var page = Page().Replace("</main>", "<a href='https://store.steampowered.com/app/100/Amber_Trail?utm_source=dekudeals'>Steam</a><a href='https://store.steampowered.com/app/100/Amber_Trail?utm_source=dekudeals'>Sale</a><a href='https://store.steampowered.com.example.org/app/7'>x</a><ul><li><strong>Developer:</strong> <a>Verified studio</a></li></ul></main>");
+        using var http = new HttpClient(new Handler((request, _) => Task.FromResult(Html(request.RequestUri!.AbsolutePath == "/search" ? Search : page)))); using var cache = new MemoryCache(new MemoryCacheOptions());
+        var result = (await Provider(http, cache).LookupAsync("Amber Trail", null, default)).Metadata!;
+        Assert.Equal(100, Assert.Single(result.SteamAppIds)); Assert.Equal("Verified studio", result.ListedDeveloper);
+        Assert.Null(result.Identity.SteamAppId); Assert.DoesNotContain("developer", result.Fields.Keys);
+    }
+
+    [Fact]
     public async Task Caches_parsed_searches_and_durations_without_repeating_public_requests()
     {
         var reads = 0;

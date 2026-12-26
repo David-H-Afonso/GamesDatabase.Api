@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
@@ -74,20 +75,41 @@ public sealed partial class GameArtworkProvider(IHttpClientFactory clients, IMem
     private async Task<string?> HtmlAsync(string url, CancellationToken token, bool refresh)
     {
         var key = "artwork-html-v1:" + url;
-        if (!refresh && cache.TryGetValue<string>(key, out var cached)) return cached;
+        if (!refresh && cache.TryGetValue<byte[]>(key, out var cached) && cached is not null) return await UnpackAsync(cached);
         var bytes = await ReadAsync(url, 1_500_000, "html", token);
         if (bytes is null) return null;
-        var html = Encoding.UTF8.GetString(bytes);
-        cache.Set(key, html, TimeSpan.FromHours(6));
-        return html;
+        // Catalog pages are large and a batch reads two per game: keep them compressed and briefly.
+        cache.Set(key, await PackAsync(bytes), TimeSpan.FromMinutes(30));
+        return Encoding.UTF8.GetString(bytes);
     }
 
-    private async Task<JsonDocument?> JsonAsync(string url, CancellationToken token, string? key = null)
+    private static async Task<byte[]> PackAsync(byte[] bytes)
     {
+        using var packed = new MemoryStream();
+        await using (var gzip = new GZipStream(packed, CompressionLevel.Fastest)) await gzip.WriteAsync(bytes);
+        return packed.ToArray();
+    }
+
+    private static async Task<string> UnpackAsync(byte[] bytes)
+    {
+        await using var gzip = new GZipStream(new MemoryStream(bytes), CompressionMode.Decompress);
+        using var reader = new StreamReader(gzip, Encoding.UTF8);
+        return await reader.ReadToEndAsync();
+    }
+
+    private async Task<JsonDocument?> JsonAsync(string url, CancellationToken token, bool refresh, string? key = null)
+    {
+        // The key is a request header: it is never part of the address, the cache key or the cached body.
+        var cacheKey = "artwork-json-v1:" + url;
+        if (!refresh && cache.TryGetValue<byte[]>(cacheKey, out var cached) && cached is not null) return JsonDocument.Parse(await UnpackAsync(cached));
         var bytes = await ReadAsync(url, 1_000_000, "json", token, key);
         if (bytes is null) return null;
         var data = JsonDocument.Parse(bytes);
-        if (data.RootElement.ValueKind == JsonValueKind.Object) return data;
+        if (data.RootElement.ValueKind == JsonValueKind.Object)
+        {
+            cache.Set(cacheKey, await PackAsync(bytes), TimeSpan.FromMinutes(30));
+            return data;
+        }
         data.Dispose(); throw new JsonException("Invalid artwork source response.");
     }
 
@@ -139,7 +161,10 @@ public sealed partial class GameArtworkProvider(IHttpClientFactory clients, IMem
         string? bestUrl = null;
         ArtworkQuality? best = null;
         search.References.TryGetValue(role, out var reference);
-        foreach (var url in urls.Distinct(StringComparer.Ordinal).Take(5))
+        var candidates = urls.Distinct(StringComparer.Ordinal).Take(5).ToList();
+        // A hero is the first valid image; the other roles compare every candidate, so read those together.
+        if (role != "hero" && candidates.Count > 1) await Task.WhenAll(candidates.Select(url => MeasureAsync(url, role, search, token)));
+        foreach (var url in candidates)
         {
             if (token.IsCancellationRequested) break;
             var quality = await MeasureAsync(url, role, search, token);
@@ -201,24 +226,30 @@ public sealed partial class GameArtworkProvider(IHttpClientFactory clients, IMem
             search.References["logo"] = referenceLogo;
 
         var winners = new Dictionary<string, (GameMetadataIdentityDto Identity, string Url, ArtworkQuality Quality)>(StringComparer.Ordinal);
-        async Task Attempt(Func<Task<PublicGameMetadata?>> lookup, bool explicitSelection = false)
+        var attempts = new List<(Task<PublicGameMetadata?> Lookup, bool ExplicitSelection)>();
+        // Catalogs do not depend on each other. Read them together and merge them in their order of preference.
+        void Attempt(Func<Task<PublicGameMetadata?>> lookup, bool explicitSelection = false)
         {
-            if (remaining.Count == 0 || token.IsCancellationRequested) return;
-            try
-            {
-                var source = await lookup();
-                if (source is null) return;
-                foreach (var (role, value) in source.Fields.Where(pair => remaining.Contains(pair.Key)))
-                {
-                    if (value is not string url || search.Measured.GetValueOrDefault((role, url)) is not { } quality) continue;
-                    if (winners.TryGetValue(role, out var current) && !quality.BetterThan(current.Quality)) continue;
-                    winners[role] = (source.Identity, url, quality);
-                    if (role == "hero" || explicitSelection) remaining.Remove(role);
-                }
-            }
+            if (remaining.Count > 0) attempts.Add((ReadCatalog(lookup), explicitSelection));
+        }
+        async Task<PublicGameMetadata?> ReadCatalog(Func<Task<PublicGameMetadata?>> lookup)
+        {
+            try { return token.IsCancellationRequested ? null : await lookup(); }
             catch (Exception error) when (error is HttpRequestException or JsonException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
             {
                 Failed(result, error);
+                return null;
+            }
+        }
+        void Merge(PublicGameMetadata? source, bool explicitSelection)
+        {
+            if (source is null) return;
+            foreach (var (role, value) in source.Fields.Where(pair => remaining.Contains(pair.Key)))
+            {
+                if (value is not string url || search.Measured.GetValueOrDefault((role, url)) is not { } quality) continue;
+                if (winners.TryGetValue(role, out var current) && !quality.BetterThan(current.Quality)) continue;
+                winners[role] = (source.Identity, url, quality);
+                if (role == "hero" || explicitSelection) remaining.Remove(role);
             }
         }
         // An explicit artwork identity is a choice, not a request to prefer a
@@ -227,18 +258,18 @@ public sealed partial class GameArtworkProvider(IHttpClientFactory clients, IMem
         var launchBoxOnly = selectedProvider == "launchbox";
         var officialOnly = selectedProvider == "official";
         if (!officialOnly && !launchBoxOnly && selectedLaunchBoxId is null)
-            await Attempt(() => SteamGridDbAsync(edition, remaining, search, token, selectedSteamGridDbId, includeArtworkOptions, includeWordmarks), selectedSteamGridDbId.HasValue);
+            Attempt(() => SteamGridDbAsync(edition, remaining, search, token, selectedSteamGridDbId, includeArtworkOptions, includeWordmarks), selectedSteamGridDbId.HasValue);
         if ((selectedProvider is null || launchBoxOnly) && selectedSteamGridDbId is null)
-            await Attempt(() => LaunchBoxAsync(edition, remaining, search, selectedLaunchBoxId, token), selectedLaunchBoxId.HasValue);
+            Attempt(() => LaunchBoxAsync(edition, remaining, search, selectedLaunchBoxId, token), selectedLaunchBoxId.HasValue);
         if (!steamGridDbOnly && !launchBoxOnly)
         {
-            await Attempt(() => NintendoAsync(editionSources, edition, remaining, search, token));
+            Attempt(() => NintendoAsync(editionSources, edition, remaining, search, token));
             foreach (var source in editionSources)
             {
                 if (source.CommonsLogo is { } file && remaining.Contains("logo"))
-                    await Attempt(() => CommonsAsync(source, file, search, token));
+                    Attempt(() => CommonsAsync(source, file, search, token));
                 if (source.ArtworkCandidates.Count == 0) continue;
-                await Attempt(async () =>
+                Attempt(async () =>
                 {
                     var verified = new PublicGameMetadata { Identity = source.Identity };
                     foreach (var (role, url) in source.ArtworkCandidates.Where(pair => remaining.Contains(pair.Key)))
@@ -247,6 +278,8 @@ public sealed partial class GameArtworkProvider(IHttpClientFactory clients, IMem
                 });
             }
         }
+        await Task.WhenAll(attempts.Select(attempt => attempt.Lookup));
+        foreach (var (lookup, explicitSelection) in attempts) Merge(await lookup, explicitSelection);
         foreach (var group in winners.GroupBy(pair => pair.Value.Identity))
         {
             var source = new PublicGameMetadata { Identity = group.Key, Fields = group.ToDictionary(pair => pair.Key, pair => (object)pair.Value.Url) };
@@ -261,7 +294,7 @@ public sealed partial class GameArtworkProvider(IHttpClientFactory clients, IMem
 
     private async Task<PublicGameMetadata?> CommonsAsync(PublicGameMetadata source, string file, ArtworkSearch search, CancellationToken token)
     {
-        using var data = await JsonAsync("https://commons.wikimedia.org/w/api.php?action=query&format=json&prop=imageinfo&iiprop=url&iiurlwidth=1000&titles=" + Uri.EscapeDataString("File:" + file), token);
+        using var data = await JsonAsync("https://commons.wikimedia.org/w/api.php?action=query&format=json&prop=imageinfo&iiprop=url&iiurlwidth=1000&titles=" + Uri.EscapeDataString("File:" + file), token, search.Refresh);
         if (data is null || !data.RootElement.TryGetProperty("query", out var query) || query.ValueKind != JsonValueKind.Object || !query.TryGetProperty("pages", out var pages) || pages.ValueKind != JsonValueKind.Object) return null;
         foreach (var page in pages.EnumerateObject())
         {

@@ -94,6 +94,33 @@ public sealed class GameArtworkProviderTests
         }
     }
 
+    [Fact]
+    public async Task Manual_SteamGridDB_review_sorts_by_published_size_without_downloading_images_and_reuses_the_list()
+    {
+        var requests = new List<string>();
+        using var http = new HttpClient(new Handler((request, _) =>
+        {
+            Assert.Equal("www.steamgriddb.com", request.RequestUri!.Host);
+            lock (requests) requests.Add(request.RequestUri.AbsolutePath);
+            object data = request.RequestUri.AbsolutePath == "/api/v2/games/steam/100" ? new { id = 5, name = "Amber Trail" }
+                : new[]
+                {
+                    new { id = 1, url = "https://cdn2.steamgriddb.com/hero/aaaaaaaa.png", width = 1920, height = 620 },
+                    new { id = 2, url = "https://cdn2.steamgriddb.com/hero/bbbbbbbb.png", width = 3840, height = 1240 },
+                    new { id = 3, url = "https://cdn2.steamgriddb.com/hero/cccccccc.png", width = 300, height = 900 },
+                };
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { success = true, data }) });
+        }));
+        using var cache = new MemoryCache(new MemoryCacheOptions()); var provider = Provider(http, cache, "SYNTHETIC_KEY_NOT_A_REAL_CREDENTIAL");
+        var edition = Edition("Amber Trail", 2023, "PC"); edition.Identity.SteamAppId = 100;
+        for (var round = 0; round < 2; round++)
+        {
+            var options = (await provider.LookupAsync([edition], ["hero"], default, selectedProvider: "steamgriddb", includeArtworkOptions: true)).ArtworkOptions["hero"];
+            Assert.Equal(new[] { "2", "1" }, options.Select(option => option.AssetId)); Assert.Equal(3840, options[0].Width);
+        }
+        Assert.Equal(2, requests.Count);
+    }
+
     [Theory]
     [InlineData("Tomodachi Life: Living the Dream", "Nintendo Switch", 2026)]
     [InlineData("Marvel’s Wolverine", "Sony Playstation 5", 2026)]
