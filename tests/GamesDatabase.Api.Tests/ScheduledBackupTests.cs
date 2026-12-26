@@ -67,9 +67,14 @@ public sealed class ScheduledBackupTests : IDisposable
         await ClientAsync(factory, Source);
         var file = await RunAsync(Source);
         var before = await File.ReadAllBytesAsync(file);
-        // Holding the file open makes the replacement fail after the new copy is ready.
+        // Windows refuses to replace an open file. Linux allows it, but not a change in a read-only folder.
         using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read))
-            await RunAsync(Source, expected: "failed");
+        {
+            const UnixFileMode readOnly = UnixFileMode.UserRead | UnixFileMode.UserExecute;
+            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(folder, readOnly);
+            try { await RunAsync(Source, expected: "failed"); }
+            finally { if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(folder, readOnly | UnixFileMode.UserWrite); }
+        }
 
         Assert.Equal(before, await File.ReadAllBytesAsync(file));
         Assert.Empty(Directory.GetFiles(folder, "*.tmp"));
