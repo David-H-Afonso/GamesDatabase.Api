@@ -511,6 +511,34 @@ public sealed class SteamWishlistTests(GamesDatabaseApiFactory factory) : IClass
         Assert.Equal(0, cancelled.Processed);
     }
 
+    [Fact]
+    public async Task Ending_an_analysis_that_only_waits_for_the_browser_keeps_it_as_finished_and_allows_the_next_one()
+    {
+        await LinkUsersAsync();
+        await using var app = factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<ISteamStoreService>();
+            services.AddSingleton<ISteamStoreService>(new FakeStore());
+        }));
+        using var owner = await ClientAsync(app);
+        (await owner.PostAsJsonAsync("/api/steam/wishlist/import", new SteamWishlistImportRequest
+        {
+            Source = "steam-browser",
+            Items = [new() { AppId = 620, Name = "Portal 2" }]
+        })).EnsureSuccessStatusCode();
+        Task<HttpResponseMessage> Start() => owner.PostAsJsonAsync("/api/steam/wishlist/analysis-jobs",
+            new SteamWishlistAnalysisStartRequest { ClientRequestId = Guid.NewGuid(), BrowserSources = true });
+        var job = (await (await Start()).Content.ReadFromJsonAsync<SteamWishlistAnalysisJobDto>())!;
+        await using (var scope = app.Services.CreateAsyncScope())
+            Assert.True(await scope.ServiceProvider.GetRequiredService<ISteamWishlistAnalysisJobService>().ProcessNextAsync("steam-worker"));
+
+        var ended = (await owner.DeleteFromJsonAsync<SteamWishlistAnalysisJobDto>($"/api/steam/wishlist/analysis-jobs/{job.Id}"))!;
+
+        Assert.Equal(("completedPartial", 1, 1), (ended.State, ended.Processed, ended.Succeeded));
+        Assert.All(ended.Items.Single().Sources!.Values, source => Assert.Equal("cancelled", source.Status));
+        Assert.Equal(HttpStatusCode.Accepted, (await Start()).StatusCode);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
