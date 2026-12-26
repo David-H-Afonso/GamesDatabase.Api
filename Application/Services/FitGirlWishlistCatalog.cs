@@ -86,18 +86,8 @@ public sealed class FitGirlWishlistCatalog(IConfiguration configuration, TimePro
         Index? index = null;
         try
         {
-            var status = Path.Combine(directory!, "status.json");
-            var csv = Path.Combine(directory!, "games.csv");
-            var version = ReadVersion(status);
-            var stamp = Stat(csv);
-            index = cached?.Version == version && cached.Csv == stamp
-                ? cached : ReadIndex(version, stamp, status, csv);
-        }
-        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or SecurityException
-            or ArgumentException or NotSupportedException or JsonException or CsvHelperException or OverflowException)
-        {
-            logger.LogWarning("Local FitGirl catalog unavailable ({FailureType}); browser fallback remains available",
-                error.GetType().Name);
+            // The small GDB export first; the full catalog covers a script version that does not publish it.
+            index = Load("gdb-status.json", "gdb.csv") ?? Load("status.json", "games.csv");
         }
         finally
         {
@@ -110,6 +100,27 @@ public sealed class FitGirlWishlistCatalog(IConfiguration configuration, TimePro
             }
         }
         return index;
+    }
+
+    private Index? Load(string statusName, string csvName)
+    {
+        try
+        {
+            var status = Path.Combine(directory!, statusName);
+            if (statusName == "gdb-status.json" && !File.Exists(status)) return null;
+            var csv = Path.Combine(directory!, csvName);
+            var version = ReadVersion(status);
+            var stamp = Stat(csv);
+            return cached?.Version == version && cached.Csv == stamp
+                ? cached : ReadIndex(version, stamp, status, csv);
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or SecurityException
+            or ArgumentException or NotSupportedException or JsonException or CsvHelperException or OverflowException)
+        {
+            logger.LogWarning("Local FitGirl catalog {File} unavailable ({FailureType}); browser fallback remains available",
+                csvName, error.GetType().Name);
+            return null;
+        }
     }
 
     private bool Fresh(DateTimeOffset generated)

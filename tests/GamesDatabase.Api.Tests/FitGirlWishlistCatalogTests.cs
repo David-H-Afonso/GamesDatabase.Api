@@ -71,6 +71,23 @@ public sealed class FitGirlWishlistCatalogTests
         File.AppendAllText(Path.Combine(files.DirectoryPath, "games.csv"), "\"truncated");
         Assert.Equal((null, null), await catalog.FindAsync("Future Game", default));
     }
+
+    [Fact]
+    public async Task Prefers_the_small_export_and_uses_the_full_catalog_when_it_is_missing_or_damaged()
+    {
+        using var files = new FitGirlCatalogFixture();
+        files.Publish(("Small Export", "small-export", "No"));
+        foreach (var (from, to) in new[] { ("status.json", "gdb-status.json"), ("games.csv", "gdb.csv") })
+            File.Move(Path.Combine(files.DirectoryPath, from), Path.Combine(files.DirectoryPath, to));
+        files.Publish(("Full Catalog", "full-catalog", "No"));
+        var catalog = files.Catalog;
+        Assert.Equal("without", (await catalog.FindAsync("Small Export", default)).Observation?.Hypervisor);
+        Assert.Equal((null, "catalogNoCandidate"), await catalog.FindAsync("Full Catalog", default));
+
+        files.Clock.Now = files.Clock.Now.AddMinutes(6);
+        File.AppendAllText(Path.Combine(files.DirectoryPath, "gdb.csv"), "\"truncated");
+        Assert.Equal("without", (await catalog.FindAsync("Full Catalog", default)).Observation?.Hypervisor);
+    }
 }
 
 internal sealed class FitGirlCatalogFixture : IDisposable
