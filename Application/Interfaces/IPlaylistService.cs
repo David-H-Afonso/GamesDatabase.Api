@@ -20,6 +20,8 @@ public interface IPlaylistService
     Task<CatalogServiceResult> DeletePlaylistAsync(int id, int userId);
     Task<CatalogServiceResult> ReorderPlaylistsAsync(ReorderPlaylistsDto dto, int userId);
     Task<CatalogServiceResult<PlaylistDto>> AddItemAsync(int id, AddPlaylistItemDto dto, int userId);
+    Task<CatalogServiceResult<PlaylistDto>> AddGamesAsync(int id, PlaylistGamesDto dto, int userId);
+    Task<CatalogServiceResult<PlaylistDto>> RemoveGamesAsync(int id, PlaylistGamesDto dto, int userId);
     Task<CatalogServiceResult<PlaylistDto>> RemoveItemAsync(int id, int itemId, int userId);
     Task<CatalogServiceResult> ReorderItemsAsync(int id, ReorderPlaylistItemsDto dto, int userId);
     Task<CatalogServiceResult<PlaylistTransferDto>> ExportPlaylistAsync(int id, PlaylistExportReference reference, int userId);

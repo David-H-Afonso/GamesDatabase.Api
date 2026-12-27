@@ -119,6 +119,20 @@ public sealed class PlaylistsController(IPlaylistService playlistService) : Base
         return ToActionResult(result);
     }
 
+    [HttpPost("{id:int}/items/batch")]
+    public async Task<ActionResult<PlaylistDto>> AddGames(int id, PlaylistGamesDto dto)
+    {
+        if (CurrentUserId is not > 0) return Unauthorized();
+        return ToActionResult(await playlistService.AddGamesAsync(id, dto, CurrentUserId.Value));
+    }
+
+    [HttpPost("{id:int}/items/remove")]
+    public async Task<ActionResult<PlaylistDto>> RemoveGames(int id, PlaylistGamesDto dto)
+    {
+        if (CurrentUserId is not > 0) return Unauthorized();
+        return ToActionResult(await playlistService.RemoveGamesAsync(id, dto, CurrentUserId.Value));
+    }
+
     [HttpDelete("{id}/items/{itemId}")]
     public async Task<ActionResult<PlaylistDto>> RemoveItem(int id, int itemId)
     {

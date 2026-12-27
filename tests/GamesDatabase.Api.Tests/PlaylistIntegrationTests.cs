@@ -90,6 +90,56 @@ public sealed class PlaylistIntegrationTests : IClassFixture<GamesDatabaseApiFac
     }
 
     [Fact]
+    public async Task Several_games_are_added_in_order_and_removed_together()
+    {
+        var client = await CreateClientAsync("HouseholdUserA");
+        var games = new List<GameDto>();
+        foreach (var name in new[] { "Batch one", "Batch two", "Batch three", "Batch four" }) games.Add(await CreateGameAsync(client, name));
+        var ids = games.Select(game => game.Id).ToArray();
+        var playlist = await CreatePlaylistAsync(client, "Batch list");
+        Task<HttpResponseMessage> Send(string action, params int[] gameIds) => client.PostAsJsonAsync($"/api/playlists/{playlist.Id}/items/{action}", new { gameIds });
+        async Task<PlaylistDto> Read() => (await client.GetFromJsonAsync<PlaylistDto>($"/api/playlists/{playlist.Id}"))!;
+
+        (await Send("batch", ids[1])).EnsureSuccessStatusCode();
+        // One is already there: it keeps its place and the others follow in the order asked for.
+        (await Send("batch", ids[3], ids[1], ids[0])).EnsureSuccessStatusCode();
+        Assert.Equal(new[] { ids[1], ids[3], ids[0] }, (await Read()).Items.Select(item => item.GameId));
+
+        // All or nothing: over the limit, someone else's game and repeated games change nothing.
+        (await client.PutAsJsonAsync($"/api/playlists/{playlist.Id}", new { maxLength = 3 })).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send("batch", ids[2])).StatusCode);
+        (await client.PutAsJsonAsync($"/api/playlists/{playlist.Id}", new { maxLength = (int?)null })).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.NotFound, (await Send("batch", ids[2], factory.UserBGameId)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send("batch", ids[2], ids[2])).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send("batch")).StatusCode);
+        Assert.Equal(3, (await Read()).Items.Count);
+
+        (await Send("remove", ids[1], ids[0])).EnsureSuccessStatusCode();
+        var left = Assert.Single((await Read()).Items);
+        Assert.Equal((ids[3], 0), (left.GameId, left.Position));
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync($"/api/games/{ids[1]}")).StatusCode);
+
+        var other = await CreateClientAsync("HouseholdUserB");
+        foreach (var action in new[] { "batch", "remove" })
+            Assert.Equal(HttpStatusCode.NotFound, (await other.PostAsJsonAsync($"/api/playlists/{playlist.Id}/items/{action}", new { gameIds = new[] { factory.UserBGameId } })).StatusCode);
+    }
+
+    [Fact]
+    public async Task Removing_several_games_from_an_automatic_playlist_excludes_them()
+    {
+        var client = await CreateClientAsync("HouseholdUserA");
+        var games = new List<GameDto>();
+        foreach (var name in new[] { "Autobatch one", "Autobatch two", "Autobatch three" }) games.Add(await CreateGameAsync(client, name));
+        var created = await client.PostAsJsonAsync("/api/playlists", new { name = "Autobatch list", isAutomatic = true, rules = new { search = "Autobatch" } });
+        var id = (await created.Content.ReadFromJsonAsync<PlaylistDto>())!.Id;
+
+        (await client.PostAsJsonAsync($"/api/playlists/{id}/items/remove", new { gameIds = new[] { games[0].Id, games[2].Id } })).EnsureSuccessStatusCode();
+
+        Assert.Equal(games[1].Id, Assert.Single((await client.GetFromJsonAsync<PlaylistDto>($"/api/playlists/{id}"))!.Items).GameId);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync($"/api/playlists/{id}/items/batch", new { gameIds = new[] { games[0].Id } })).StatusCode);
+    }
+
+    [Fact]
     public async Task Playlist_capacity_blocks_addition_preserves_items_and_can_be_cleared()
     {
         var client = await CreateClientAsync("HouseholdUserA");

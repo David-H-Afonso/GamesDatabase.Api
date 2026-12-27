@@ -1561,6 +1561,13 @@ statuses and all remaining membership rules are validated before any write.
 Game status and list exclusion changes commit together and use normal game
 history recording. A limit can keep a matching game outside the visible list.
 
+`POST /api/playlists/{id}/items/batch` accepts `{ gameIds }` (1 to 1000, no
+repeats) and adds them at the end of a manual playlist in that order. Games that
+are already in it stay where they are. It is all or nothing: 400 when they do not
+fit in the maximum or the playlist is automatic, 404 for a game that is not yours.
+`POST /api/playlists/{id}/items/remove` accepts the same body and takes the games
+off the playlist; an automatic one excludes them. Both return the playlist.
+
 `DELETE /api/playlists/{id}/items/{itemId}` excludes a game for automatic lists
 (their synthetic `itemId` equals `gameId`); it never deletes or changes that game.
 Automatic reorder requests contain game IDs; manual reorder requests contain

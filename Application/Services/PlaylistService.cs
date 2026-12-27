@@ -327,6 +327,63 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
         return CatalogServiceResult<PlaylistDto>.Ok((await GetPlaylistByIdAsync(id, userId))!);
     }
 
+    private const int MaxGamesPerRequest = 1000;
+
+    /// <summary>Adds the games at the end, in the given order. The ones already in the playlist stay where they are.</summary>
+    public async Task<CatalogServiceResult<PlaylistDto>> AddGamesAsync(int id, PlaylistGamesDto dto, int userId)
+    {
+        if (!HasUniqueIds(dto.GameIds) || dto.GameIds.Count > MaxGamesPerRequest)
+            return CatalogServiceResult<PlaylistDto>.BadRequest($"GameIds debe contener entre 1 y {MaxGamesPerRequest} juegos sin repetir.");
+        await using var transaction = await context.Database.BeginTransactionAsync();
+        var playlist = await context.Playlists.Include(item => item.Items).FirstOrDefaultAsync(item => item.Id == id && item.UserId == userId);
+        if (playlist is null) return CatalogServiceResult<PlaylistDto>.NotFoundResult("Playlist no encontrada.");
+        if (playlist.IsAutomatic) return CatalogServiceResult<PlaylistDto>.BadRequest("Las playlists automáticas se llenan mediante sus reglas.");
+        if (await context.Games.CountAsync(game => game.UserId == userId && dto.GameIds.Contains(game.Id)) != dto.GameIds.Count)
+            return CatalogServiceResult<PlaylistDto>.NotFoundResult("Uno o más juegos no existen.");
+
+        var present = playlist.Items.Select(item => item.GameId).ToHashSet();
+        var added = dto.GameIds.Where(gameId => !present.Contains(gameId)).ToList();
+        if (added.Count > 0)
+        {
+            if (playlist.Items.Count + added.Count > playlist.MaxLength)
+                return CatalogServiceResult<PlaylistDto>.BadRequest("Los juegos no caben en el máximo de la playlist.");
+            var position = playlist.Items.Select(item => (int?)item.Position).Max() ?? -1;
+            context.PlaylistItems.AddRange(added.Select(gameId => new PlaylistItem { PlaylistId = id, GameId = gameId, Position = ++position }));
+            playlist.UpdatedAt = DateTime.UtcNow;
+            playlist.ModifiedSinceExport = true;
+            await context.SaveChangesAsync();
+        }
+        await transaction.CommitAsync();
+        return CatalogServiceResult<PlaylistDto>.Ok((await GetPlaylistByIdAsync(id, userId))!);
+    }
+
+    /// <summary>Takes the games off the playlist; an automatic one excludes them. The games themselves are untouched.</summary>
+    public async Task<CatalogServiceResult<PlaylistDto>> RemoveGamesAsync(int id, PlaylistGamesDto dto, int userId)
+    {
+        if (!HasUniqueIds(dto.GameIds) || dto.GameIds.Count > MaxGamesPerRequest)
+            return CatalogServiceResult<PlaylistDto>.BadRequest($"GameIds debe contener entre 1 y {MaxGamesPerRequest} juegos sin repetir.");
+        await using var transaction = await context.Database.BeginTransactionAsync();
+        var playlist = await context.Playlists.FirstOrDefaultAsync(item => item.Id == id && item.UserId == userId);
+        if (playlist is null) return CatalogServiceResult<PlaylistDto>.NotFoundResult("Playlist no encontrada.");
+        if (playlist.IsAutomatic)
+        {
+            var owned = await context.Games.Where(game => game.UserId == userId && dto.GameIds.Contains(game.Id)).Select(game => game.Id).ToListAsync();
+            var rules = ReadRules(playlist);
+            rules.ExcludedGameIds = rules.ExcludedGameIds.Union(owned).ToList();
+            playlist.RulesJson = JsonSerializer.Serialize(rules);
+        }
+        else
+        {
+            context.PlaylistItems.RemoveRange(await context.PlaylistItems.Where(item => item.PlaylistId == id && dto.GameIds.Contains(item.GameId)).ToListAsync());
+        }
+        playlist.UpdatedAt = DateTime.UtcNow;
+        playlist.ModifiedSinceExport = true;
+        await context.SaveChangesAsync();
+        if (!playlist.IsAutomatic) await NormalizeItemPositionsAsync(id);
+        await transaction.CommitAsync();
+        return CatalogServiceResult<PlaylistDto>.Ok((await GetPlaylistByIdAsync(id, userId))!);
+    }
+
     public async Task<CatalogServiceResult<PlaylistDto>> RemoveItemAsync(int id, int itemId, int userId)
     {
         var automaticPlaylist = await context.Playlists.FirstOrDefaultAsync(playlist => playlist.Id == id && playlist.UserId == userId && playlist.IsAutomatic);

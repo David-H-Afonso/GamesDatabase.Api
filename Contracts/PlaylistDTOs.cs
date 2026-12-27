@@ -143,6 +143,12 @@ public sealed class AddPlaylistItemDto
     public int? StatusId { get; set; }
 }
 
+/// <summary>Several games at once, by their game ID in manual and automatic playlists alike.</summary>
+public sealed class PlaylistGamesDto
+{
+    public List<int> GameIds { get; set; } = [];
+}
+
 public sealed class ReorderPlaylistItemsDto
 {
     public List<int> OrderedIds { get; set; } = [];
