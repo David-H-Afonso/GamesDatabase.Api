@@ -61,6 +61,32 @@ public sealed class PlaylistIntegrationTests : IClassFixture<GamesDatabaseApiFac
         Assert.Equal(secondGame.Id, Assert.Single(reorderedDetail!.Items.Take(1)).GameId);
     }
 
+    [Theory]
+    [InlineData("any")]
+    [InlineData("all")]
+    public async Task Library_filters_by_the_dates_of_the_replays(string mode)
+    {
+        var client = await CreateClientAsync("HouseholdUserA");
+        var inside = await CreateGameAsync(client, $"Replay dates {mode} inside");
+        var outside = await CreateGameAsync(client, $"Replay dates {mode} outside");
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<GamesDbContext>();
+            var userId = await db.Games.Where(game => game.Id == inside.Id).Select(game => game.UserId).SingleAsync();
+            var type = new GameReplayType { Name = $"Replay dates {mode}", UserId = userId, Color = "#ffffff" };
+            db.GameReplays.AddRange(
+                new GameReplay { GameId = inside.Id, UserId = userId, ReplayType = type, Started = "2024-02-01", Finished = "2024-03-01" },
+                new GameReplay { GameId = outside.Id, UserId = userId, ReplayType = type, Started = "2021-02-01", Finished = "2021-03-01" });
+            await db.SaveChangesAsync();
+        }
+
+        using var response = await client.GetAsync($"/api/games?search=Replay dates {mode}&replayMatchMode={mode}&replayStartedFrom=2024-01-01&replayStartedTo=2024-12-31&replayFinishedFrom=2024-01-01&replayFinishedTo=2024-12-31");
+        response.EnsureSuccessStatusCode();
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.Contains(inside.Name, body);
+        Assert.DoesNotContain(outside.Name, body);
+    }
+
     [Fact]
     public async Task Automatic_playlist_summary_preview_and_detail_agree_on_order_count_and_artwork()
     {
@@ -81,8 +107,8 @@ public sealed class PlaylistIntegrationTests : IClassFixture<GamesDatabaseApiFac
         var row = Assert.Single((await response.Content.ReadFromJsonAsync<List<HomeRowResultDto>>())!);
 
         Assert.Equal(3, detail.Items.Count);
-        // Equal grades keep the reverse of their ID order when sorted descending.
-        Assert.Equal(new[] { "Tie delta", "Tie beta", "Tie gamma" }, detail.Items.Select(item => item.Game.Name));
+        // Equal grades go by name, also when sorted descending.
+        Assert.Equal(new[] { "Tie beta", "Tie delta", "Tie alpha" }, detail.Items.Select(item => item.Game.Name));
         Assert.Equal(detail.GameCount, summary.GameCount);
         Assert.Equal(detail.CoverUrl, summary.CoverUrl);
         Assert.Equal(3, row.TotalMatches);
@@ -352,6 +378,47 @@ public sealed class PlaylistIntegrationTests : IClassFixture<GamesDatabaseApiFac
         Assert.Equal(status.Id, (await GetGameAsync(client, game.Id)).StatusId);
         (await client.PostAsJsonAsync($"/api/playlists/{playlist.Id}/items", new AddPlaylistItemDto { GameId = game.Id })).EnsureSuccessStatusCode();
         Assert.Contains((await client.GetFromJsonAsync<PlaylistDto>($"/api/playlists/{playlist.Id}"))!.Items, item => item.GameId == game.Id);
+    }
+
+    [Fact]
+    public async Task Automatic_list_says_why_a_game_stays_out_and_takes_it_by_hand_without_changing_it()
+    {
+        var client = await CreateClientAsync("HouseholdUserA");
+        var game = await CreateGameAsync(client, "Handpicked saga: A Realm Beyond");
+        var next = (await (await client.PostAsJsonAsync("/api/gamestatus", new { name = "Handpicked next", isActive = true })).Content.ReadFromJsonAsync<GameStatusDto>())!;
+        var create = await client.PostAsJsonAsync("/api/playlists", new PlaylistCreateDto
+        {
+            Name = "Handpicked classics",
+            IsAutomatic = true,
+            Rules = new PlaylistRulesDto { Search = "Handpicked saga", ReleasedToYear = 2010, AnyOf = [new() { Search = "Handpicked saga", StatusIds = [next.Id] }] }
+        });
+        create.EnsureSuccessStatusCode();
+        var playlist = (await create.Content.ReadFromJsonAsync<PlaylistDto>())!;
+        Assert.Empty(playlist.Items);
+
+        var fit = (await client.GetFromJsonAsync<PlaylistFitDto>($"/api/playlists/{playlist.Id}/fit/{game.Id}"))!;
+        Assert.False(fit.Matches);
+        Assert.Equal(["releasedToYear"], fit.Unmet[0]);
+        Assert.Equal(["statusIds"], fit.Unmet[1]);
+        // The status opens only the second set; the first one is about something else.
+        Assert.Equal([next.Id], fit.StatusIds);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync($"/api/playlists/{playlist.Id}/items", new AddPlaylistItemDto { GameId = game.Id })).StatusCode);
+
+        (await client.PostAsJsonAsync($"/api/playlists/{playlist.Id}/items", new AddPlaylistItemDto { GameId = game.Id, AlwaysInclude = true })).EnsureSuccessStatusCode();
+        var detail = (await client.GetFromJsonAsync<PlaylistDto>($"/api/playlists/{playlist.Id}"))!;
+        Assert.Equal(game.Id, Assert.Single(detail.Items).GameId);
+        Assert.Equal(game.StatusId, (await GetGameAsync(client, game.Id)).StatusId);
+
+        (await client.DeleteAsync($"/api/playlists/{playlist.Id}/items/{game.Id}")).EnsureSuccessStatusCode();
+        detail = (await client.GetFromJsonAsync<PlaylistDto>($"/api/playlists/{playlist.Id}"))!;
+        Assert.Empty(detail.Items);
+        Assert.Empty(detail.Rules!.IncludedGameIds);
+        Assert.True((await client.GetFromJsonAsync<PlaylistFitDto>($"/api/playlists/{playlist.Id}/fit/{game.Id}"))!.Excluded);
+        (await client.PostAsJsonAsync($"/api/playlists/{playlist.Id}/items", new AddPlaylistItemDto { GameId = game.Id, AlwaysInclude = true })).EnsureSuccessStatusCode();
+        Assert.Single((await client.GetFromJsonAsync<PlaylistDto>($"/api/playlists/{playlist.Id}"))!.Items);
+
+        var other = await CreateClientAsync("HouseholdUserB");
+        Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync($"/api/playlists/{playlist.Id}/fit/{game.Id}")).StatusCode);
     }
 
     [Fact]

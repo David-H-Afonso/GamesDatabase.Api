@@ -26,6 +26,8 @@ public static class PlaylistMappingExtensions
             IsAutomatic = playlist.IsAutomatic,
             Rules = playlist.ParseRules(),
             SortOrder = playlist.SortOrder,
+            Pinned = playlist.Pinned,
+            LastOpenedAt = playlist.LastOpenedAt.HasValue ? DateTime.SpecifyKind(playlist.LastOpenedAt.Value, DateTimeKind.Utc) : null,
             GameCount = playlist.Items.Count,
             UpdatedAt = playlist.UpdatedAt
         };
@@ -51,6 +53,8 @@ public static class PlaylistMappingExtensions
             IsAutomatic = playlist.IsAutomatic,
             Rules = playlist.ParseRules(),
             SortOrder = playlist.SortOrder,
+            Pinned = playlist.Pinned,
+            LastOpenedAt = playlist.LastOpenedAt.HasValue ? DateTime.SpecifyKind(playlist.LastOpenedAt.Value, DateTimeKind.Utc) : null,
             GameCount = playlist.Items.Count,
             CreatedAt = playlist.CreatedAt,
             UpdatedAt = playlist.UpdatedAt,

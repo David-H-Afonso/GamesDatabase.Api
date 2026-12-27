@@ -1561,6 +1561,40 @@ statuses and all remaining membership rules are validated before any write.
 Game status and list exclusion changes commit together and use normal game
 history recording. A limit can keep a matching game outside the visible list.
 
+### Conditions, blocks and games added by hand
+
+Every condition set in `rules` must hold; the values of one list are alternatives.
+Besides the ones above, `rules` accepts `excludedStatusIds`, `playWithIds`,
+`hasGrade`, `hasReview`, `hasReplays`, `hasAllArtwork`, `minStory`/`maxStory`,
+`minCompletion`/`maxCompletion` and `minHours`/`maxHours` (hours), and inclusive
+`yyyy-MM-dd` ranges `startedFrom`/`startedTo`, `finishedFrom`/`finishedTo` and
+`addedFrom`/`addedTo`. Started and finished also look at replays.
+
+`anyOf` is a list of further condition sets with the same fields: a game enters when
+it meets the main ones **or** any whole set. `includedGameIds` holds games added by
+hand, which belong to the list even without meeting its conditions.
+
+`sortBy` also accepts `Story`, `Completion`, `Playtime`, `Score`, `Released`, `Added`,
+`Updated`, `EffectiveGrade` and `EffectivePlayedDate`. Equal values go by name.
+
+`POST /api/playlists/{id}/items` also accepts `alwaysInclude: true` on automatic
+lists: it adds the game to `includedGameIds` and does not change the game.
+`GET /api/playlists/{id}/fit/{gameId}` returns `{ matches, excluded, statusIds, unmet }`:
+the active statuses that would make it fit and, for each set in order (the main one
+first), the rule fields that the game does not meet.
+
+### Pins, last opened and saved views
+
+`PUT /api/playlists/{id}/pin` accepts `{ pinned }` and `POST /api/playlists/{id}/opened`
+records a visit. Summaries and details expose `pinned` and `lastOpenedAt`. Neither
+call changes `updatedAt`.
+
+On start, each saved view that has not been converted becomes an automatic playlist
+with the same games. The view is kept and is converted only once; a Home row that
+showed it now shows the playlist. `/api/gameviews` still works.
+
+### Several games at once
+
 `POST /api/playlists/{id}/items/batch` accepts `{ gameIds }` (1 to 1000, no
 repeats) and adds them at the end of a manual playlist in that order. Games that
 are already in it stay where they are. It is all or nothing: 400 when they do not

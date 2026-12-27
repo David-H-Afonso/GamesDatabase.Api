@@ -63,8 +63,12 @@ internal static class StoredReferences
         Replace(item, "statusPriorityIds", maps[typeof(GameStatus)]);
         Replace(item, "platformIds", maps[typeof(GamePlatform)]);
         Replace(item, "playedStatusIds", maps[typeof(GamePlayedStatus)]);
+        Replace(item, "excludedStatusIds", maps[typeof(GameStatus)]);
+        Replace(item, "playWithIds", maps[typeof(GamePlayWith)]);
         Replace(item, "orderedGameIds", maps[typeof(Game)]);
         Replace(item, "excludedGameIds", maps[typeof(Game)]);
+        Replace(item, "includedGameIds", maps[typeof(Game)]);
+        foreach (var alternative in Get(item, "anyOf") as JsonArray ?? []) RewriteRules(alternative, maps);
     }
 
     private static string Rewrite(string json, Action<JsonNode> change)

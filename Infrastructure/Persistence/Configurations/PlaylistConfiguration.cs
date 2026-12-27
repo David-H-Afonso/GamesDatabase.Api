@@ -23,6 +23,8 @@ public sealed class PlaylistConfiguration : IEntityTypeConfiguration<Playlist>
         entity.HasOne<PlaylistGroup>().WithMany().HasForeignKey(item => item.GroupId).OnDelete(DeleteBehavior.SetNull);
         entity.Property(item => item.RulesJson).HasColumnName("rules_json");
         entity.Property(item => item.SortOrder).HasColumnName("sort_order");
+        entity.Property(item => item.Pinned).HasColumnName("pinned").HasDefaultValue(false);
+        entity.Property(item => item.LastOpenedAt).HasColumnName("last_opened_at");
         entity.Property(item => item.UserId).HasColumnName("user_id").IsRequired();
         entity.Property(item => item.CreatedAt).HasColumnName("created_at");
         entity.Property(item => item.UpdatedAt).HasColumnName("updated_at");

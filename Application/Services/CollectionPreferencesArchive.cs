@@ -23,6 +23,8 @@ internal static class CollectionPreferencesArchive
         public Dictionary<int, string> Statuses { get; set; } = [];
         public Dictionary<int, string> Platforms { get; set; } = [];
         public Dictionary<int, string> PlayedStatuses { get; set; } = [];
+        // Absent in copies made before playlists could filter by company.
+        public Dictionary<int, string>? PlayWiths { get; set; }
     }
 
     public static async Task<FullExportModel?> ExportAsync(GamesDbContext db, int userId, CancellationToken ct = default)
@@ -37,9 +39,10 @@ internal static class CollectionPreferencesArchive
             Views = await db.GameViews.Where(value => value.UserId == userId).ToDictionaryAsync(value => value.Id, value => value.Name, ct),
             Statuses = await db.GameStatuses.Where(value => value.UserId == userId).ToDictionaryAsync(value => value.Id, value => value.Name, ct),
             Platforms = await db.GamePlatforms.Where(value => value.UserId == userId).ToDictionaryAsync(value => value.Id, value => value.Name, ct),
+            PlayWiths = await db.GamePlayWiths.Where(value => value.UserId == userId).ToDictionaryAsync(value => value.Id, value => value.Name, ct),
             PlayedStatuses = await db.GamePlayedStatuses.Where(value => value.UserId == userId).ToDictionaryAsync(value => value.Id, value => value.Name, ct),
         };
-        var referencedGames = archive.Goty.Values.Concat((archive.Home?.Rows ?? []).SelectMany(row => (row.Source.Rules?.OrderedGameIds ?? []).Concat(row.Source.Rules?.ExcludedGameIds ?? []))).Distinct().ToList();
+        var referencedGames = archive.Goty.Values.Concat((archive.Home?.Rows ?? []).SelectMany(row => (row.Source.Rules?.OrderedGameIds ?? []).Concat(row.Source.Rules?.ExcludedGameIds ?? []).Concat(row.Source.Rules?.IncludedGameIds ?? []))).Distinct().ToList();
         archive.Games = await db.Games.Where(value => value.UserId == userId && referencedGames.Contains(value.Id)).ToDictionaryAsync(value => value.Id, value => value.Name, ct);
         return new() { Type = "CollectionPreferences", Name = "Collection experience v1", CollectionPreferencesJson = JsonSerializer.Serialize(archive, JsonOptions) };
     }
@@ -55,6 +58,7 @@ internal static class CollectionPreferencesArchive
         var views = await db.GameViews.Where(value => value.UserId == userId).ToDictionaryAsync(value => value.Id, value => value.Name);
         var statuses = await db.GameStatuses.Where(value => value.UserId == userId).ToDictionaryAsync(value => value.Id, value => value.Name);
         var platforms = await db.GamePlatforms.Where(value => value.UserId == userId).ToDictionaryAsync(value => value.Id, value => value.Name);
+        var playWiths = await db.GamePlayWiths.Where(value => value.UserId == userId).ToDictionaryAsync(value => value.Id, value => value.Name);
         var played = await db.GamePlayedStatuses.Where(value => value.UserId == userId).ToDictionaryAsync(value => value.Id, value => value.Name);
         static int Resolve(int id, Dictionary<int, string> exported, Dictionary<int, string> owned)
         {
@@ -74,12 +78,18 @@ internal static class CollectionPreferencesArchive
                 recommendations.ExcludedStatusIds = recommendations.ExcludedStatusIds.Select(id => Resolve(id, archive.Statuses, statuses)).ToList();
             }
             if (source.Rules is not { } rules) continue;
-            rules.StatusIds = rules.StatusIds.Select(id => Resolve(id, archive.Statuses, statuses)).ToList();
-            rules.PlatformIds = rules.PlatformIds.Select(id => Resolve(id, archive.Platforms, platforms)).ToList();
-            rules.PlayedStatusIds = rules.PlayedStatusIds.Select(id => Resolve(id, archive.PlayedStatuses, played)).ToList();
+            foreach (var group in rules.AnyOf.Prepend<PlaylistConditionsDto>(rules))
+            {
+                group.StatusIds = group.StatusIds.Select(id => Resolve(id, archive.Statuses, statuses)).ToList();
+                group.ExcludedStatusIds = group.ExcludedStatusIds.Select(id => Resolve(id, archive.Statuses, statuses)).ToList();
+                group.PlatformIds = group.PlatformIds.Select(id => Resolve(id, archive.Platforms, platforms)).ToList();
+                group.PlayedStatusIds = group.PlayedStatusIds.Select(id => Resolve(id, archive.PlayedStatuses, played)).ToList();
+                group.PlayWithIds = group.PlayWithIds.Select(id => Resolve(id, archive.PlayWiths ?? [], playWiths)).ToList();
+            }
             rules.StatusPriorityIds = rules.StatusPriorityIds.Select(id => Resolve(id, archive.Statuses, statuses)).ToList();
             rules.OrderedGameIds = rules.OrderedGameIds.Select(id => Resolve(id, archive.Games, games)).ToList();
             rules.ExcludedGameIds = rules.ExcludedGameIds.Select(id => Resolve(id, archive.Games, games)).ToList();
+            rules.IncludedGameIds = rules.IncludedGameIds.Select(id => Resolve(id, archive.Games, games)).ToList();
         }
         var selections = archive.Goty.ToDictionary(pair => pair.Key, pair => Resolve(pair.Value, archive.Games, games));
         var selectedIds = selections.Values.Distinct().ToList();

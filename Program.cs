@@ -1,3 +1,4 @@
+using GamesDatabase.Api.Application.Services;
 using Microsoft.EntityFrameworkCore;
 using GamesDatabase.Api.Configuration;
 using GamesDatabase.Api.Infrastructure.Diagnostics;
@@ -77,6 +78,7 @@ using (var scope = app.Services.CreateScope())
     {
         await dbHelper.SeedDefaultDataAsync(context);
         await dbHelper.SeedMissingReplayTypesAsync(context);
+        await ViewPlaylistConversion.RunAsync(context, startupLogger);
     }
     catch (Exception ex)
     {

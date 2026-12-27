@@ -45,6 +45,28 @@ public sealed class PlaylistsController(IPlaylistService playlistService) : Base
         var result = await playlistService.MovePlaylistAsync(id, dto, GetCurrentUserIdOrDefault(1));
         return result.Success ? Ok() : ErrorResult(result);
     }
+
+    [HttpPut("{id:int}/pin")]
+    public async Task<IActionResult> PinPlaylist(int id, PlaylistPinDto dto)
+    {
+        var result = await playlistService.SetPinnedAsync(id, dto.Pinned, GetCurrentUserIdOrDefault(1));
+        return result.Success ? NoContent() : ErrorResult(result);
+    }
+
+    [HttpGet("{id:int}/fit/{gameId:int}")]
+    public async Task<IActionResult> GetFit(int id, int gameId)
+    {
+        var result = await playlistService.GetFitAsync(id, gameId, GetCurrentUserIdOrDefault(1));
+        return result.Success ? Ok(result.Data) : result.NotFound ? NotFound(result.Error) : BadRequest(result.Error);
+    }
+
+    [HttpPost("{id:int}/opened")]
+    public async Task<IActionResult> PlaylistOpened(int id)
+    {
+        var result = await playlistService.RecordOpenedAsync(id, GetCurrentUserIdOrDefault(1));
+        return result.Success ? NoContent() : ErrorResult(result);
+    }
+
     [HttpGet]
     public async Task<ActionResult<IEnumerable<PlaylistSummaryDto>>> GetPlaylists() => Ok(await playlistService.GetPlaylistsAsync(GetCurrentUserIdOrDefault(1)));
 

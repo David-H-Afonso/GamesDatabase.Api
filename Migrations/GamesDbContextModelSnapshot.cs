@@ -918,6 +918,10 @@ namespace GamesDatabase.Api.Migrations
                         .HasColumnType("INTEGER")
                         .HasColumnName("pinned_slot");
 
+                    b.Property<DateTime?>("PlaylistCreatedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("playlist_created_at");
+
                     b.Property<int>("SortOrder")
                         .HasColumnType("INTEGER");
 
@@ -1450,6 +1454,10 @@ namespace GamesDatabase.Api.Migrations
                         .HasDefaultValue(false)
                         .HasColumnName("is_automatic");
 
+                    b.Property<DateTime?>("LastOpenedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("last_opened_at");
+
                     b.Property<string>("LogoUrl")
                         .HasMaxLength(2000)
                         .HasColumnType("TEXT")
@@ -1470,6 +1478,12 @@ namespace GamesDatabase.Api.Migrations
                         .HasMaxLength(150)
                         .HasColumnType("TEXT")
                         .HasColumnName("name");
+
+                    b.Property<bool>("Pinned")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(false)
+                        .HasColumnName("pinned");
 
                     b.Property<string>("RulesJson")
                         .HasColumnType("TEXT")

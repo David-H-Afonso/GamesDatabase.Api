@@ -8,6 +8,8 @@ using System.Text.Json;
 using GamesDatabase.Api.Application.Services.Steam;
 using GamesDatabase.Api.Common;
 using System.Text.RegularExpressions;
+using System.Globalization;
+using System.Linq.Expressions;
 
 namespace GamesDatabase.Api.Application.Services;
 
@@ -78,6 +80,20 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
         await context.SaveChangesAsync();
         return CatalogServiceResult.Ok();
     }
+
+    public async Task<CatalogServiceResult> SetPinnedAsync(int id, bool pinned, int userId) =>
+        await context.Playlists.Where(playlist => playlist.Id == id && playlist.UserId == userId)
+            .ExecuteUpdateAsync(set => set.SetProperty(playlist => playlist.Pinned, pinned)) == 1
+            ? CatalogServiceResult.Ok() : CatalogServiceResult.NotFoundResult("Playlist no encontrada.");
+
+    public async Task<CatalogServiceResult> RecordOpenedAsync(int id, int userId)
+    {
+        var now = (timeProvider ?? TimeProvider.System).GetUtcNow().UtcDateTime;
+        return await context.Playlists.Where(playlist => playlist.Id == id && playlist.UserId == userId)
+            .ExecuteUpdateAsync(set => set.SetProperty(playlist => playlist.LastOpenedAt, now)) == 1
+            ? CatalogServiceResult.Ok() : CatalogServiceResult.NotFoundResult("Playlist no encontrada.");
+    }
+
     public async Task<IEnumerable<PlaylistSummaryDto>> GetPlaylistsAsync(int userId)
     {
         var playlists = await context.Playlists.AsNoTracking()
@@ -265,6 +281,59 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
         return CatalogServiceResult.Ok();
     }
 
+    public async Task<CatalogServiceResult<PlaylistFitDto>> GetFitAsync(int id, int gameId, int userId)
+    {
+        var playlist = await context.Playlists.AsNoTracking().FirstOrDefaultAsync(item => item.Id == id && item.UserId == userId);
+        if (playlist is null) return CatalogServiceResult<PlaylistFitDto>.NotFoundResult("Playlist no encontrada.");
+        if (!playlist.IsAutomatic) return CatalogServiceResult<PlaylistFitDto>.BadRequest("La playlist no es automática.");
+        var game = await context.Games.AsNoTracking().FirstOrDefaultAsync(item => item.Id == gameId && item.UserId == userId);
+        if (game is null) return CatalogServiceResult<PlaylistFitDto>.NotFoundResult("Juego no encontrado.");
+        return CatalogServiceResult<PlaylistFitDto>.Ok(await FitAsync(ReadRules(playlist), game, userId));
+    }
+
+    private static readonly string[] StatusConditions = [nameof(PlaylistConditionsDto.StatusIds), nameof(PlaylistConditionsDto.ExcludedStatusIds), nameof(PlaylistConditionsDto.PlayingNow)];
+
+    private async Task<PlaylistFitDto> FitAsync(PlaylistRulesDto rules, Game game, int userId)
+    {
+        var fit = new PlaylistFitDto { Excluded = rules.ExcludedGameIds.Contains(game.Id) };
+        var statuses = await context.GameStatuses.AsNoTracking().Where(status => status.UserId == userId && status.IsActive)
+            .OrderBy(status => status.SortOrder).Select(status => new { status.Id, status.StatusType }).ToListAsync();
+        var admitted = new HashSet<int>();
+        foreach (var group in rules.AnyOf.Prepend<PlaylistConditionsDto>(rules))
+        {
+            List<string> unmet = [];
+            foreach (var (fields, condition) in SingleConditions(group))
+                if (!await Matching(condition, userId).AnyAsync(candidate => candidate.Id == game.Id)) unmet.AddRange(fields);
+            if (unmet.Count == 0) fit.Matches = true;
+            // Only the status stands in the way, or nothing does: these are the ones that let the game in.
+            if (unmet.All(StatusConditions.Contains))
+                admitted.UnionWith(statuses.Where(status => (group.StatusIds.Count == 0 || group.StatusIds.Contains(status.Id))
+                    && !group.ExcludedStatusIds.Contains(status.Id)
+                    && (!group.PlayingNow || status.StatusType == SpecialStatusType.Playing)).Select(status => status.Id));
+            fit.Unmet.Add(unmet.Select(JsonNamingPolicy.CamelCase.ConvertName).ToList());
+        }
+        fit.StatusIds = statuses.Select(status => status.Id).Where(admitted.Contains).ToList();
+        return fit;
+    }
+
+    // Each condition on its own. The two ends of a period stay together, because one same date has to meet both.
+    private static IEnumerable<(string[] Fields, PlaylistConditionsDto Condition)> SingleConditions(PlaylistConditionsDto rules)
+    {
+        var properties = typeof(PlaylistConditionsDto).GetProperties()
+            .Where(property => property.Name is not nameof(PlaylistConditionsDto.AdditionalProperties) and not nameof(PlaylistConditionsDto.ReleaseTimeZone));
+        foreach (var group in properties.GroupBy(property => property.Name switch
+        {
+            "StartedFrom" or "StartedTo" => "Started",
+            "FinishedFrom" or "FinishedTo" => "Finished",
+            var name => name
+        }))
+        {
+            var condition = new PlaylistConditionsDto { ReleaseTimeZone = rules.ReleaseTimeZone };
+            foreach (var property in group) property.SetValue(condition, property.GetValue(rules));
+            if (HasConditions(condition)) yield return (group.Select(property => property.Name).ToArray(), condition);
+        }
+    }
+
     public async Task<CatalogServiceResult<PlaylistDto>> AddItemAsync(int id, AddPlaylistItemDto dto, int userId)
     {
         var playlist = await context.Playlists.FirstOrDefaultAsync(item => item.Id == id && item.UserId == userId);
@@ -289,23 +358,22 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
         if (playlist.IsAutomatic)
         {
             var rules = ReadRules(playlist);
-            var proposedStatus = dto.StatusId ?? game.StatusId;
-            if (rules.StatusIds.Count > 0 && !rules.StatusIds.Contains(proposedStatus))
-                return CatalogServiceResult<PlaylistDto>.BadRequest("Selecciona un estado admitido por las reglas de esta playlist.");
-            if (rules.PlayingNow && !await context.GameStatuses.AnyAsync(status => status.Id == proposedStatus && status.UserId == userId && status.StatusType == SpecialStatusType.Playing))
-                return CatalogServiceResult<PlaylistDto>.BadRequest("Selecciona el estado asignado a Jugando ahora.");
-            if (dto.StatusId.HasValue && !await context.GameStatuses.AnyAsync(status => status.Id == proposedStatus && status.UserId == userId && status.IsActive))
-                return CatalogServiceResult<PlaylistDto>.BadRequest("El estado no está disponible para este usuario.");
-            var candidateRules = ReadRules(playlist);
-            candidateRules.StatusIds = [];
-            candidateRules.PlayingNow = false;
-            candidateRules.ExcludedGameIds = [];
-            if (!await AutomaticQuery(candidateRules, userId).AnyAsync(candidate => candidate.Id == game.Id))
-                return CatalogServiceResult<PlaylistDto>.BadRequest("El juego no cumple las otras reglas de la playlist. Cambiar el estado no basta.");
-            if (game.StatusId != proposedStatus)
+            if (dto.AlwaysInclude)
             {
-                var result = await gameService.UpdateGameAsync(game.Id, JsonSerializer.SerializeToElement(new { statusId = proposedStatus }), userId);
-                if (!result.Success) return CatalogServiceResult<PlaylistDto>.BadRequest(result.Error ?? "No se pudo cambiar el estado.");
+                if (!rules.IncludedGameIds.Contains(game.Id)) rules.IncludedGameIds.Add(game.Id);
+            }
+            else
+            {
+                var fit = await FitAsync(rules, game, userId);
+                if (dto.StatusId is int statusId ? !fit.StatusIds.Contains(statusId) : !fit.Matches)
+                    return CatalogServiceResult<PlaylistDto>.BadRequest(fit.StatusIds.Count > 0
+                        ? "Selecciona un estado admitido por las reglas de esta playlist."
+                        : "El juego no cumple las otras reglas de la playlist. Cambiar el estado no basta.");
+                if (dto.StatusId is int newStatusId && game.StatusId != newStatusId)
+                {
+                    var result = await gameService.UpdateGameAsync(game.Id, JsonSerializer.SerializeToElement(new { statusId = newStatusId }), userId);
+                    if (!result.Success) return CatalogServiceResult<PlaylistDto>.BadRequest(result.Error ?? "No se pudo cambiar el estado.");
+                }
             }
             rules.ExcludedGameIds.Remove(game.Id);
             playlist.RulesJson = JsonSerializer.Serialize(rules);
@@ -370,6 +438,7 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
             var owned = await context.Games.Where(game => game.UserId == userId && dto.GameIds.Contains(game.Id)).Select(game => game.Id).ToListAsync();
             var rules = ReadRules(playlist);
             rules.ExcludedGameIds = rules.ExcludedGameIds.Union(owned).ToList();
+            rules.IncludedGameIds = rules.IncludedGameIds.Except(owned).ToList();
             playlist.RulesJson = JsonSerializer.Serialize(rules);
         }
         else
@@ -393,6 +462,7 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
                 return CatalogServiceResult<PlaylistDto>.NotFoundResult("Juego no encontrado.");
             var rules = ReadRules(automaticPlaylist);
             if (!rules.ExcludedGameIds.Contains(itemId)) rules.ExcludedGameIds.Add(itemId);
+            rules.IncludedGameIds.Remove(itemId);
             automaticPlaylist.RulesJson = JsonSerializer.Serialize(rules);
             automaticPlaylist.UpdatedAt = DateTime.UtcNow;
             automaticPlaylist.ModifiedSinceExport = true;
@@ -562,18 +632,64 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
         return CatalogServiceResult<PlaylistPreviewDto>.Ok(new() { TotalMatches = matches, ReturnedCount = ranked.Count, Games = games });
     }
 
+    public const int MaxAlternatives = 10;
+
     public static string? ValidateRules(PlaylistRulesDto rules)
+    {
+        if (ValidateConditions(rules) is { } error) return error;
+        if (rules.OrderedGameIds is null || rules.StatusPriorityIds is null || rules.ExcludedGameIds is null || rules.IncludedGameIds is null) return "Rule ID lists cannot be null.";
+        if (rules.OrderedGameIds.Concat(rules.StatusPriorityIds).Concat(rules.ExcludedGameIds).Concat(rules.IncludedGameIds).Any(id => id <= 0)) return "Rule IDs must be positive.";
+        if (rules.Limit is <= 0 || string.IsNullOrWhiteSpace(rules.SortBy)) return "Invalid rule search, sort or limit.";
+        if (rules.AnyOf is null || rules.AnyOf.Count > MaxAlternatives) return $"Rules support at most {MaxAlternatives} alternatives.";
+        foreach (var group in rules.AnyOf)
+        {
+            if (group is null) return "An alternative needs at least one condition.";
+            if (ValidateConditions(group) is { } groupError) return groupError;
+        }
+        // An empty set of conditions lets every game in, which would silently cancel the others.
+        if (rules.AnyOf.Count > 0 && rules.AnyOf.Prepend<PlaylistConditionsDto>(rules).Any(group => !HasConditions(group))) return "An alternative needs at least one condition.";
+        if (JsonSerializer.Serialize(rules).Length > 64_000) return "Rule configuration is too large.";
+        return null;
+    }
+
+    /// <summary>The conditions that are set, in a stable form that two rules can be compared by.</summary>
+    internal static string ConditionsKey(PlaylistConditionsDto rules)
+    {
+        var set = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        foreach (var property in typeof(PlaylistConditionsDto).GetProperties())
+        {
+            if (property.Name is nameof(PlaylistConditionsDto.AdditionalProperties) || property.GetValue(rules) is not { } value) continue;
+            if (value is false && property.PropertyType == typeof(bool) || value is string text && string.IsNullOrWhiteSpace(text)) continue;
+            if (value is List<int> ids)
+            {
+                if (ids.Count == 0) continue;
+                value = ids.Distinct().Order().ToList();
+            }
+            if (value is NameSearchDto { IncludeTerms.Count: 0, ExcludeTerms.Count: 0 } || property.Name == nameof(PlaylistConditionsDto.ReleaseTimeZone) && !rules.UpcomingReleases) continue;
+            set[property.Name] = JsonSerializer.Serialize(value);
+        }
+        return JsonSerializer.Serialize(set);
+    }
+
+    private static bool HasConditions(PlaylistConditionsDto rules) => ConditionsKey(rules) != "{}";
+
+    private static string? ValidateConditions(PlaylistConditionsDto rules)
     {
         if (NameSearchMatching.Validate(rules.NameSearch) is { } nameError) return nameError;
         if (rules.UpcomingReleases && ReleaseDateMatching.FindTimeZone(rules.ReleaseTimeZone) is null) return "Upcoming releases require a supported releaseTimeZone.";
         if (rules.GotyYear is < 1900 or > 2100 || rules.PlayedYear is < 1900 or > 2100 || rules.ReleaseYear is < 1900 or > 2100) return "Playlist year must be between 1900 and 2100.";
         if ((rules.GotyYear.HasValue ? 1 : 0) + (rules.PlayedYear.HasValue ? 1 : 0) + (rules.ReleaseYear.HasValue ? 1 : 0) > 1) return "Choose either a GOTY year, a played year or a release year.";
-        if (rules.StatusIds is null || rules.PlatformIds is null || rules.PlayedStatusIds is null || rules.OrderedGameIds is null || rules.StatusPriorityIds is null || rules.ExcludedGameIds is null) return "Rule ID lists cannot be null.";
-        if (rules.StatusIds.Concat(rules.PlatformIds).Concat(rules.PlayedStatusIds).Concat(rules.OrderedGameIds).Concat(rules.StatusPriorityIds).Concat(rules.ExcludedGameIds).Any(id => id <= 0)) return "Rule IDs must be positive.";
-        if (rules.Limit is <= 0 || rules.Search?.Length > 250 || string.IsNullOrWhiteSpace(rules.SortBy)) return "Invalid rule search, sort or limit.";
+        if (rules.StatusIds is null || rules.ExcludedStatusIds is null || rules.PlatformIds is null || rules.PlayedStatusIds is null || rules.PlayWithIds is null) return "Rule ID lists cannot be null.";
+        if (rules.StatusIds.Concat(rules.ExcludedStatusIds).Concat(rules.PlatformIds).Concat(rules.PlayedStatusIds).Concat(rules.PlayWithIds).Any(id => id <= 0)) return "Rule IDs must be positive.";
+        if (rules.Search?.Length > 250) return "Invalid rule search, sort or limit.";
         if (rules.MinGrade is < 0 or > 100 || rules.MaxGrade is < 0 or > 100 || rules.MinCritic is < 0 or > 100 || rules.MaxCritic is < 0 or > 100 || rules.MinScore is < 0 or > 10 || rules.MaxScore is < 0 or > 10) return "Rule grades or scores are out of range.";
-        if (rules.MinGrade > rules.MaxGrade || rules.MinCritic > rules.MaxCritic || rules.MinScore > rules.MaxScore) return "A minimum cannot exceed its maximum.";
-        if (JsonSerializer.Serialize(rules).Length > 64_000) return "Rule configuration is too large.";
+        if (new[] { rules.MinStory, rules.MaxStory, rules.MinCompletion, rules.MaxCompletion, rules.MinHours, rules.MaxHours }.Any(hours => hours is < 0 or > 100_000)) return "Rule hours are out of range.";
+        if (rules.MinGrade > rules.MaxGrade || rules.MinCritic > rules.MaxCritic || rules.MinScore > rules.MaxScore || rules.MinStory > rules.MaxStory || rules.MinCompletion > rules.MaxCompletion || rules.MinHours > rules.MaxHours) return "A minimum cannot exceed its maximum.";
+        foreach (var (from, to) in new[] { (rules.StartedFrom, rules.StartedTo), (rules.FinishedFrom, rules.FinishedTo), (rules.AddedFrom, rules.AddedTo) })
+        {
+            if (from is not null && ParseDate(from) is null || to is not null && ParseDate(to) is null) return "Rule dates must be real yyyy-MM-dd dates.";
+            if (ParseDate(from) > ParseDate(to)) return "A minimum cannot exceed its maximum.";
+        }
         return null;
     }
 
@@ -609,7 +725,8 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
     // Only the columns that ordering and summaries read. Automatic lists can match the
     // whole library, so the full game graph is loaded just for the games returned.
     private sealed record RankedGame(int Id, int StatusId, string Name, int? Grade, int? Critic, string? CriticProvider,
-        int? Story, decimal? Score, string? Released, DateTime UpdatedAt, string? Hero, string? Cover, string? Logo);
+        int? Story, int? Completion, int? ManualMinutes, bool ManualIsAdditive, int? SteamMinutes, decimal? Score, string? Released, DateTime CreatedAt, DateTime UpdatedAt,
+        string? Hero, string? Cover, string? Logo);
 
     private async Task HydrateAutomaticItemsAsync(Playlist playlist, int userId)
     {
@@ -636,31 +753,39 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
         var sortBy = rules.SortBy.ToLowerInvariant();
         var viewSort = sortBy switch
         {
-            "effectivegrade" when rules.GotyYear.HasValue || rules.PlayedYear.HasValue => SortField.EffectiveGrade,
-            "effectiveplayeddate" when rules.PlayedYear.HasValue => SortField.EffectiveFinished,
+            "effectivegrade" => SortField.EffectiveGrade,
+            "effectiveplayeddate" => SortField.EffectiveFinished,
             _ => (SortField?)null
         };
-        var query = AutomaticQuery(rules, userId, viewSort);
-        // Ties keep the ID order: every in-memory sort below is stable over this input.
-        if (!viewSort.HasValue) query = query.OrderBy(game => game.Id);
+        var matching = AutomaticQuery(rules, userId);
+        // Every in-memory sort below is stable over this input.
+        var query = viewSort is { } field
+            ? ((IOrderedQueryable<Game>)viewFilters.ApplySorting(matching, EffectiveSorting(rules, field))).ThenBy(game => game.Id)
+            : matching.OrderBy(game => game.Id);
         // Owned game IDs are the playlist identity; overlapping or duplicate rows
         // must never produce the same PlaylistItem twice (shared titles stay distinct).
         var games = (await query.Select(game => new RankedGame(game.Id, game.StatusId, game.Name, game.Grade, game.Critic, game.CriticProvider,
-            game.Story, game.Score, game.Released, game.UpdatedAt, game.Hero, game.Cover, game.Logo)).ToListAsync()).DistinctBy(game => game.Id).ToList();
+            game.Story, game.Completion, game.ManualPlaytimeMinutes, game.ManualPlaytimeIsAdditive, game.SteamPlaytimeForever, game.Score, game.Released, game.CreatedAt, game.UpdatedAt,
+            game.Hero, game.Cover, game.Logo)).ToListAsync()).DistinctBy(game => game.Id).ToList();
+        // Games with the same value go by name, whatever the direction.
+        IEnumerable<RankedGame> By<T>(Func<RankedGame, T> value) =>
+            (rules.SortDescending ? games.OrderByDescending(value) : games.OrderBy(value)).ThenBy(game => game.Name, StringComparer.OrdinalIgnoreCase);
         IEnumerable<RankedGame> ordered = viewSort.HasValue ? games : sortBy switch
         {
-            "name" => games.OrderBy(game => game.Name),
-            "grade" => games.OrderBy(game => game.Grade),
-            "critic" => games.OrderBy(game => game.Critic),
+            "name" => By(game => game.Name),
+            "grade" => By(game => game.Grade),
+            "critic" => By(game => game.Critic),
             "metacritic" => OrderByProviderRating(games, "Metacritic", rules.SortDescending),
             "steam" => OrderByProviderRating(games, "SteamDB", rules.SortDescending),
-            "story" => games.OrderBy(game => game.Story),
-            "score" => games.OrderBy(game => game.Score),
-            "released" => games.OrderBy(game => game.Released),
-            "updated" => games.OrderBy(game => game.UpdatedAt),
-            _ => games.OrderBy(game => game.Id)
+            "story" => By(game => game.Story),
+            "completion" => By(game => game.Completion),
+            "playtime" => By(game => GamePlaytime.Effective(game.ManualMinutes, game.SteamMinutes, game.ManualIsAdditive)),
+            "score" => By(game => game.Score),
+            "released" => By(game => game.Released),
+            "added" => By(game => game.CreatedAt),
+            "updated" => By(game => game.UpdatedAt),
+            _ => rules.SortDescending ? games.OrderByDescending(game => game.Id) : games
         };
-        if (rules.SortDescending && !viewSort.HasValue && sortBy is not ("metacritic" or "steam")) ordered = ordered.Reverse();
         // Stable ordering retains the configured base sort for newly matching games.
         if (rules.OrderedGameIds.Count > 0)
             ordered = ordered.OrderBy(game => rules.OrderedGameIds.Contains(game.Id) ? rules.OrderedGameIds.IndexOf(game.Id) : int.MaxValue);
@@ -696,10 +821,20 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
         ? new PlaylistRulesDto()
         : JsonSerializer.Deserialize<PlaylistRulesDto>(playlist.RulesJson) ?? new PlaylistRulesDto();
 
-    private IQueryable<Game> AutomaticQuery(PlaylistRulesDto rules, int userId, SortField? viewSort = null)
+    private IQueryable<Game> AutomaticQuery(PlaylistRulesDto rules, int userId)
+    {
+        var query = Matching(rules, userId);
+        if (rules.AnyOf.Count > 0 || rules.IncludedGameIds.Count > 0)
+        {
+            var ids = rules.AnyOf.Aggregate(query.Select(game => game.Id), (all, group) => all.Union(Matching(group, userId).Select(game => game.Id)));
+            query = context.Games.AsNoTracking().Where(game => game.UserId == userId && (ids.Contains(game.Id) || rules.IncludedGameIds.Contains(game.Id)));
+        }
+        return rules.ExcludedGameIds.Count > 0 ? query.Where(game => !rules.ExcludedGameIds.Contains(game.Id)) : query;
+    }
+
+    private IQueryable<Game> Matching(PlaylistConditionsDto rules, int userId)
     {
         var query = context.Games.AsNoTracking().Where(game => game.UserId == userId);
-        if (rules.ExcludedGameIds.Count > 0) query = query.Where(game => !rules.ExcludedGameIds.Contains(game.Id));
         if (rules.NameSearch is not null)
         {
             var json = NameSearchMatching.Serialize(rules.NameSearch);
@@ -707,77 +842,114 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
         }
         else if (!string.IsNullOrWhiteSpace(rules.Search)) query = query.Where(game => game.Name.Contains(rules.Search));
         if (rules.StatusIds.Count > 0) query = query.Where(game => rules.StatusIds.Contains(game.StatusId));
+        if (rules.ExcludedStatusIds.Count > 0) query = query.Where(game => !rules.ExcludedStatusIds.Contains(game.StatusId));
         if (rules.PlayingNow) query = query.Where(game => game.Status.StatusType == SpecialStatusType.Playing);
         if (rules.PlatformIds.Count > 0) query = query.Where(game => game.PlatformId.HasValue && rules.PlatformIds.Contains(game.PlatformId.Value));
         if (rules.PlayedStatusIds.Count > 0) query = query.Where(game => game.PlayedStatusId.HasValue && rules.PlayedStatusIds.Contains(game.PlayedStatusId.Value));
+        if (rules.PlayWithIds.Count > 0) query = query.Where(game => game.GamePlayWiths.Any(link => rules.PlayWithIds.Contains(link.PlayWithId)));
         if (rules.Favorite.HasValue) query = query.Where(game => game.Favorite == rules.Favorite.Value);
+        if (rules.HasGrade.HasValue) query = query.Where(game => game.Grade.HasValue == rules.HasGrade.Value);
         if (rules.MinGrade.HasValue) query = query.Where(game => game.Grade >= rules.MinGrade.Value);
         if (rules.MaxGrade.HasValue) query = query.Where(game => game.Grade <= rules.MaxGrade.Value);
         if (rules.MinCritic.HasValue) query = query.Where(game => game.Critic >= rules.MinCritic.Value);
         if (rules.MaxCritic.HasValue) query = query.Where(game => game.Critic <= rules.MaxCritic.Value);
         if (rules.MinScore.HasValue) query = query.Where(game => game.Score >= rules.MinScore.Value);
         if (rules.MaxScore.HasValue) query = query.Where(game => game.Score <= rules.MaxScore.Value);
+        // A duration of zero means that nobody has filled it in.
+        if (rules.MinStory.HasValue) query = query.Where(game => game.Story > 0 && game.Story >= rules.MinStory.Value);
+        if (rules.MaxStory.HasValue) query = query.Where(game => game.Story > 0 && game.Story <= rules.MaxStory.Value);
+        if (rules.MinCompletion.HasValue) query = query.Where(game => game.Completion > 0 && game.Completion >= rules.MinCompletion.Value);
+        if (rules.MaxCompletion.HasValue) query = query.Where(game => game.Completion > 0 && game.Completion <= rules.MaxCompletion.Value);
+        if (rules.MinHours is int minHours) query = WherePlaytime(query, minHours, Expression.GreaterThanOrEqual);
+        if (rules.MaxHours is int maxHours) query = WherePlaytime(query, maxHours, Expression.LessThanOrEqual);
         if (rules.ReleasedFromYear.HasValue) query = query.Where(game => game.Released != null && game.Released.StartsWith(rules.ReleasedFromYear.Value.ToString()));
-        if (rules.ReleasedToYear.HasValue) query = query.Where(game => game.Released != null && string.Compare(game.Released, $"{rules.ReleasedToYear.Value + 1}-01-01", StringComparison.Ordinal) < 0);
+        if (rules.ReleasedToYear.HasValue) query = query.Where(game => game.Released != null && string.Compare(game.Released, $"{rules.ReleasedToYear.Value + 1}-01-01") < 0);
         if (rules.ReleaseYear is int releaseYear) query = query.Where(game => ReleaseDateMatching.InYear(game.Released, releaseYear));
-        if (rules.UpcomingReleases)
+        if (rules.StartedFrom is not null || rules.StartedTo is not null)
         {
-            // Capture one local calendar day for this query. The saved rule never
-            // freezes a date, and filtering precedes ordering, capacity and paging.
-            var zone = ReleaseDateMatching.FindTimeZone(rules.ReleaseTimeZone);
-            if (zone is null) return query.Where(game => false);
-            var today = ReleaseDateMatching.Today(zone, (timeProvider ?? TimeProvider.System).GetUtcNow());
-            query = query.Where(game => ReleaseDateMatching.OnOrAfter(game.Released, today));
+            var (from, to) = DateBounds(rules.StartedFrom, rules.StartedTo);
+            query = query.Where(game => game.Started != null && string.Compare(game.Started, from) >= 0 && string.Compare(game.Started, to) < 0
+                || game.GameReplays.Any(replay => replay.Started != null && string.Compare(replay.Started, from) >= 0 && string.Compare(replay.Started, to) < 0));
         }
+        if (rules.FinishedFrom is not null || rules.FinishedTo is not null)
+        {
+            var (from, to) = DateBounds(rules.FinishedFrom, rules.FinishedTo);
+            query = query.Where(game => game.Finished != null && string.Compare(game.Finished, from) >= 0 && string.Compare(game.Finished, to) < 0
+                || game.GameReplays.Any(replay => replay.Finished != null && string.Compare(replay.Finished, from) >= 0 && string.Compare(replay.Finished, to) < 0));
+        }
+        if (ParseDate(rules.AddedFrom) is { } addedFrom) query = query.Where(game => game.CreatedAt >= addedFrom);
+        if (ParseDate(rules.AddedTo)?.AddDays(1) is { } addedBefore) query = query.Where(game => game.CreatedAt < addedBefore);
+        if (rules.HasReview.HasValue) query = query.Where(game => (game.Comment != null && game.Comment.Trim() != "") == rules.HasReview.Value);
+        if (rules.HasReplays.HasValue) query = query.Where(game => game.GameReplays.Any() == rules.HasReplays.Value);
+        if (rules.HasAllArtwork.HasValue)
+            query = query.Where(game => (game.Cover != null && game.Cover != "" && game.Hero != null && game.Hero != "" && game.Logo != null && game.Logo != "") == rules.HasAllArtwork.Value);
         if (rules.HasSteam.HasValue) query = rules.HasSteam.Value ? query.Where(game => game.SteamAppId.HasValue) : query.Where(game => !game.SteamAppId.HasValue);
-        if ((rules.GotyYear ?? rules.PlayedYear) is int year)
-        {
-            query = viewFilters.ApplyFilters(query, YearViewConfiguration(year, rules.GotyYear.HasValue, viewSort, rules.SortDescending), userId);
-            // Before the completion filters, while the query is still the ordered one.
-            if (viewSort.HasValue) query = ((IOrderedQueryable<Game>)query).ThenBy(game => game.Id);
-        }
-        return SteamAchievementProgress.ApplyFilters(query, context, userId, rules.FullCompletion, rules.AllAchievements);
+        if ((rules.GotyYear ?? rules.PlayedYear) is int year) query = viewFilters.ApplyFilters(query, new() { FilterGroups = YearFilterGroups(year, rules.GotyYear.HasValue) }, userId);
+        query = SteamAchievementProgress.ApplyFilters(query, context, userId, rules.FullCompletion, rules.AllAchievements);
+        if (!rules.UpcomingReleases) return query;
+        // Capture one local calendar day for this query. The saved rule never
+        // freezes a date, and filtering precedes ordering, capacity and paging.
+        var zone = ReleaseDateMatching.FindTimeZone(rules.ReleaseTimeZone);
+        if (zone is null) return query.Where(game => false);
+        var today = ReleaseDateMatching.Today(zone, (timeProvider ?? TimeProvider.System).GetUtcNow());
+        return query.Where(game => ReleaseDateMatching.OnOrAfter(game.Released, today));
     }
 
+    private static IQueryable<Game> WherePlaytime(IQueryable<Game> query, int hours, Func<Expression, Expression, BinaryExpression> compare)
+    {
+        var game = Expression.Parameter(typeof(Game), "game");
+        return query.Where(Expression.Lambda<Func<Game, bool>>(compare(GamePlaytime.For(game), Expression.Constant(hours * 60L, typeof(long?))), game));
+    }
+
+    // Stored dates can carry a time, so the end is the start of the next day. Blank dates never match.
+    private static (string From, string To) DateBounds(string? from, string? to) =>
+        (from ?? "0001-01-01", ParseDate(to)?.AddDays(1).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "9999-12-31");
+
+    private static DateTime? ParseDate(string? value) =>
+        DateTime.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) && date.Year is >= 1900 and <= 2200 ? date : null;
+
     // Match the GOTY and Played in year view templates, including their replay-aware sorting.
-    private static ViewConfiguration YearViewConfiguration(int year, bool goty, SortField? primarySort, bool descending)
+    private static List<FilterGroup> YearFilterGroups(int year, bool goty)
     {
         var start = $"{year:D4}-01-01";
         var end = $"{year:D4}-12-31";
         ViewFilter DuringYear(FilterField field) => new() { Field = field, Operator = FilterOperator.Between, Value = start, SecondValue = end };
-        var configuration = new ViewConfiguration
-        {
-            FilterGroups =
-            [
-                new()
-                {
-                    CombineWith = FilterLogic.Or,
-                    Filters =
-                    [
-                        goty ? new() { Field = FilterField.Started, Operator = FilterOperator.LessThanOrEqual, Value = end } : DuringYear(FilterField.Started),
-                        DuringYear(FilterField.Finished),
-                        DuringYear(FilterField.ReplayStarted),
-                        DuringYear(FilterField.ReplayFinished)
-                    ]
-                }
-            ]
-        };
-        if (goty)
-            configuration.FilterGroups.Insert(0, new() { CombineWith = FilterLogic.Or, Filters = [DuringYear(FilterField.Released), DuringYear(FilterField.ReplayReleased)] });
-        if (primarySort is not { } field) return configuration;
+        List<FilterGroup> groups =
+        [
+            new()
+            {
+                CombineWith = FilterLogic.Or,
+                Filters =
+                [
+                    goty ? new() { Field = FilterField.Started, Operator = FilterOperator.LessThanOrEqual, Value = end } : DuringYear(FilterField.Started),
+                    DuringYear(FilterField.Finished),
+                    DuringYear(FilterField.ReplayStarted),
+                    DuringYear(FilterField.ReplayFinished)
+                ]
+            }
+        ];
+        if (goty) groups.Insert(0, new() { CombineWith = FilterLogic.Or, Filters = [DuringYear(FilterField.Released), DuringYear(FilterField.ReplayReleased)] });
+        return groups;
+    }
 
-        SortField[] fields = goty ? [SortField.EffectiveGrade, SortField.Name]
+    // Without a year, every replay of a game counts for its effective grade and dates.
+    private static ViewConfiguration EffectiveSorting(PlaylistRulesDto rules, SortField field)
+    {
+        SortField[] fields = rules.GotyYear.HasValue ? [SortField.EffectiveGrade, SortField.Name]
             : field == SortField.EffectiveGrade
                 ? [SortField.EffectiveGrade, SortField.EffectiveFinished, SortField.EffectiveStarted, SortField.Name]
                 : [SortField.EffectiveFinished, SortField.EffectiveStarted, SortField.EffectiveGrade, SortField.Name];
-        var direction = descending ? SortDirection.Descending : SortDirection.Ascending;
-        configuration.Sorting = fields.Select((sortField, index) => new ViewSort
+        var direction = rules.SortDescending ? SortDirection.Descending : SortDirection.Ascending;
+        return new()
         {
-            Field = sortField,
-            Order = index + 1,
-            Direction = sortField == SortField.Name ? SortDirection.Ascending : direction
-        }).ToList();
-        return configuration;
+            FilterGroups = (rules.GotyYear ?? rules.PlayedYear) is int year ? YearFilterGroups(year, rules.GotyYear.HasValue) : [],
+            Sorting = fields.Select((sortField, index) => new ViewSort
+            {
+                Field = sortField,
+                Order = index + 1,
+                Direction = sortField == SortField.Name ? SortDirection.Ascending : direction
+            }).ToList()
+        };
     }
 
     private async Task NormalizePlaylistOrdersAsync(int userId)

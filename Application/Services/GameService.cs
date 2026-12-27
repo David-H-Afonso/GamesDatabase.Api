@@ -1029,10 +1029,10 @@ public class GameService : IGameService
             if (matchAll)
             {
                 query = query.Where(g => g.GameReplays.Any() && g.GameReplays.All(r =>
-                    (string.IsNullOrEmpty(parameters.ReplayStartedFrom) || string.Compare(r.Started, parameters.ReplayStartedFrom, StringComparison.Ordinal) >= 0) &&
-                    (string.IsNullOrEmpty(parameters.ReplayStartedTo) || string.Compare(r.Started, parameters.ReplayStartedTo, StringComparison.Ordinal) <= 0) &&
-                    (string.IsNullOrEmpty(parameters.ReplayFinishedFrom) || string.Compare(r.Finished, parameters.ReplayFinishedFrom, StringComparison.Ordinal) >= 0) &&
-                    (string.IsNullOrEmpty(parameters.ReplayFinishedTo) || string.Compare(r.Finished, parameters.ReplayFinishedTo, StringComparison.Ordinal) <= 0) &&
+                    (string.IsNullOrEmpty(parameters.ReplayStartedFrom) || string.Compare(r.Started, parameters.ReplayStartedFrom) >= 0) &&
+                    (string.IsNullOrEmpty(parameters.ReplayStartedTo) || string.Compare(r.Started, parameters.ReplayStartedTo) <= 0) &&
+                    (string.IsNullOrEmpty(parameters.ReplayFinishedFrom) || string.Compare(r.Finished, parameters.ReplayFinishedFrom) >= 0) &&
+                    (string.IsNullOrEmpty(parameters.ReplayFinishedTo) || string.Compare(r.Finished, parameters.ReplayFinishedTo) <= 0) &&
                     (!parameters.ReplayTypeId.HasValue || r.ReplayTypeId == parameters.ReplayTypeId.Value) &&
                     (!parameters.ReplayGradeMin.HasValue || (r.Grade.HasValue && r.Grade >= parameters.ReplayGradeMin.Value)) &&
                     (!parameters.ReplayGradeMax.HasValue || (r.Grade.HasValue && r.Grade <= parameters.ReplayGradeMax.Value))
@@ -1041,10 +1041,10 @@ public class GameService : IGameService
             else
             {
                 query = query.Where(g => g.GameReplays.Any(r =>
-                    (string.IsNullOrEmpty(parameters.ReplayStartedFrom) || string.Compare(r.Started, parameters.ReplayStartedFrom, StringComparison.Ordinal) >= 0) &&
-                    (string.IsNullOrEmpty(parameters.ReplayStartedTo) || string.Compare(r.Started, parameters.ReplayStartedTo, StringComparison.Ordinal) <= 0) &&
-                    (string.IsNullOrEmpty(parameters.ReplayFinishedFrom) || string.Compare(r.Finished, parameters.ReplayFinishedFrom, StringComparison.Ordinal) >= 0) &&
-                    (string.IsNullOrEmpty(parameters.ReplayFinishedTo) || string.Compare(r.Finished, parameters.ReplayFinishedTo, StringComparison.Ordinal) <= 0) &&
+                    (string.IsNullOrEmpty(parameters.ReplayStartedFrom) || string.Compare(r.Started, parameters.ReplayStartedFrom) >= 0) &&
+                    (string.IsNullOrEmpty(parameters.ReplayStartedTo) || string.Compare(r.Started, parameters.ReplayStartedTo) <= 0) &&
+                    (string.IsNullOrEmpty(parameters.ReplayFinishedFrom) || string.Compare(r.Finished, parameters.ReplayFinishedFrom) >= 0) &&
+                    (string.IsNullOrEmpty(parameters.ReplayFinishedTo) || string.Compare(r.Finished, parameters.ReplayFinishedTo) <= 0) &&
                     (!parameters.ReplayTypeId.HasValue || r.ReplayTypeId == parameters.ReplayTypeId.Value) &&
                     (!parameters.ReplayGradeMin.HasValue || (r.Grade.HasValue && r.Grade >= parameters.ReplayGradeMin.Value)) &&
                     (!parameters.ReplayGradeMax.HasValue || (r.Grade.HasValue && r.Grade <= parameters.ReplayGradeMax.Value))

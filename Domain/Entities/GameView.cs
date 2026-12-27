@@ -44,6 +44,9 @@ public class GameView
     public DateTime UpdatedAt { get; set; }
     public DateTime? LastUsedAt { get; set; }
     public int? PinnedSlot { get; set; }
+    /// <summary>When this view became a playlist. Kept after that, so a deleted playlist does not come back.</summary>
+    [JsonIgnore]
+    public DateTime? PlaylistCreatedAt { get; set; }
 
     /// <summary>
     /// Flag to indicate if the view has been modified since last export

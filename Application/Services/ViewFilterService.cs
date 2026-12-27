@@ -9,6 +9,8 @@ namespace GamesDatabase.Api.Application.Services;
 public interface IViewFilterService
 {
     IQueryable<Game> ApplyFilters(IQueryable<Game> query, ViewConfiguration configuration, int userId);
+    /// <summary>Orders only. The filters still tell which replays count for the effective grade and dates.</summary>
+    IQueryable<Game> ApplySorting(IQueryable<Game> query, ViewConfiguration configuration);
 }
 
 public class ViewFilterService : IViewFilterService
@@ -476,7 +478,7 @@ public class ViewFilterService : IViewFilterService
         throw new ArgumentException($"EndsWith no es soportado para el tipo {propertyExpression.Type}");
     }
 
-    private IQueryable<Game> ApplySorting(IQueryable<Game> query, ViewConfiguration configuration)
+    public IQueryable<Game> ApplySorting(IQueryable<Game> query, ViewConfiguration configuration)
     {
         // Ordenar los sortings por Order
         var orderedSortings = configuration.Sorting.OrderBy(s => s.Order).ToList();

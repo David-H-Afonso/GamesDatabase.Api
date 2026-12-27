@@ -31,6 +31,8 @@ public class Playlist
     public string? RulesJson { get; set; }
 
     public int SortOrder { get; set; }
+    public bool Pinned { get; set; }
+    public DateTime? LastOpenedAt { get; set; }
     public int UserId { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }

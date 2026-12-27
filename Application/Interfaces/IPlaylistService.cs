@@ -9,6 +9,8 @@ public interface IPlaylistService
     Task<CatalogServiceResult> DeleteGroupAsync(int id, int userId);
     Task<CatalogServiceResult> ReorderGroupsAsync(ReorderPlaylistsDto dto, int userId);
     Task<CatalogServiceResult> MovePlaylistAsync(int id, PlaylistMoveDto dto, int userId);
+    Task<CatalogServiceResult> SetPinnedAsync(int id, bool pinned, int userId);
+    Task<CatalogServiceResult> RecordOpenedAsync(int id, int userId);
     Task<IEnumerable<PlaylistSummaryDto>> GetPlaylistsAsync(int userId);
     Task<PlaylistDto?> GetPlaylistByIdAsync(int id, int userId);
     Task<(string Name, int Total, List<GameDto> Games)?> GetHomePreviewAsync(int id, int userId, int previewCount);
@@ -19,6 +21,7 @@ public interface IPlaylistService
     Task<CatalogServiceResult<PlaylistDto>> UpdatePlaylistAsync(int id, PlaylistUpdateDto dto, int userId);
     Task<CatalogServiceResult> DeletePlaylistAsync(int id, int userId);
     Task<CatalogServiceResult> ReorderPlaylistsAsync(ReorderPlaylistsDto dto, int userId);
+    Task<CatalogServiceResult<PlaylistFitDto>> GetFitAsync(int id, int gameId, int userId);
     Task<CatalogServiceResult<PlaylistDto>> AddItemAsync(int id, AddPlaylistItemDto dto, int userId);
     Task<CatalogServiceResult<PlaylistDto>> AddGamesAsync(int id, PlaylistGamesDto dto, int userId);
     Task<CatalogServiceResult<PlaylistDto>> RemoveGamesAsync(int id, PlaylistGamesDto dto, int userId);

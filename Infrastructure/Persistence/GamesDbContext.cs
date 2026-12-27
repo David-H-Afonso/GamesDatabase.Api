@@ -91,7 +91,7 @@ public class GamesDbContext : DbContext
                     if (entry.Property(nameof(GameView.PinnedSlot)).IsModified) view.ModifiedSinceExport = true;
                     // Export bookkeeping and recent usage are not configuration edits.
                     var modifiedProperties = entry.Properties
-                        .Where(p => p.IsModified && p.Metadata.Name != "ModifiedSinceExport" && p.Metadata.Name != "UpdatedAt" && p.Metadata.Name != "LastUsedAt" && p.Metadata.Name != "PinnedSlot")
+                        .Where(p => p.IsModified && p.Metadata.Name != "ModifiedSinceExport" && p.Metadata.Name != "UpdatedAt" && p.Metadata.Name != "LastUsedAt" && p.Metadata.Name != "PinnedSlot" && p.Metadata.Name != "PlaylistCreatedAt")
                         .ToList();
 
                     if (modifiedProperties.Any())
@@ -105,7 +105,7 @@ public class GamesDbContext : DbContext
                 else if (entry.Entity is Playlist playlist)
                 {
                     var modifiedProperties = entry.Properties
-                        .Where(p => p.IsModified && p.Metadata.Name != "ModifiedSinceExport" && p.Metadata.Name != "UpdatedAt")
+                        .Where(p => p.IsModified && p.Metadata.Name != "ModifiedSinceExport" && p.Metadata.Name != "UpdatedAt" && p.Metadata.Name != "Pinned" && p.Metadata.Name != "LastOpenedAt")
                         .ToList();
 
                     if (modifiedProperties.Any())
