@@ -25,6 +25,40 @@ public sealed class SteamWishlistReaderTests
     }
 
     [Fact]
+    public async Task Missing_name_keeps_the_read_complete_and_art_comes_from_the_address_Steam_gives()
+    {
+        using var client = Client((request, _) => Task.FromResult(request.RequestUri!.Host == "store.steampowered.com"
+            ? new HttpResponseMessage(HttpStatusCode.Found)
+            : new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(request.RequestUri.AbsolutePath.Contains("GetWishlist")
+                    ? """{"response":{"items":[{"appid":3717330,"priority":1},{"appid":999}]}}"""
+                    : """{"response":{"store_items":[{"appid":3717330,"name":"Yakuza Kiwami","assets":{"asset_url_format":"steam/apps/3717330/${FILENAME}?t=17","header":"07bf/header.jpg"}},{"appid":999,"success":2}]}}""")
+            }));
+
+        var result = await new SteamWishlistReader(client).ReadAsync("76561198000000001");
+        Assert.True(result.Complete);
+        var items = result.Items.ToDictionary(item => item.AppId);
+        Assert.Equal("https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/3717330/07bf/header.jpg?t=17", items[3717330].HeaderImageUrl);
+        Assert.Equal("", items[999].Name);
+        Assert.Equal("", items[999].HeaderImageUrl);
+    }
+
+    [Fact]
+    public async Task Failed_details_keep_the_list_complete_and_leave_the_art_to_be_asked_again()
+    {
+        using var client = Client((request, _) => Task.FromResult(request.RequestUri!.Host == "store.steampowered.com"
+            ? new HttpResponseMessage(HttpStatusCode.Found)
+            : request.RequestUri.AbsolutePath.Contains("GetWishlist")
+                ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"response":{"items":[{"appid":620}]}}""") }
+                : new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)));
+
+        var result = await new SteamWishlistReader(client).ReadAsync("76561198000000001");
+        Assert.True(result.Complete);
+        Assert.Null(Assert.Single(result.Items).HeaderImageUrl);
+    }
+
+    [Fact]
     public async Task Read_is_complete_only_after_a_successful_empty_terminal_page()
     {
         var client = Client((request, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)

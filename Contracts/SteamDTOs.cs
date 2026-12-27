@@ -377,10 +377,35 @@ public sealed class SteamWishlistImportItem
     public int AppId { get; set; }
     public string Name { get; set; } = string.Empty;
     public int Position { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? HeaderImageUrl { get; set; }
 }
+
+/// <summary>A recommendation chosen by hand. It lasts until one of these prices drops or the archive changes.</summary>
+public sealed class SteamWishlistDecision
+{
+    public static readonly string[] Actions = ["superDeal", "steamOpportunity", "smallBuy", "keyDeal", "keyshop", "available", "offer", "wait"];
+
+    /// <summary>Null goes back to the automatic recommendation.</summary>
+    public string? Action { get; set; }
+    public string Country { get; set; } = "ES";
+    public int? SteamMinor { get; set; }
+    public int? KeyMinor { get; set; }
+    public string? Currency { get; set; }
+    /// <summary>"available", "missing" or "unknown" when it was chosen.</summary>
+    public string Archive { get; set; } = "unknown";
+    public DateTime DecidedAt { get; set; }
+}
+
+public sealed record SteamWishlistOwnedRequest(bool Owned);
 
 public sealed class SteamWishlistItemDto
 {
+    public string? HeaderImageUrl { get; set; }
+    public DateTime? OwnedAt { get; set; }
+    public SteamWishlistDecision? Decision { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? DecisionJson { get; set; }
     public int? GdbGameId { get; set; }
     public int AppId { get; set; }
     public string Name { get; set; } = string.Empty;
@@ -506,6 +531,8 @@ public sealed class SteamWishlistImportResult
     public int Added { get; set; }
     public int Updated { get; set; }
     public int Removed { get; set; }
+    /// <summary>Games of this list found in the Steam library for the first time.</summary>
+    public int Owned { get; set; }
     public bool Complete { get; set; }
     public string ReadStatus { get; set; } = "complete";
     public int PagesRead { get; set; }

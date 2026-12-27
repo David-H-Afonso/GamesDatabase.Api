@@ -42,7 +42,7 @@ internal static class FullBackupFixture
         typeof(GamePlatform), typeof(GameStatus), typeof(GamePlayWith), typeof(GamePlayedStatus), typeof(GameReplayType),
         typeof(Game), typeof(GamePlayWithMapping), typeof(GameReplay), typeof(GameHistoryEntry),
         typeof(PlaylistGroup), typeof(Playlist), typeof(PlaylistItem), typeof(GameView), typeof(CollectionPreferences),
-        typeof(SteamAchievementSet), typeof(SteamAchievement), typeof(SteamWishlistItem), typeof(SteamWishlistPriceSnapshot), typeof(SteamWishlistAnalysisJob),
+        typeof(SteamAchievementSet), typeof(SteamAchievement), typeof(SteamWishlistItem), typeof(SteamWishlistPriceSnapshot), typeof(SteamWishlistAnalysisJob), typeof(SteamReplay),
         typeof(DuplicateGameDismissal), typeof(SteamMatchDismissal), typeof(SteamGridDbArtworkDismissal), typeof(User),
     ];
 
@@ -154,6 +154,7 @@ internal static class FullBackupFixture
         New<SteamAchievement>(x => { x.GameId = second.Id; x.SteamAppId = 3195580; x.ApiName = "ACH_1"; x.IsActive = false; });
         New<SteamAchievement>(x => { x.GameId = null; x.SteamAppId = 10; x.ApiName = "ACH_2"; });
         New<SteamWishlistItem>(x => x.SteamAppId = 400);
+        New<SteamReplay>(x => { x.Year = 2026; x.DataJson = "{\"seconds\":3600}"; });
         New<SteamWishlistPriceSnapshot>(x => { x.SteamAppId = 400; x.Status = "ok"; x.DiscountPercent = 25; });
         foreach (var (state, key) in new[] { ("manual", "manual:400:akp"), ("completed", "import") })
             New<SteamWishlistAnalysisJob>(x =>

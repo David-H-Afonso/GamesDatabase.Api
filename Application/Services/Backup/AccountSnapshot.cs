@@ -23,7 +23,7 @@ internal static class AccountSnapshot
         typeof(GamePlatform), typeof(GameStatus), typeof(GamePlayWith), typeof(GamePlayedStatus), typeof(GameReplayType),
         typeof(Game), typeof(GamePlayWithMapping), typeof(GameReplay), typeof(GameHistoryEntry),
         typeof(PlaylistGroup), typeof(Playlist), typeof(PlaylistItem), typeof(GameView), typeof(CollectionPreferences),
-        typeof(SteamAchievementSet), typeof(SteamAchievement), typeof(SteamWishlistItem), typeof(SteamWishlistPriceSnapshot), typeof(SteamWishlistAnalysisJob),
+        typeof(SteamAchievementSet), typeof(SteamAchievement), typeof(SteamWishlistItem), typeof(SteamWishlistPriceSnapshot), typeof(SteamWishlistAnalysisJob), typeof(SteamReplay),
         typeof(DuplicateGameDismissal), typeof(SteamMatchDismissal), typeof(SteamGridDbArtworkDismissal),
     ];
 
@@ -359,6 +359,7 @@ internal static class AccountSnapshot
         if (table == typeof(GameHistoryEntry)) return [Of("GameId", "GameName", "ActionType", "Field", "OldValue", "NewValue", "ChangedAt"), Of("GameName", "ActionType", "Field", "OldValue", "NewValue", "ChangedAt")];
         if (table == typeof(SteamAchievementSet)) return [Of("SteamAppId", "GroupId")];
         if (table == typeof(SteamAchievement)) return [Of("SteamAppId", "ApiName")];
+        if (table == typeof(SteamReplay)) return [Of("Year")];
         if (table == typeof(SteamWishlistItem)) return [Of("SteamAppId")];
         if (table == typeof(SteamWishlistPriceSnapshot)) return [Of("SteamAppId", "Provider", "Country", "Status", "CheckedAt")];
         // One manual decision per game and source; analyses are known by the request that made them.

@@ -53,6 +53,56 @@ public sealed class ArchivedCatalogWishlistCatalogTests
     }
 
     [Fact]
+    public async Task Finds_archives_that_Steam_names_differently_and_asks_when_it_is_not_sure()
+    {
+        using var files = new ArchivedCatalogCatalogFixture();
+        files.Publish(
+            ("Resident Evil 4 (2023): Gold Edition", "resident-evil-4-2023", "No"),
+            ("Resident Evil 4: Ultimate HD Edition – v1.1.0 + Unlocker", "resident-evil-4-ultimate-hd-edition", "No"),
+            ("RESIDENT EVIL 2: Deluxe Edition", "resident-evil-2-deluxe-edition", "No"),
+            ("Just Cause 4", "just-cause-4", "No"),
+            ("Disco Elysium", "disco-elysium", "No"),
+            ("Dying Light 2: Stay Human – Ultimate Edition", "dying-light-2-stay-human", "No"),
+            ("Mass Effect", "mass-effect", "No"),
+            ("Mass Effect: Andromeda – Super Deluxe Edition", "mass-effect-andromeda-super-deluxe-edition", "No"),
+            ("Mass Effect 1: Legendary Edition", "mass-effect-1-legendary-edition", "No"),
+            ("Mass Effect 2: Legendary Edition", "mass-effect-2-legendary-edition", "No"),
+            ("MARVEL Tokon: Fighting Souls", "marvel-tokon-fighting-souls", "No"),
+            ("[Chilla’s Art] Shinkansen 0", "chillas-art-shinkansen-0", "No"),
+            ("Persona 5 Royal – v1.0.0 + Switch Emulators + 60FPS Mod", "persona-5-royal", "No"),
+            ("Persona 5 Royal – v1.3B + Bonus OST", "persona-5-royal-pc", "No"),
+            ("shapez 2: Factory – Supporter Edition, 1.0.2-rc1", "shapez-2-factory", "No"),
+            ("Voidling Bound", "voidling-bound", "No"),
+            ("Scrap Mechanic: Drilling Thunder", "scrap-mechanic-drilling-thunder", "No"),
+            ("Beholder 2", "beholder-2", "No"),
+            ("Beholder 3", "beholder-3", "No"),
+            ("Another Game – Enhanced Edition", "another-game", "No"));
+        var catalog = files.Catalog;
+
+        foreach (var (title, year, slug) in new (string, int?, string)[]
+        {
+            ("Resident Evil 4", 2023, "resident-evil-4-2023"),
+            ("Resident Evil 2", 2019, "resident-evil-2-deluxe-edition"),
+            ("Just Cause 4 Reloaded", 2018, "just-cause-4"),
+            ("Disco Elysium - The Final Cut", 2019, "disco-elysium"),
+            ("Dying Light 2 Stay Human: Reloaded Edition", 2022, "dying-light-2-stay-human"),
+            ("Mass Effect™: Andromeda Deluxe Edition", 2020, "mass-effect-andromeda-super-deluxe-edition"),
+            ("MARVEL Tōkon: Fighting Souls", 2026, "marvel-tokon-fighting-souls"),
+            ("[Chilla's Art] Shinkansen 0 | 新幹線 0号", 2024, "chillas-art-shinkansen-0"),
+            ("Persona 5 Royal", 2022, "persona-5-royal-pc"),
+            ("shapez 2 - Factory", 2026, "shapez-2-factory"),
+        })
+            Assert.EndsWith($"/{slug}/", (await catalog.FindAsync(title, default, releaseYear: year)).Observation?.SourceUrl);
+
+        foreach (var title in new[] { "Mass Effect™ Legendary Edition", "Voidling Bound: Creature Evolution Shooter", "Scrap Mechanic", "Another Game" })
+            Assert.Equal((null, "catalogNeedsReview"), await catalog.FindAsync(title, default));
+        foreach (var title in new[] { "Beholder", "Just Cause", "Mass Effect 4", "Persona 5", "Disco" })
+            Assert.Equal((null, "catalogNoCandidate"), await catalog.FindAsync(title, default));
+        // A name sent by an extension must be the literal one.
+        Assert.Null((await catalog.FindAsync("Just Cause 4 Reloaded", default, exactTitle: true)).Observation);
+    }
+
+    [Fact]
     public async Task Refreshes_for_new_titles_and_fails_open_for_ambiguous_stale_or_corrupt_publications()
     {
         using var files = new ArchivedCatalogCatalogFixture();

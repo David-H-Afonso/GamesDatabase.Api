@@ -310,6 +310,13 @@ public static class ServiceCollectionExtensions
             UseCookies = false,
             AutomaticDecompression = System.Net.DecompressionMethods.All
         });
+        // Its address has the user's SteamID, which must not reach the logs.
+        services.AddHttpClient<ISteamReplayService, SteamReplayService>(client =>
+        {
+            client.Timeout = TimeSpan.FromSeconds(30);
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("GamesDatabase/3.0");
+        }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false, AutomaticDecompression = System.Net.DecompressionMethods.All })
+            .RemoveAllLoggers();
         services.AddScoped<IPublicGameMetadataProvider, PublicGameMetadataProvider>();
         services.AddHttpClient("game-metadata", client =>
         {

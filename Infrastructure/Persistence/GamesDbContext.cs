@@ -152,6 +152,7 @@ public class GamesDbContext : DbContext
     public DbSet<SteamWishlistPriceSnapshot> SteamWishlistPriceSnapshots { get; set; }
     public DbSet<SteamWishlistAnalysisJob> SteamWishlistAnalysisJobs { get; set; }
     public DbSet<SteamWishlistAnalysisGate> SteamWishlistAnalysisGates { get; set; }
+    public DbSet<SteamReplay> SteamReplays { get; set; }
     public DbSet<SteamMatchDismissal> SteamMatchDismissals { get; set; }
     public DbSet<DuplicateGameDismissal> DuplicateGameDismissals { get; set; }
     public DbSet<RefreshToken> RefreshTokens { get; set; }

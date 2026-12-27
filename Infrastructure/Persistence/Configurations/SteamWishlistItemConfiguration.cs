@@ -20,6 +20,9 @@ public sealed class SteamWishlistItemConfiguration : IEntityTypeConfiguration<St
         entity.Property(item => item.LastSeenAt).HasColumnName("last_seen_at");
         entity.Property(item => item.RemovedAt).HasColumnName("removed_at");
         entity.Property(item => item.UpdatedAt).HasColumnName("updated_at");
+        entity.Property(item => item.HeaderImageUrl).HasColumnName("header_image_url").HasMaxLength(500);
+        entity.Property(item => item.OwnedAt).HasColumnName("owned_at");
+        entity.Property(item => item.DecisionJson).HasColumnName("decision_json").HasMaxLength(1000);
         entity.HasIndex(item => new { item.UserId, item.SteamAppId }).IsUnique();
         entity.HasIndex(item => new { item.UserId, item.RemovedAt, item.Position });
         entity.HasOne(item => item.User).WithMany().HasForeignKey(item => item.UserId).OnDelete(DeleteBehavior.Cascade);

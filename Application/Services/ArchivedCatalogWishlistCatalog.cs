@@ -15,11 +15,22 @@ public sealed class ArchivedCatalogWishlistCatalog(IConfiguration configuration,
     private const string DefaultDirectory = @"\\192.168.0.32\4tb\hdd\ArchivedCatalog-ArchiveLink-List\current";
     private static readonly TimeSpan MaxAge = TimeSpan.FromHours(36);
     private static readonly Regex ArchiveSuffix = new(
-        @"\s*[,–—-]\s*(?:v(?:er(?:sion)?\.?)?\s*(?:patch\s+)?\d|build\s+#?\d|update\s+\d)|\s+v\d+(?:\.\d+)+(?=\s+\+)|\s+\+\s+(?:(?:all|\d+)\s+)?(?:dlcs?(?:/bonuses)?|bonuses|bonus content|bonus soundtrack|crackfix(?:\s+\+\s+savefix)?)\s*$",
+        @"\s*[,–—-]\s*(?:v(?:er(?:sion)?\.?)?\s*(?:patch\s+)?\d|build\s+#?\d|update\s+\d)|\s*,\s*\d+(?:\.\d+)+(?:-rc\d+)?\s*$|\s+v\d+(?:\.\d+)+(?=\s+\+)|\s+\+\s+(?:(?:all|\d+)\s+)?(?:dlcs?(?:/bonuses)?|bonuses|bonus content|bonus soundtrack|crackfix(?:\s+\+\s+savefix)?)\s*$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex EditionSuffix = new(
         @"\s*(?:[:–—]|\s-\s)\s*(?<edition>(?:royal|complete|(?:digital |super )?deluxe|ultimate|gold|premium|explorer|radnet|supporter(?:['’]s)?|legacy|definitive|enhanced|standard|game of the year)\s+edition)$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    // What Steam adds to the name of the same game. Definitive, Enhanced and Legendary are often a different one.
+    private static readonly Regex SteamEdition = new(
+        @"\s*(?:[:–—]|\s-\s)?\s*\b(?:(?:royal|complete|(?:digital |super )?deluxe|ultimate|gold|premium|legacy|standard|game of the year|reloaded)\s+edition|reloaded|the final cut)$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    // "Shinkansen 0 | 新幹線 0号": the same name again in another script.
+    private static readonly Regex TranslatedName = new(@"\s*\|[^|a-zA-Z]*$", RegexOptions.CultureInvariant);
+    private static readonly Regex Separator = new(@"\s*:\s+|\s+[–—-]\s+", RegexOptions.CultureInvariant);
+    private static readonly Regex Emulated = new(@"\bswitch\b.*\bemulators?\b|\b(?:ryujinx|yuzu)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex LatinMarks = new(@"(?<=[a-zA-Z]\p{Mn}*)\p{Mn}", RegexOptions.CultureInvariant);
+    private static readonly Regex PartNumber = new(@"(?<= )\d{1,2} (?=\D)", RegexOptions.CultureInvariant);
     private static readonly Regex Words = new(@"[\p{L}\p{N}]+|[+&]", RegexOptions.CultureInvariant);
     private static readonly Regex SlugPattern = new(@"\A(?:[a-z0-9_-]|%[89a-f][0-9a-f])+\z", RegexOptions.CultureInvariant);
     private static readonly Regex ArchiveLinkPattern = new(
@@ -37,12 +48,25 @@ public sealed class ArchivedCatalogWishlistCatalog(IConfiguration configuration,
 
     private sealed record CatalogVersion(long RunId, DateTimeOffset Generated, DateTimeOffset Started,
         DateTimeOffset Finished, int WithVariant, int WithoutVariant);
-    private sealed record Row(string Url, string Variant, string? Edition, SteamWishlistArchiveDetails? Details);
+    private sealed record Row(string Url, string Variant, string? Edition, SteamWishlistArchiveDetails? Details,
+        bool Emulated);
     private sealed record FileStamp(long Length, DateTime WrittenAt);
-    private sealed record Index(CatalogVersion Version, FileStamp Csv, Dictionary<string, List<Row>> Titles);
+    private sealed record Index(CatalogVersion Version, FileStamp Csv, Titles Titles);
+
+    private sealed class Titles
+    {
+        /// <summary>Names that identify a archive on their own.</summary>
+        public Dictionary<string, List<Row>> Exact { get; } = new(StringComparer.Ordinal);
+        /// <summary>The game inside a archive listed by its edition, used when no archive has that name.</summary>
+        public Dictionary<string, List<Row>> Editions { get; } = new(StringComparer.Ordinal);
+        /// <summary>What comes before a subtitle: enough to ask, not to decide.</summary>
+        public HashSet<string> Leads { get; } = new(StringComparer.Ordinal);
+        /// <summary>Collections published as one archive per part.</summary>
+        public Dictionary<string, int> Parts { get; } = new(StringComparer.Ordinal);
+    }
 
     public async Task<(SteamWishlistBrowserObservation? Observation, string? Coverage)> FindAsync(
-        string title, CancellationToken token, bool exactTitle = false)
+        string title, CancellationToken token, bool exactTitle = false, int? releaseYear = null)
     {
         if (!Enabled) return (null, null);
         Task<Index?> refresh;
@@ -64,10 +88,12 @@ public sealed class ArchivedCatalogWishlistCatalog(IConfiguration configuration,
             return (null, null);
         }
         if (index is null || !Fresh(index.Version.Generated)) return (null, null);
-        if (!index.Titles.TryGetValue(Normalize(title), out var matches)) return (null, "catalogNoCandidate");
+        var matches = Matches(index.Titles, title, exactTitle ? null : releaseYear, related: !exactTitle);
+        if (matches is null)
+            return (null, !exactTitle && MayBeListed(index.Titles, title) ? "catalogNeedsReview" : "catalogNoCandidate");
         if (matches.Count != 1) return (null, "catalogNeedsReview");
         var row = matches[0];
-        if (exactTitle && (!index.Titles.TryGetValue(ExactTitleKey(title), out var exact) ||
+        if (exactTitle && (!index.Titles.Exact.TryGetValue(ExactTitleKey(title), out var exact) ||
             exact.Count != 1 || exact[0] != row)) return (null, "catalogNeedsReview");
         return (new SteamWishlistBrowserObservation
         {
@@ -80,6 +106,41 @@ public sealed class ArchivedCatalogWishlistCatalog(IConfiguration configuration,
             CatalogSource = "archivedcatalogDaily"
         }, null);
     }
+
+    private static List<Row>? Matches(Titles titles, string title, int? releaseYear, bool related)
+    {
+        var name = TranslatedName.Replace(title, "");
+        var key = Normalize(name);
+        // "Resident Evil 4 (2023)" is not the 2005 game that shares its name.
+        if (releaseYear is { } year && (titles.Exact.GetValueOrDefault($"{key} {year}")
+            ?? titles.Editions.GetValueOrDefault($"{key} {year}")) is { } dated) return dated;
+        if (titles.Exact.GetValueOrDefault(key) is { } exact) return Native(exact);
+        if (!related) return null;
+        var baseName = SteamEdition.Replace(name, "");
+        var baseKey = Normalize(baseName);
+        return Native(titles.Editions.GetValueOrDefault(key)
+            ?? (baseKey.Length == 0 ? null : titles.Exact.GetValueOrDefault(baseKey) ?? titles.Editions.GetValueOrDefault(baseKey)));
+    }
+
+    /// <summary>The PC version when the console one is also listed with an emulator.</summary>
+    private static List<Row>? Native(List<Row>? rows)
+    {
+        if (rows is not { Count: > 1 }) return rows;
+        var native = rows.Where(row => !row.Emulated).ToList();
+        return native.Count > 0 ? native : rows;
+    }
+
+    /// <summary>A name close enough that saying "no archive" could be wrong.</summary>
+    private static bool MayBeListed(Titles titles, string title)
+    {
+        var name = TranslatedName.Replace(title, "");
+        var key = Normalize(name);
+        return titles.Leads.Contains(key) || titles.Parts.GetValueOrDefault(key) > 1 ||
+            Leads(name).Any(titles.Exact.ContainsKey);
+    }
+
+    private static IEnumerable<string> Leads(string title) => Separator.Matches(title)
+        .Select(match => Normalize(title[..match.Index])).Where(key => key.Length > 0);
 
     private Index? Refresh()
     {
@@ -183,7 +244,7 @@ public sealed class ArchivedCatalogWishlistCatalog(IConfiguration configuration,
             !header.SequenceEqual(["Juego", "Variant", "Slug", "URL", "Primera vez", "Última vez", "Detalles ArchivedCatalog (JSON)"]))
             throw new InvalidDataException();
 
-        var titles = new Dictionary<string, List<Row>>(StringComparer.Ordinal);
+        var titles = new Titles();
         var slugs = new HashSet<string>(StringComparer.Ordinal);
         var withCount = 0;
         var withoutCount = 0;
@@ -246,25 +307,30 @@ public sealed class ArchivedCatalogWishlistCatalog(IConfiguration configuration,
         catch (JsonException) { return null; }
     }
 
-    private static void AddTitle(Dictionary<string, List<Row>> titles, string title, string slug, string url, string variant,
+    private static void AddTitle(Titles titles, string title, string slug, string url, string variant,
         SteamWishlistArchiveDetails? details)
     {
+        var emulated = Emulated.IsMatch(title);
         var suffix = ArchiveSuffix.Match(title);
         if (suffix.Success) title = title[..suffix.Index].TrimEnd();
         var edition = EditionSuffix.Match(title);
-        var row = new Row(url, variant, edition.Success ? edition.Groups["edition"].Value : null, details);
-        Add(Normalize(title));
-        Add(ExactTitleKey(title));
+        var row = new Row(url, variant, edition.Success ? edition.Groups["edition"].Value : null, details, emulated);
+        var key = Normalize(title);
+        Add(titles.Exact, key);
+        Add(titles.Exact, ExactTitleKey(title));
+        titles.Leads.UnionWith(Leads(title));
+        var whole = PartNumber.Replace(key, "");
+        if (whole != key) titles.Parts[whole] = titles.Parts.GetValueOrDefault(whole) + 1;
         if (!edition.Success || row.Edition!.Equals("Enhanced Edition", StringComparison.OrdinalIgnoreCase) ||
             row.Edition.Equals("Definitive Edition", StringComparison.OrdinalIgnoreCase)) return;
         var baseTitle = title[..edition.Index].TrimEnd();
         var baseKey = Normalize(baseTitle);
-        if (baseKey == Normalize(slug)) Add(baseKey);
+        Add(baseKey == Normalize(slug) ? titles.Exact : titles.Editions, baseKey);
 
-        void Add(string key)
+        void Add(Dictionary<string, List<Row>> index, string key)
         {
             if (key.Length == 0) return;
-            if (!titles.TryGetValue(key, out var matches)) titles[key] = matches = [];
+            if (!index.TryGetValue(key, out var matches)) index[key] = matches = [];
             matches.Add(row);
         }
     }
@@ -276,7 +342,9 @@ public sealed class ArchivedCatalogWishlistCatalog(IConfiguration configuration,
     private static string Normalize(string title)
     {
         var plain = title.Replace("™", "").Replace("®", "").Replace("©", "")
-            .Replace("'", "").Replace("’", "").Normalize(NormalizationForm.FormKC).ToLowerInvariant();
+            .Replace("'", "").Replace("’", "").Normalize(NormalizationForm.FormKD);
+        // "Tōkon" and "Tokon" are the same word. Only Latin letters lose their marks.
+        plain = LatinMarks.Replace(plain, "").Normalize(NormalizationForm.FormKC).ToLowerInvariant();
         return string.Join(' ', Words.Matches(plain).Select((match, index) => index == 0 ? match.Value : match.Value switch
         {
             "ii" => "2",

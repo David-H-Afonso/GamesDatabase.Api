@@ -173,9 +173,73 @@ public class SteamController : BaseApiController
                 Name = item.Name,
                 Position = item.Position,
                 FirstImportedAt = item.FirstImportedAt,
-                LastSeenAt = item.LastSeenAt
+                LastSeenAt = item.LastSeenAt,
+                HeaderImageUrl = item.HeaderImageUrl,
+                OwnedAt = item.OwnedAt,
+                DecisionJson = item.DecisionJson
             }).ToListAsync(cancellationToken);
+        foreach (var item in items) item.Decision = ReadDecision(item.DecisionJson);
         return Ok(items);
+    }
+
+    private static readonly System.Text.Json.JsonSerializerOptions DecisionJson = new(System.Text.Json.JsonSerializerDefaults.Web);
+
+    private static SteamWishlistDecision? ReadDecision(string? json)
+    {
+        try { return json is null ? null : System.Text.Json.JsonSerializer.Deserialize<SteamWishlistDecision>(json, DecisionJson); }
+        catch (System.Text.Json.JsonException) { return null; }
+    }
+
+    /// <summary>Finds the header art of the games that do not have it yet.</summary>
+    [HttpPost("wishlist/artwork")]
+    public async Task<IActionResult> FindWishlistArtwork(CancellationToken cancellationToken)
+    {
+        if (CurrentUserId is not int owner) return Unauthorized();
+        var missing = await _db.SteamWishlistItems
+            .Where(item => item.UserId == owner && item.RemovedAt == null && item.HeaderImageUrl == null)
+            .Take(2000).ToListAsync(cancellationToken);
+        if (missing.Count == 0) return Ok(new Dictionary<int, string>());
+        var found = (await _wishlistReader.ReadStoreItemsAsync(missing.Select(item => item.SteamAppId).ToArray(), cancellationToken))
+            .ToDictionary(item => item.Key, item => item.Value.Header);
+        foreach (var item in missing)
+            if (found.TryGetValue(item.SteamAppId, out var url)) item.HeaderImageUrl = url;
+        await _db.SaveChangesAsync(cancellationToken);
+        return Ok(found);
+    }
+
+    /// <summary>Marks a wished game as already owned, which hides it even if Steam keeps it in the wishlist.</summary>
+    [HttpPut("wishlist/{appId:int}/owned")]
+    public async Task<IActionResult> SetWishlistOwned(int appId, [FromBody] SteamWishlistOwnedRequest request, CancellationToken cancellationToken)
+    {
+        if (CurrentUserId is not int owner) return Unauthorized();
+        var item = await _db.SteamWishlistItems.SingleOrDefaultAsync(value =>
+            value.UserId == owner && value.SteamAppId == appId && value.RemovedAt == null, cancellationToken);
+        if (item is null) return NotFound();
+        item.OwnedAt = request.Owned ? item.OwnedAt ?? DateTime.UtcNow : null;
+        item.UpdatedAt = DateTime.UtcNow;
+        await _db.SaveChangesAsync(cancellationToken);
+        return Ok(new { item.OwnedAt });
+    }
+
+    /// <summary>Saves the recommendation chosen by hand for one game, or goes back to the automatic one.</summary>
+    [HttpPut("wishlist/{appId:int}/decision")]
+    public async Task<IActionResult> SetWishlistDecision(int appId, [FromBody] SteamWishlistDecision request, CancellationToken cancellationToken)
+    {
+        if (CurrentUserId is not int owner) return Unauthorized();
+        if (request.Action is { } action && (!SteamWishlistDecision.Actions.Contains(action) ||
+            request.Country is not { Length: 2 } || !request.Country.All(char.IsAsciiLetterUpper) ||
+            request.SteamMinor is < 0 or > 10000000 || request.KeyMinor is < 0 or > 10000000 ||
+            request.Currency is { } currency && (currency.Length != 3 || !currency.All(char.IsAsciiLetterUpper)) ||
+            request.Archive is not ("available" or "missing" or "unknown")))
+            return BadRequest(new { code = "invalidWishlistDecision" });
+        var item = await _db.SteamWishlistItems.SingleOrDefaultAsync(value =>
+            value.UserId == owner && value.SteamAppId == appId && value.RemovedAt == null, cancellationToken);
+        if (item is null) return NotFound();
+        request.DecidedAt = DateTime.UtcNow;
+        item.DecisionJson = request.Action is null ? null : System.Text.Json.JsonSerializer.Serialize(request, DecisionJson);
+        item.UpdatedAt = DateTime.UtcNow;
+        await _db.SaveChangesAsync(cancellationToken);
+        return Ok(new { decision = request.Action is null ? null : request });
     }
 
     /// <summary>
@@ -203,7 +267,7 @@ public class SteamController : BaseApiController
 
     /// <summary>Reads all publicly available Steam wishlist pages for the linked account.</summary>
     [HttpPost("wishlist/import-from-steam")]
-    public async Task<IActionResult> ImportWishlistFromSteam(CancellationToken cancellationToken)
+    public async Task<IActionResult> ImportWishlistFromSteam([FromServices] ISteamApiService steamApi, CancellationToken cancellationToken)
     {
         if (!CurrentUserId.HasValue) return Unauthorized();
         var steamId = await _db.Users.AsNoTracking()
@@ -232,7 +296,7 @@ public class SteamController : BaseApiController
             Complete = read.Complete,
             Source = "steam-api",
             Items = read.Items
-        }, cancellationToken, steamId);
+        }, cancellationToken, steamId, await steamApi.GetOwnedAppIdsAsync(steamId, cancellationToken));
         if (import is null) return Conflict(new { code = "steamAccountChanged" });
         import.ReadStatus = read.Status;
         import.PagesRead = read.PagesRead;
@@ -240,7 +304,8 @@ public class SteamController : BaseApiController
     }
 
     private async Task<SteamWishlistImportResult?> SaveWishlistImportAsync(
-        int userId, SteamWishlistImportRequest request, CancellationToken cancellationToken, string? expectedSteamId = null)
+        int userId, SteamWishlistImportRequest request, CancellationToken cancellationToken, string? expectedSteamId = null,
+        HashSet<int>? ownedAppIds = null)
     {
         var now = DateTime.UtcNow;
         await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
@@ -252,16 +317,22 @@ public class SteamController : BaseApiController
 
         var added = 0;
         var updated = 0;
+        var owned = 0;
         foreach (var incoming in request.Items)
         {
+            var name = incoming.Name.Trim();
+            var inLibrary = ownedAppIds?.Contains(incoming.AppId) == true;
+            if (inLibrary && existing.GetValueOrDefault(incoming.AppId)?.OwnedAt is null) owned++;
             if (!existing.TryGetValue(incoming.AppId, out var item))
             {
                 _db.SteamWishlistItems.Add(new SteamWishlistItem
                 {
                     UserId = userId,
                     SteamAppId = incoming.AppId,
-                    Name = incoming.Name.Trim(),
+                    Name = name.Length > 0 ? name : $"App {incoming.AppId}",
                     Position = incoming.Position,
+                    HeaderImageUrl = incoming.HeaderImageUrl,
+                    OwnedAt = inLibrary ? now : null,
                     FirstImportedAt = now,
                     LastSeenAt = now,
                     UpdatedAt = now
@@ -270,10 +341,16 @@ public class SteamController : BaseApiController
                 continue;
             }
 
-            if (item.Name != incoming.Name.Trim() || item.Position != incoming.Position || item.RemovedAt.HasValue)
+            // Steam gives no name for some delisted games: the saved one stays.
+            if (name.Length == 0) name = item.Name;
+            if (item.Name != name || item.Position != incoming.Position || item.RemovedAt.HasValue)
                 updated++;
-            item.Name = incoming.Name.Trim();
+            // Wished again after leaving the list: an old mark no longer says anything about it.
+            if (item.RemovedAt.HasValue) (item.OwnedAt, item.DecisionJson) = (null, null);
+            item.Name = name;
             item.Position = incoming.Position;
+            item.HeaderImageUrl = incoming.HeaderImageUrl ?? item.HeaderImageUrl;
+            if (inLibrary) item.OwnedAt ??= now;
             item.LastSeenAt = now;
             item.RemovedAt = null;
             item.UpdatedAt = now;
@@ -302,6 +379,7 @@ public class SteamController : BaseApiController
             Added = added,
             Updated = updated,
             Removed = removed,
+            Owned = owned,
             Complete = request.Complete,
             ImportedAt = now,
             Source = request.Source

@@ -25,10 +25,11 @@ public sealed class NetworkSyncJobMigrationTests
         async Task<List<string>> Tables() => await db.Database.SqlQueryRaw<string>("SELECT name || ':' || sql AS Value FROM sqlite_master WHERE type = 'table' ORDER BY name").ToListAsync();
         var before = await Tables();
 
-        await migrator.MigrateAsync(); db.ChangeTracker.Clear();
+        await migrator.MigrateAsync("20261224090230_AddNetworkSyncJobs"); db.ChangeTracker.Clear();
 
         var added = (await Tables()).Except(before).ToList();
         Assert.StartsWith("network_sync_job:", Assert.Single(added));
+        await migrator.MigrateAsync();
         Assert.Equal("Kept note", (await db.Games.SingleAsync()).Comment);
         db.NetworkSyncJobs.Add(new NetworkSyncJob { UserId = user.Id, ActiveUserId = user.Id }); await db.SaveChangesAsync();
         db.NetworkSyncJobs.Add(new NetworkSyncJob { UserId = user.Id, ActiveUserId = user.Id });

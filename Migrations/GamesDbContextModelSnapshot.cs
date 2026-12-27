@@ -1943,6 +1943,38 @@ namespace GamesDatabase.Api.Migrations
                     b.ToTable("steam_match_dismissal", (string)null);
                 });
 
+            modelBuilder.Entity("GamesDatabase.Api.Domain.Entities.SteamReplay", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("id");
+
+                    b.Property<string>("DataJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("data_json");
+
+                    b.Property<DateTime>("FetchedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("fetched_at");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("user_id");
+
+                    b.Property<int>("Year")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("year");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId", "Year")
+                        .IsUnique();
+
+                    b.ToTable("steam_replay", (string)null);
+                });
+
             modelBuilder.Entity("GamesDatabase.Api.Domain.Entities.SteamWishlistAnalysisGate", b =>
                 {
                     b.Property<int>("Id")
@@ -2064,9 +2096,19 @@ namespace GamesDatabase.Api.Migrations
                         .HasColumnType("INTEGER")
                         .HasColumnName("id");
 
+                    b.Property<string>("DecisionJson")
+                        .HasMaxLength(1000)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("decision_json");
+
                     b.Property<DateTime>("FirstImportedAt")
                         .HasColumnType("TEXT")
                         .HasColumnName("first_imported_at");
+
+                    b.Property<string>("HeaderImageUrl")
+                        .HasMaxLength(500)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("header_image_url");
 
                     b.Property<DateTime>("LastSeenAt")
                         .HasColumnType("TEXT")
@@ -2077,6 +2119,10 @@ namespace GamesDatabase.Api.Migrations
                         .HasMaxLength(300)
                         .HasColumnType("TEXT")
                         .HasColumnName("name");
+
+                    b.Property<DateTime?>("OwnedAt")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("owned_at");
 
                     b.Property<int>("Position")
                         .HasColumnType("INTEGER")
@@ -2718,6 +2764,17 @@ namespace GamesDatabase.Api.Migrations
                         .IsRequired();
 
                     b.Navigation("Game");
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("GamesDatabase.Api.Domain.Entities.SteamReplay", b =>
+                {
+                    b.HasOne("GamesDatabase.Api.Domain.Entities.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
 
                     b.Navigation("User");
                 });

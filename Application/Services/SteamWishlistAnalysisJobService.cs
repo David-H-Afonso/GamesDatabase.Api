@@ -73,7 +73,7 @@ public sealed partial class SteamWishlistAnalysisJobService(
                 var source = item.Sources!["archivedcatalog"];
                 var verified = source.Status == "ok" ? source : source.Previous;
                 if (verified?.SourceUrl is null) return;
-                var (catalog, _) = await archivedCatalogCatalog.FindAsync(item.Name, token);
+                var (catalog, _) = await archivedCatalogCatalog.FindAsync(item.Name, token, releaseYear: item.SteamReleaseYear);
                 if (catalog?.SourceUrl == verified.SourceUrl &&
                     EquivalentVariant(verified.Variant, catalog.Variant))
                 {
@@ -214,6 +214,7 @@ public sealed partial class SteamWishlistAnalysisJobService(
 
         var wishlist = await db.SteamWishlistItems.AsNoTracking()
             .Where(item => item.UserId == userId && item.RemovedAt == null &&
+                (item.OwnedAt == null || request.AppId.HasValue || appIds != null) &&
                 (!request.AppId.HasValue || item.SteamAppId == request.AppId) &&
                 (appIds == null || appIds.Contains(item.SteamAppId)))
             .OrderBy(item => item.Position).ThenBy(item => item.SteamAppId)
@@ -411,7 +412,7 @@ public sealed partial class SteamWishlistAnalysisJobService(
             var localArchivedCatalog = item.WaitForArchivedCatalogCatalog &&
                 string.Equals(app.Type, "game", StringComparison.OrdinalIgnoreCase) &&
                 app.ReleaseDate is not null && !string.IsNullOrWhiteSpace(app.Name)
-                ? await archivedCatalogCatalog.FindAsync(app.Name, token)
+                ? await archivedCatalogCatalog.FindAsync(app.Name, token, releaseYear: ReleaseYear(app.ReleaseDate.Date))
                 : (Observation: (SteamWishlistBrowserObservation?)null, Coverage: (string?)null);
             // A match for a game that is not out yet is an older one with the same name; only its absence counts.
             if (localArchivedCatalog.Observation is not null && app.ReleaseDate?.ComingSoon != false)
@@ -450,8 +451,7 @@ public sealed partial class SteamWishlistAnalysisJobService(
             if (app.ReleaseDate is { } release)
             {
                 item.IsComingSoon = release.ComingSoon;
-                var year = Regex.Match(release.Date ?? "", @"\b(?:19|20)\d{2}\b");
-                if (year.Success) item.SteamReleaseYear = int.Parse(year.Value);
+                item.SteamReleaseYear = ReleaseYear(release.Date) ?? item.SteamReleaseYear;
             }
             if (item.Sources?.TryGetValue("akp", out var key) == true && DifferentRelease(item, key))
                 item.Sources["akp"] = RejectDifferentRelease(key);
@@ -466,11 +466,12 @@ public sealed partial class SteamWishlistAnalysisJobService(
                      previous.SourceUrl == local.SourceUrl && EquivalentVariant(previous.Variant, local.Variant))))
                     item.Sources["archivedcatalog"] = local;
                 // The daily catalog lists every archive, so opening the site for a missing one only adds minutes.
-                else if (localArchivedCatalog.Coverage == "catalogNoCandidate" && previous is null && !item.RecheckInBrowser)
+                else if (localArchivedCatalog.Coverage is not null && previous is null && !item.RecheckInBrowser)
                     item.Sources["archivedcatalog"] = new()
                     {
                         Status = "unknown",
-                        Reason = "noExactMatch",
+                        // A possible match is left for the user: it must never read as "no archive".
+                        Reason = localArchivedCatalog.Coverage == "catalogNoCandidate" ? "noExactMatch" : null,
                         CheckedAt = Now,
                         CatalogSource = "archivedcatalogDaily",
                         CatalogCoverage = localArchivedCatalog.Coverage
@@ -506,6 +507,9 @@ public sealed partial class SteamWishlistAnalysisJobService(
         }
         return true;
     }
+
+    private static int? ReleaseYear(string? date) =>
+        Regex.Match(date ?? "", @"\b(?:19|20)\d{2}\b") is { Success: true } year ? int.Parse(year.Value) : null;
 
     private void SkipDlcArchivedCatalog(Entry item)
     {

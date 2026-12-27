@@ -55,6 +55,17 @@ failures. Job snapshots include bounded per-game `issues` and full `reasonCounts
 The progress route exposes informational `notice` separately from `lastError`,
 preserving cached progress when no current user snapshot is available.
 
+### December 2026: Steam Replay
+
+`GET /api/steam/replays` returns the yearly summaries kept for the user, newest first:
+`{ year, fetchedAt, replay, gameIds }`, where `gameIds` maps the AppIDs that are in the
+library to their GDB game. `POST /api/steam/replays/import` asks Steam for every
+published year since 2022 (each one appears in December) and answers
+`[{ year, status }]`: `saved`, `notShared`, `failed` or `blocked`. Steam only gives the
+years that the user shares as public, without a key or a session. A year that Steam does
+not give keeps what was saved. `400 steamNotLinked` when there is no linked profile.
+The full account copy includes the Replays.
+
 ### December 2026: Steam wishlist (local implementation)
 
 Wishlist records are separate from owned GDB games. Both endpoints require the
@@ -72,6 +83,17 @@ normal authenticated bearer session and are scoped to the current user:
   If the legacy route redirects or is absent, the API tries `IWishlistService`
   and resolves names in batches via `IStoreBrowseService`. Incomplete resolution
   does not reconcile old entries.
+  Steam keeps listing some games that the user already has, free ones above all, so
+  the import also reads the Steam library and sets `ownedAt` on them (`owned` counts
+  the new ones). A private library changes nothing.
+- `POST /api/steam/wishlist/artwork` finds the header art of the rows that have none
+  yet and returns `{ "<appId>": "<url>" }`. An empty address means that Steam has none.
+- `PUT /api/steam/wishlist/{appId}/owned` with `{ "owned": true }` marks one by hand.
+  Whole-list analyses skip the games marked as owned.
+- `PUT /api/steam/wishlist/{appId}/decision` saves the recommendation chosen by hand
+  together with the prices it was chosen at; `{ "action": null }` goes back to the
+  automatic one. The web keeps it until Steam's price drops, the key drops 5 % or more,
+  or the ArchivedCatalog archive appears or disappears; a failed read never ends it.
 - `POST /api/steam/wishlist/import` accepts `{ "complete": false, "source":
   "steam-browser", "items": [{ "appId": 620, "name": "Portal 2", "position": 0 }] }`.
 

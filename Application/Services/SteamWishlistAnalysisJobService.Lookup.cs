@@ -67,7 +67,8 @@ public sealed partial class SteamWishlistAnalysisJobService
             .First(value => !string.IsNullOrWhiteSpace(value))!;
         // A name supplied by an extension is not proof of AppID identity. Only
         // a unique literal catalog title is eligible when no Steam name is cached.
-        var (catalog, _) = await archivedCatalogCatalog.FindAsync(title, token, exactTitle: string.IsNullOrWhiteSpace(steamName));
+        var (catalog, _) = await archivedCatalogCatalog.FindAsync(title, token, exactTitle: string.IsNullOrWhiteSpace(steamName),
+            releaseYear: known?.SteamReleaseYear);
         if (catalog is not null && (usableArchivedCatalog is null ||
             catalog.CheckedAt > usableArchivedCatalog.CheckedAt && usableArchivedCatalog.CorrectionSource is null &&
             (usableArchivedCatalog.CatalogSource == catalog.CatalogSource ||

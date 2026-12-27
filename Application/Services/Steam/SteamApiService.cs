@@ -59,6 +59,25 @@ public class SteamApiService : ISteamApiService
         }
     }
 
+    public async Task<HashSet<int>?> GetOwnedAppIdsAsync(string steamId, CancellationToken cancellationToken = default)
+    {
+        var url = $"{_settings.ApiBaseUrl}/IPlayerService/GetOwnedGames/v1/?key={_settings.ApiKey}&steamid={steamId}&include_played_free_games=1&include_free_sub=1&skip_unvetted_apps=0&format=json";
+        try
+        {
+            using var response = await _httpClient.GetAsync(url, cancellationToken);
+            if (!response.IsSuccessStatusCode) return null;
+            var data = JsonSerializer.Deserialize<SteamOwnedGamesResponse>(await response.Content.ReadAsStringAsync(cancellationToken), _jsonOptions);
+            // A private library answers without games, which is not the same as owning none.
+            return data?.Response?.Games is { Count: > 0 } games ? games.Select(game => game.AppId).ToHashSet() : null;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception error)
+        {
+            _logger.LogWarning("Could not read the Steam library to compare it with the wishlist: {Error}", error.GetType().Name);
+            return null;
+        }
+    }
+
     public async Task<SteamPlayerAchievementsResult> GetPlayerAchievementsAsync(string steamId, int appId)
     {
         var url = $"{_settings.ApiBaseUrl}/ISteamUserStats/GetPlayerAchievements/v1/?key={_settings.ApiKey}&steamid={steamId}&appid={appId}&l=english&format=json";

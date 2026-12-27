@@ -284,6 +284,8 @@ public sealed class SteamWishlistTests(GamesDatabaseApiFactory factory) : IClass
             new SteamWishlistReadResult { Status = "complete", Complete = true, PagesRead = 2 });
         await using var app = factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
         {
+            services.RemoveAll<ISteamApiService>();
+            services.AddSingleton<ISteamApiService>(new FakeLibrary());
             services.RemoveAll<ISteamWishlistReader>();
             services.AddSingleton<ISteamWishlistReader>(reader);
         }));
@@ -310,6 +312,95 @@ public sealed class SteamWishlistTests(GamesDatabaseApiFactory factory) : IClass
         Assert.Equal(2, completeResult.PagesRead);
         Assert.Equal(2, completeResult.Removed);
         Assert.Empty((await client.GetFromJsonAsync<List<SteamWishlistItemDto>>("/api/steam/wishlist"))!);
+    }
+
+    [Fact]
+    public async Task Games_already_in_the_Steam_library_are_marked_owned_even_when_Steam_keeps_them_wished()
+    {
+        await LinkUsersAsync();
+        var reader = new FakeWishlistReader(new SteamWishlistReadResult
+        {
+            Status = "complete",
+            Complete = true,
+            PagesRead = 1,
+            Items = [new() { AppId = 620, Name = "Portal 2", Position = 0, HeaderImageUrl = "https://example.test/620.jpg" }, new() { AppId = 400, Name = "", Position = 1 }, new() { AppId = 730, Name = "", Position = 2 }]
+        })
+        { Headers = new() { [400] = "" } };
+        await using var app = factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<ISteamWishlistReader>();
+            services.AddSingleton<ISteamWishlistReader>(reader);
+            services.RemoveAll<ISteamApiService>();
+            services.AddSingleton<ISteamApiService>(new FakeLibrary(620));
+        }));
+        using var client = await ClientAsync(app);
+        const string endpoint = "/api/steam/wishlist";
+        (await client.PostAsJsonAsync($"{endpoint}/import", new SteamWishlistImportRequest
+        {
+            Source = "steam-browser",
+            Items = [new() { AppId = 400, Name = "Portal", Position = 0 }]
+        })).EnsureSuccessStatusCode();
+
+        var imported = (await (await client.PostAsync($"{endpoint}/import-from-steam", null)).Content.ReadFromJsonAsync<SteamWishlistImportResult>())!;
+        Assert.Equal(1, imported.Owned);
+        var items = (await client.GetFromJsonAsync<List<SteamWishlistItemDto>>(endpoint))!.ToDictionary(item => item.AppId);
+        Assert.NotNull(items[620].OwnedAt);
+        Assert.Equal("https://example.test/620.jpg", items[620].HeaderImageUrl);
+        // Without a name from Steam the saved one stays, and a new game is still listed.
+        Assert.Equal("Portal", items[400].Name);
+        Assert.Equal("App 730", items[730].Name);
+        Assert.Null(items[400].OwnedAt);
+
+        // Marked by hand: another read of the same list does not bring it back.
+        (await client.PutAsJsonAsync($"{endpoint}/400/owned", new { owned = true })).EnsureSuccessStatusCode();
+        var again = (await (await client.PostAsync($"{endpoint}/import-from-steam", null)).Content.ReadFromJsonAsync<SteamWishlistImportResult>())!;
+        Assert.Equal(0, again.Owned);
+        items = (await client.GetFromJsonAsync<List<SteamWishlistItemDto>>(endpoint))!.ToDictionary(item => item.AppId);
+        Assert.NotNull(items[400].OwnedAt);
+
+        var started = await client.PostAsJsonAsync($"{endpoint}/analysis-jobs", new SteamWishlistAnalysisStartRequest { ClientRequestId = Guid.NewGuid() });
+        var job = (await started.Content.ReadFromJsonAsync<SteamWishlistAnalysisJobDto>())!;
+        Assert.Equal(730, Assert.Single(job.Items).AppId);
+        await client.DeleteAsync($"{endpoint}/analysis-jobs/{job.Id}");
+
+        (await client.PutAsJsonAsync($"{endpoint}/400/owned", new { owned = false })).EnsureSuccessStatusCode();
+        Assert.Null((await client.GetFromJsonAsync<List<SteamWishlistItemDto>>(endpoint))!.Single(item => item.AppId == 400).OwnedAt);
+
+        // A game that Steam says has no art is not asked for again; one without an answer is.
+        (await client.PostAsync($"{endpoint}/artwork", null)).EnsureSuccessStatusCode();
+        Assert.Equal("", (await client.GetFromJsonAsync<List<SteamWishlistItemDto>>(endpoint))!.Single(item => item.AppId == 400).HeaderImageUrl);
+        Assert.Null((await client.GetFromJsonAsync<List<SteamWishlistItemDto>>(endpoint))!.Single(item => item.AppId == 730).HeaderImageUrl);
+        Assert.Equal(1, reader.HeaderRequests);
+        using var other = await ClientAsync(app, "HouseholdUserB");
+        Assert.Equal(HttpStatusCode.NotFound, (await other.PutAsJsonAsync($"{endpoint}/400/owned", new { owned = true })).StatusCode);
+    }
+
+    [Fact]
+    public async Task Chosen_recommendation_is_saved_with_its_prices_validated_and_cleared()
+    {
+        await LinkUsersAsync();
+        using var client = await ClientAsync();
+        using var other = await ClientAsync("HouseholdUserB");
+        const string endpoint = "/api/steam/wishlist";
+        (await client.PostAsJsonAsync($"{endpoint}/import", new SteamWishlistImportRequest
+        {
+            Source = "steam-browser",
+            Items = [new() { AppId = 620, Name = "Portal 2" }]
+        })).EnsureSuccessStatusCode();
+        var decision = new { action = "superDeal", country = "ES", steamMinor = 199, keyMinor = 350, currency = "EUR", archive = "available" };
+        (await client.PutAsJsonAsync($"{endpoint}/620/decision", decision)).EnsureSuccessStatusCode();
+        var saved = Assert.Single((await client.GetFromJsonAsync<List<SteamWishlistItemDto>>(endpoint))!).Decision!;
+        Assert.Equal(("superDeal", "ES", 199, 350, "available"), (saved.Action, saved.Country, saved.SteamMinor, saved.KeyMinor, saved.Archive));
+        Assert.True(saved.DecidedAt > DateTime.UtcNow.AddMinutes(-5));
+
+        foreach (var invalid in new object[] {
+            new { action = "somethingElse", country = "ES" }, new { action = "wait", country = "es" },
+            new { action = "wait", country = "ES", steamMinor = -1 }, new { action = "wait", country = "ES", archive = "maybe" } })
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync($"{endpoint}/620/decision", invalid)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await other.PutAsJsonAsync($"{endpoint}/620/decision", decision)).StatusCode);
+
+        (await client.PutAsJsonAsync($"{endpoint}/620/decision", new { action = (string?)null })).EnsureSuccessStatusCode();
+        Assert.Null(Assert.Single((await client.GetFromJsonAsync<List<SteamWishlistItemDto>>(endpoint))!).Decision);
     }
 
     [Fact]
@@ -603,7 +694,8 @@ public sealed class SteamWishlistTests(GamesDatabaseApiFactory factory) : IClass
     {
         await LinkUsersAsync();
         using var files = new ArchivedCatalogCatalogFixture();
-        files.Publish(("Game 620 – v2.1 + 4 DLCs", "game-620", "Sí"), ("Game 730", "game-730", "No"));
+        files.Publish(("Game 620 – v2.1 + 4 DLCs", "game-620", "Sí"), ("Game 730", "game-730", "No"),
+            ("Game 440: Another Chapter", "game-440-another-chapter", "No"));
         await using var app = factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
         {
             services.RemoveAll<ISteamStoreService>();
@@ -619,7 +711,8 @@ public sealed class SteamWishlistTests(GamesDatabaseApiFactory factory) : IClass
         {
             Source = "steam-browser",
             Items = [new() { AppId = 620, Name = "Game 620" }, new() { AppId = 730, Name = "Game 730" },
-                new() { AppId = 400, Name = "Game 400" }, new() { AppId = 410, Name = "Game 410" }]
+                new() { AppId = 400, Name = "Game 400" }, new() { AppId = 410, Name = "Game 410" },
+                new() { AppId = 440, Name = "Game 440" }]
         })).EnsureSuccessStatusCode();
         var started = await owner.PostAsJsonAsync(endpoint, new SteamWishlistAnalysisStartRequest
         {
@@ -634,7 +727,7 @@ public sealed class SteamWishlistTests(GamesDatabaseApiFactory factory) : IClass
         var userId = await db.Users.Where(user => user.Username == "HouseholdUserA").Select(user => user.Id).SingleAsync();
         Assert.Null(await jobs.ClaimBrowserAsync(userId, job.Id, default, "archivedcatalog"));
         // Use a fresh scope per worker pass, as the real worker does.
-        for (var operation = 0; operation < 4; operation++)
+        for (var operation = 0; operation < 5; operation++)
         {
             await using var workerScope = app.Services.CreateAsyncScope();
             Assert.True(await workerScope.ServiceProvider.GetRequiredService<ISteamWishlistAnalysisJobService>().ProcessNextAsync("steam-worker"));
@@ -647,6 +740,8 @@ public sealed class SteamWishlistTests(GamesDatabaseApiFactory factory) : IClass
         Assert.Equal("dlc", results[400].Sources!["archivedcatalog"].Reason);
         Assert.Equal("catalogNoCandidate", results[410].Sources!["archivedcatalog"].CatalogCoverage);
         Assert.Equal("noExactMatch", results[410].Sources!["archivedcatalog"].Reason);
+        Assert.Equal(("unknown", "catalogNeedsReview", null),
+            (results[440].Sources!["archivedcatalog"].Status, results[440].Sources!["archivedcatalog"].CatalogCoverage, results[440].Sources!["archivedcatalog"].Reason));
         await using (var browserScope = app.Services.CreateAsyncScope())
         {
             var browserJobs = browserScope.ServiceProvider.GetRequiredService<SteamWishlistAnalysisJobService>();
@@ -971,8 +1066,27 @@ public sealed class SteamWishlistTests(GamesDatabaseApiFactory factory) : IClass
         public Task<string?> GetLibraryCoverUrlAsync(int appId) => throw new NotSupportedException();
     }
 
+    private sealed class FakeLibrary(params int[] owned) : ISteamApiService
+    {
+        public Task<HashSet<int>?> GetOwnedAppIdsAsync(string steamId, CancellationToken cancellationToken = default) => Task.FromResult<HashSet<int>?>([.. owned]);
+        public Task<List<SteamOwnedGameDto>> GetOwnedGamesAsync(string steamId) => throw new NotSupportedException();
+        public Task<SteamPlayerAchievementsResult> GetPlayerAchievementsAsync(string steamId, int appId) => throw new NotSupportedException();
+        public Task<SteamGameSchemaDto?> GetGameSchemaAsync(int appId) => throw new NotSupportedException();
+        public Task<SteamAchievementSnapshot> GetAchievementSnapshotAsync(string steamId, int appId) => throw new NotSupportedException();
+        public Task<SteamPlayerSummaryDto?> GetPlayerSummaryAsync(string steamId) => throw new NotSupportedException();
+    }
+
     private sealed class FakeWishlistReader(params SteamWishlistReadResult[] results) : ISteamWishlistReader
     {
+        public Dictionary<int, string> Headers { get; init; } = [];
+        public int HeaderRequests { get; private set; }
+
+        public Task<Dictionary<int, (string? Name, string Header)>> ReadStoreItemsAsync(IReadOnlyCollection<int> appIds, CancellationToken cancellationToken = default)
+        {
+            HeaderRequests++;
+            return Task.FromResult(Headers.Where(header => appIds.Contains(header.Key)).ToDictionary(header => header.Key, header => ((string?)null, header.Value)));
+        }
+
         private int index;
 
         public Task<SteamWishlistReadResult> ReadAsync(string steamId, CancellationToken cancellationToken = default)
