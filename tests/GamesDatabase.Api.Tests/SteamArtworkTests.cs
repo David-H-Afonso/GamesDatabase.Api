@@ -292,7 +292,7 @@ public sealed class SteamArtworkProviderTests(GamesDatabaseApiFactory factory) :
         }));
         var store = new SteamStoreService(new Clients(http), Options.Create(new SteamSettings()), scope.ServiceProvider.GetRequiredService<GamesDbContext>(), NullLogger<SteamStoreService>.Instance);
         var result = (await store.GetAssetUrlsAsync(100))!;
-        Assert.Equal(root + "library_hero.jpg?t=1", result.HeroUrl); Assert.Equal(1, heads);
+        Assert.Equal(root + (kept ? "capsule_616x353.jpg" : "library_hero.jpg?t=1"), result.HeroUrl); Assert.Equal(1, heads);
         Assert.Equal([new SteamHeroOptionDto("store", root + (kept ? "capsule_616x353.jpg" : "a/header_alt_assets_4_2x.jpg?t=1")), new("panorama", root + "library_hero_2x.jpg?t=1")], result.HeroOptions);
     }
 

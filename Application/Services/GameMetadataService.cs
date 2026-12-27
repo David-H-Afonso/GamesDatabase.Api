@@ -489,9 +489,19 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
                         .GroupBy(option => option.AssetId.StartsWith("wordmark-", StringComparison.Ordinal))
                         .SelectMany(group => group.GroupBy(option => option.Source)
                             .SelectMany(provider => provider.Select((option, index) => (option, index)))
-                            .OrderBy(item => item.index).Take(20).Select(item => item.option)).ToList();
-                // A 32-pixel community icon is a last resort, not the first suggestion.
-                if (request.Unified) options = options.OrderBy(option => PublicArtworkUrl.IsSteamCommunityIcon(option.Value)).ToList();
+                            // Both official Steam heroes go before what other people drew.
+                            .OrderBy(item => field == "hero" && item.option.Source == "steam" ? 0 : item.index).Take(20).Select(item => item.option)).ToList();
+                // A 32-pixel community icon or a temporary event poster is a last resort, not the first suggestion.
+                if (request.Unified) options = options.OrderBy(option => PublicArtworkUrl.IsSteamCommunityIcon(option.Value) || option.Value.Contains("_alt_assets", StringComparison.OrdinalIgnoreCase)).ToList();
+                if (request.Unified && options.Count > 0 && options[0].Value != candidate.GetString())
+                {
+                    // Replacing takes the recommended value, so it must be the first image shown.
+                    var first = JsonSerializer.SerializeToElement(options[0].Value, Json);
+                    fields[field].Value = first;
+                    fields[field].Source = options[0].Source;
+                    fields[field].Url = options[0].Url;
+                    fields[field].Unchanged = SameValue(Current(game, field), first);
+                }
                 if (options.Count > 0)
                 {
                     result.ArtworkOptions[field] = options.Select(option => new GameMetadataArtworkOptionDto

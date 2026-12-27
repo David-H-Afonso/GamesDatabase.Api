@@ -47,7 +47,7 @@ public sealed partial class GameArtworkProvider
         {
             var manualIcon = includeArtworkOptions && resource == "icons";
             var wordmark = resource == "logos";
-            var limit = includeArtworkOptions ? 50 : 5;
+            const int limit = 50;
             var filters = $"?types=static&nsfw=false&humor=false&epilepsy=false&limit={limit}"
                 // Wide and square grids would use up the list without being covers.
                 + (resource == "grids" ? "&dimensions=600x900,342x482,660x930" : "");
@@ -55,20 +55,20 @@ public sealed partial class GameArtworkProvider
             {
                 using var assets = await JsonAsync(origin + "/" + resource + "/game/" + selected.Id.ToString(CultureInfo.InvariantCulture) + filters, token, search.Refresh, key);
                 if (assets is null || assets.RootElement.ValueKind != JsonValueKind.Object || !assets.RootElement.TryGetProperty("success", out var ok) || ok.ValueKind != JsonValueKind.True || !assets.RootElement.TryGetProperty("data", out var items) || items.ValueKind != JsonValueKind.Array) throw new JsonException("Invalid SteamGridDB artwork response.");
-                var assetCandidates = items.EnumerateArray().Take(includeArtworkOptions ? int.MaxValue : limit)
+                var assetCandidates = items.EnumerateArray()
                     .Where(item => item.ValueKind == JsonValueKind.Object)
                     .Where(asset => !new[] { "nsfw", "humor", "epilepsy" }.Any(flag => asset.TryGetProperty(flag, out var value) && value.ValueKind == JsonValueKind.True))
-                    .Select(asset => (Url: Text(asset, "url"), Id: Number(asset, "id"),
-                        Rank: CommunityRank(asset, role),
+                    .Select((asset, position) => (Url: Text(asset, "url"), Id: Number(asset, "id"),
+                        Rank: CommunityRank(asset, role, wordmark, position),
                         HasSize: Number(asset, "width") > 0 && Number(asset, "height") > 0,
                         Published: ArtworkQuality.Published(manualIcon ? "icon" : role, Number(asset, "width"), Number(asset, "height"))))
                     .Where(candidate => (!includeArtworkOptions || candidate.Id > 0) && candidate.Url is { } url
                         && SteamGridDbAssetUrl(url, resource, manualIcon))
                     .DistinctBy(candidate => includeArtworkOptions ? candidate.Id.ToString(CultureInfo.InvariantCulture) : candidate.Url!)
-                    .OrderByDescending(candidate => candidate.Rank.Usual).ThenByDescending(candidate => candidate.Rank.Votes)
+                    .OrderByDescending(candidate => candidate.Rank)
                     .Take(limit).ToList();
                 if (!includeArtworkOptions)
-                    return (role, [], await BestImageAsync(assetCandidates.Select(candidate => candidate.Url!), role, search, token));
+                    return (role, [], await BestImageAsync(assetCandidates.Select(candidate => candidate.Url!), role, search, token, ranked: true));
 
                 var ranks = assetCandidates.ToDictionary(candidate => candidate.Id, candidate => candidate.Rank);
                 var verified = new List<(int Id, string Url, ArtworkQuality Quality)>();
@@ -83,11 +83,7 @@ public sealed partial class GameArtworkProvider
                     verified.AddRange(measured.Where(candidate => candidate.Quality is not null)
                         .Select(candidate => (candidate.Id, candidate.Url, candidate.Quality!)));
                 }
-                // People vote these images. The largest one is often an enlarged or unrelated drawing, so size only breaks ties.
-                var options = verified.OrderByDescending(candidate => ranks[candidate.Id].Usual)
-                    .ThenByDescending(candidate => ranks[candidate.Id].Votes)
-                    .ThenByDescending(candidate => candidate.Quality.Transparent)
-                    .ThenByDescending(candidate => candidate.Quality.VisiblePixels).ThenBy(candidate => candidate.Id)
+                var options = verified.OrderByDescending(candidate => ranks[candidate.Id])
                     .Take(ManualArtworkLimit).Select(candidate => new GameArtworkAsset
                     {
                         AssetId = (wordmark ? "wordmark-" : "") + candidate.Id.ToString(CultureInfo.InvariantCulture),
@@ -130,8 +126,11 @@ public sealed partial class GameArtworkProvider
         }
     }
 
-    /// <summary>Usual art goes before stylised variants, titles in other languages and images too small for their place; then the votes decide.</summary>
-    private static (bool Usual, int Votes) CommunityRank(JsonElement asset, string role)
+    /// <summary>
+    /// Best first: usual art, then votes, then official art, then enough pixels for its place, then the catalog's own order.
+    /// More pixels than needed never count: the largest image is often an enlarged or unrelated drawing.
+    /// </summary>
+    private static (bool Usual, int Votes, bool Official, bool Sharp, int Order) CommunityRank(JsonElement asset, string role, bool wordmark, int position)
     {
         int Signed(string key) => asset.TryGetProperty(key, out var item) && item.ValueKind == JsonValueKind.Number && item.TryGetInt32(out var number) ? number : 0;
         var styles = !asset.TryGetProperty("style", out var style) ? [] : style.ValueKind switch
@@ -141,9 +140,11 @@ public sealed partial class GameArtworkProvider
             _ => Array.Empty<string>()
         };
         var width = Number(asset, "width");
-        var small = width > 0 && width < role switch { "hero" => 1200, "cover" => 300, _ => 64 };
-        var foreign = role != "logo" && Text(asset, "language") is { Length: > 0 } language && language is not ("en" or "es");
-        return (!small && !foreign && !styles.Any(value => value is "blurred" or "material" or "no_logo"), asset.TryGetProperty("score", out _) ? Signed("score") : Signed("upvotes") - Signed("downvotes"));
+        var (least, enough) = role switch { "hero" => (1200, 1920), "cover" => (300, 600), _ when wordmark => (200, 400), _ => (96, 256) };
+        // An icon rarely carries text, so its language says nothing.
+        var foreign = (role != "logo" || wordmark) && Text(asset, "language") is { Length: > 0 } language && language is not ("en" or "es");
+        var usual = (width == 0 || width >= least) && !foreign && !styles.Any(value => value is "blurred" or "material" or "no_logo" or "white" or "black");
+        return (usual, asset.TryGetProperty("score", out _) ? Signed("score") : Signed("upvotes") - Signed("downvotes"), styles.Contains("official"), width >= enough, -position);
     }
 
     private static int Number(JsonElement value, string key) =>

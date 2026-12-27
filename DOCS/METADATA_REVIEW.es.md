@@ -88,8 +88,10 @@ sea cual sea la fuente, y reutiliza lecturas recientes salvo con `refresh: true`
   si no se buscan por su nombre. Al elegir uno se envían todos sus IDs en una petición.
 - `confirmDekuDeals: true` con `dekuDealsSlug` acepta esa ficha como el mismo juego aunque
   difieran años o plataformas. Sin él se ignora y se devuelve `editionMismatch`.
-- Van primero las imágenes de Steam, después SteamGridDB, catálogos oficiales y LaunchBox. Un cartel de
-  evento de Steam nunca es el hero inicial. SteamGridDB va por votos; al final, las estilizadas, en otro idioma o pequeñas.
+- Van primero las imágenes de Steam, después SteamGridDB, catálogos oficiales y LaunchBox. Los dos
+  heros de Steam van delante; un cartel de evento va al final, como el icono de comunidad de 32 píxeles.
+  SteamGridDB va por votos, después las oficiales y las que tienen tamaño suficiente; al final, las
+  estilizadas, en otro idioma o pequeñas. La primera imagen es también la que usa «Reemplazar».
 - Para enseñar antes los datos, la web pide primero `includeArtwork: false` y luego la misma
   búsqueda con `includeArtwork: true`. La segunda reutiliza lo ya leído y su plan firmado
   incluye datos e imágenes. Las fuentes independientes se consultan a la vez.

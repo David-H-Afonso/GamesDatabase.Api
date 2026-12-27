@@ -547,6 +547,30 @@ public sealed class MetadataEditionIntegrationTests(GamesDatabaseApiFactory fact
         Assert.DoesNotContain("editionMismatch", preview.Notices);
     }
 
+    [Theory]
+    [InlineData("capsule_616x353.jpg", "store,panorama")]
+    [InlineData("hash/header_alt_assets_4_2x.jpg", "panorama,store")]
+    public async Task A_unified_review_recommends_its_first_image_and_leaves_event_posters_and_community_icons_for_the_end(string storeFile, string order)
+    {
+        const string root = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/100/", icon = "https://shared.akamai.steamstatic.com/community_assets/images/apps/100/0123456789abcdef0123456789abcdef.jpg";
+        var steam = SteamGame("Amber Trail", 100, 2025); steam.Fields["logo"] = icon; steam.Fields["hero"] = root + storeFile;
+        GameArtworkAsset Hero(string kind, string file) => new() { AssetId = "steam-hero-" + kind, Value = root + file, Source = "steam", Url = steam.Identity.Url };
+        steam.ArtworkOptions["hero"] = [Hero("store", storeFile), Hero("panorama", "library_hero_2x.jpg")];
+        using var host = Host(new Facts { Steam = steam, Store = [steam.Identity] }, new Supplemental(Deku("Amber Trail", 2025, "PC")), new Artwork());
+        var owner = await Seed(host.Services, host.CreateClient(), "Amber Trail", platform: "Steam", steamAppId: 100, logo: "https://cdn2.steamgriddb.com/icon/aaaaaaaaaaaaaaaa.png");
+        var preview = await Preview(owner, Unified());
+        foreach (var role in new[] { "logo", "hero" })
+        {
+            var field = preview.Fields.Single(item => item.Field == role); var first = preview.ArtworkOptions[role][0];
+            Assert.Equal(first.Value, field.Value.GetString()); Assert.Equal(first.Source, field.Source); Assert.Equal(first.Url, field.Url);
+        }
+        Assert.Equal(icon, preview.ArtworkOptions["logo"][^1].Value); Assert.NotEqual("steam", preview.ArtworkOptions["logo"][0].Source);
+        var kinds = preview.ArtworkOptions["hero"].Where(option => option.Source == "steam").Select(option => option.AssetId["steam-hero-".Length..]);
+        Assert.Equal(order, string.Join(',', kinds));
+        if (order.StartsWith("store", StringComparison.Ordinal)) Assert.Equal("steam", preview.ArtworkOptions["hero"][1].Source);
+        else Assert.Contains("_alt_assets", preview.ArtworkOptions["hero"][^1].Value);
+    }
+
     [Fact]
     public async Task A_console_copy_never_takes_the_PC_store_identity()
     {

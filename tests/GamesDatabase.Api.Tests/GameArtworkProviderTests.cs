@@ -95,7 +95,7 @@ public sealed class GameArtworkProviderTests
     }
 
     [Fact]
-    public async Task Manual_SteamGridDB_review_sorts_by_published_size_without_downloading_images_and_reuses_the_list()
+    public async Task Manual_SteamGridDB_review_uses_published_sizes_without_downloading_images_and_reuses_the_list()
     {
         var requests = new List<string>();
         using var http = new HttpClient(new Handler((request, _) =>
@@ -116,7 +116,7 @@ public sealed class GameArtworkProviderTests
         for (var round = 0; round < 2; round++)
         {
             var options = (await provider.LookupAsync([edition], ["hero"], default, selectedProvider: "steamgriddb", includeArtworkOptions: true)).ArtworkOptions["hero"];
-            Assert.Equal(new[] { "2", "1" }, options.Select(option => option.AssetId)); Assert.Equal(3840, options[0].Width);
+            Assert.Equal(new[] { "1", "2" }, options.Select(option => option.AssetId)); Assert.Equal(1920, options[0].Width);
         }
         Assert.Equal(2, requests.Count);
     }
@@ -139,7 +139,38 @@ public sealed class GameArtworkProviderTests
         }));
         using var cache = new MemoryCache(new MemoryCacheOptions()); var edition = Edition("Amber Trail", 2023, "PC"); edition.Identity.SteamAppId = 100;
         var found = await Provider(http, cache, "SYNTHETIC_KEY_NOT_A_REAL_CREDENTIAL").LookupAsync([edition], ["hero"], default, selectedProvider: "steamgriddb", includeArtworkOptions: true);
-        Assert.Equal(new[] { "5", "2", "1", "4", "3" }, found.ArtworkOptions["hero"].Select(option => option.AssetId));
+        Assert.Equal(new[] { "2", "5", "1", "4", "3" }, found.ArtworkOptions["hero"].Select(option => option.AssetId));
+    }
+
+    [Fact]
+    public async Task Logos_with_equal_votes_prefer_official_then_sharp_icons_and_ignore_extra_pixels()
+    {
+        using var http = new HttpClient(new Handler((request, _) =>
+        {
+            object data = request.RequestUri!.AbsolutePath switch
+            {
+                "/api/v2/games/steam/100" => new { id = 5, name = "Amber Trail" },
+                "/api/v2/icons/game/5" => new object[]
+                {
+                    new { id = 1, url = "https://cdn2.steamgriddb.com/icon/aaaaaaaa.png", width = 32, height = 32, score = 9, style = "official" },
+                    new { id = 2, url = "https://cdn2.steamgriddb.com/icon/bbbbbbbb.png", width = 128, height = 128, score = 0, style = "custom" },
+                    new { id = 3, url = "https://cdn2.steamgriddb.com/icon/cccccccc.png", width = 256, height = 256, score = 0, style = "custom" },
+                    new { id = 4, url = "https://cdn2.steamgriddb.com/icon/dddddddd.png", width = 1024, height = 1024, score = 0, style = "custom" },
+                    new { id = 5, url = "https://cdn2.steamgriddb.com/icon/eeeeeeee.png", width = 256, height = 256, score = 0, style = "official", language = "ja" },
+                    new { id = 6, url = "https://cdn2.steamgriddb.com/icon/ffffffff.png", width = 256, height = 256, score = 3, style = "custom" },
+                },
+                _ => new object[]
+                {
+                    new { id = 7, url = "https://cdn2.steamgriddb.com/logo/aaaaaaaa.png", width = 900, height = 300, score = 5, style = "white" },
+                    new { id = 8, url = "https://cdn2.steamgriddb.com/logo/bbbbbbbb.png", width = 900, height = 300, score = 5, style = "official", language = "ja" },
+                    new { id = 9, url = "https://cdn2.steamgriddb.com/logo/cccccccc.png", width = 900, height = 300, score = 0, style = "official", language = "en" },
+                }
+            };
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { success = true, data }) });
+        }));
+        using var cache = new MemoryCache(new MemoryCacheOptions()); var edition = Edition("Amber Trail", 2023, "PC"); edition.Identity.SteamAppId = 100;
+        var found = await Provider(http, cache, "SYNTHETIC_KEY_NOT_A_REAL_CREDENTIAL").LookupAsync([edition], ["logo"], default, selectedProvider: "steamgriddb", includeArtworkOptions: true, includeWordmarks: true);
+        Assert.Equal(new[] { "6", "5", "3", "4", "2", "1", "wordmark-9", "wordmark-8", "wordmark-7" }, found.ArtworkOptions["logo"].Select(option => option.AssetId));
     }
 
     [Fact]

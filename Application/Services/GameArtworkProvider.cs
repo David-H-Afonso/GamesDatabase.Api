@@ -156,14 +156,15 @@ public sealed partial class GameArtworkProvider(IHttpClientFactory clients, IMem
         }
     }
 
-    private async Task<string?> BestImageAsync(IEnumerable<string> urls, string role, ArtworkSearch search, CancellationToken token)
+    private async Task<string?> BestImageAsync(IEnumerable<string> urls, string role, ArtworkSearch search, CancellationToken token, bool ranked = false)
     {
         string? bestUrl = null;
         ArtworkQuality? best = null;
         search.References.TryGetValue(role, out var reference);
         var candidates = urls.Distinct(StringComparer.Ordinal).Take(5).ToList();
-        // A hero is the first valid image; the other roles compare every candidate, so read those together.
-        if (role != "hero" && candidates.Count > 1) await Task.WhenAll(candidates.Select(url => MeasureAsync(url, role, search, token)));
+        // A hero, or a list already in order, takes the first valid image; the rest compare every candidate, so read those together.
+        ranked |= role == "hero";
+        if (!ranked && candidates.Count > 1) await Task.WhenAll(candidates.Select(url => MeasureAsync(url, role, search, token)));
         foreach (var url in candidates)
         {
             if (token.IsCancellationRequested) break;
@@ -172,7 +173,7 @@ public sealed partial class GameArtworkProvider(IHttpClientFactory clients, IMem
             if (reference is not null && (!quality.BetterThan(reference) || role == "cover" && !quality.MatchesCover(reference))) continue;
             bestUrl = url;
             best = quality;
-            if (role == "hero") break;
+            if (ranked) break;
         }
         return bestUrl;
     }

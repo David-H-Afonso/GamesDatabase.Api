@@ -347,14 +347,15 @@ public class SteamStoreService : ISteamStoreService
             var panorama = BuildAsset("library_hero");
             var largePanorama = BuildAsset("library_hero_2x");
             var storeOption = largeHeader ?? largeCapsule ?? capsule ?? header;
-            if (storeOption is null && poster is not null) storeOption = await OriginalCapsuleAsync(appId, cancellationToken) ?? poster;
+            var original = storeOption is null && poster is not null ? await OriginalCapsuleAsync(appId, cancellationToken) : null;
+            storeOption ??= original ?? poster;
             var panoramaOption = largePanorama ?? panorama;
             var communityIcon = assets.TryGetProperty("community_icon", out var iconElement) ? iconElement.GetString() : null;
             return new SteamAssetUrlsDto
             {
                 // Prefer a high-resolution store image. The standard panorama is
                 // the default fallback, while the editor can explicitly choose 2x.
-                HeroUrl = largeHeader ?? largeCapsule ?? panorama ?? largePanorama ?? capsule ?? header ?? storeOption,
+                HeroUrl = largeHeader ?? largeCapsule ?? original ?? panorama ?? largePanorama ?? capsule ?? header ?? storeOption,
                 HeroOptions = storeOption is not null && panoramaOption is not null && storeOption != panoramaOption
                     ? [new("store", storeOption), new("panorama", panoramaOption)] : null,
                 CoverUrl = BuildAsset("library_capsule_2x") ?? BuildAsset("library_capsule"),

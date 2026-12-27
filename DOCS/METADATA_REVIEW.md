@@ -88,8 +88,10 @@ images whatever the artwork source, and reuses recent source reads unless `refre
   left out unless searched by name. Choosing one sends all its source IDs in one request.
 - `confirmDekuDeals: true` with `dekuDealsSlug` accepts that page as the same game when the
   years or platforms differ. Without it the page is ignored and `editionMismatch` returned.
-- Steam images come first, then SteamGridDB, official catalogs and LaunchBox. Steam event posters
-  are never the default hero. SteamGridDB options go by votes; stylised, foreign-language and small ones go last.
+- Steam images come first, then SteamGridDB, official catalogs and LaunchBox. Both Steam
+  heroes go first; an event poster goes last, like the 32-pixel community icon. SteamGridDB options go
+  by votes, then official, then sharp enough; stylised, foreign-language and small ones go last. The
+  first image is also the one "Replace" uses.
 - To show the facts sooner, the web client first sends `includeArtwork: false` and then the
   same search with `includeArtwork: true`. The second reuses what was just read, and its
   signed plan covers facts and images. Independent sources are read at the same time.
