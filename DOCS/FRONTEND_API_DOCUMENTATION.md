@@ -59,7 +59,7 @@ preserving cached progress when no current user snapshot is available.
 
 `GET /api/steam/replays` returns the yearly summaries kept for the user, newest first:
 `{ year, fetchedAt, replay, gameIds }`, where `gameIds` maps the AppIDs that are in the
-library to their GDB game. `POST /api/steam/replays/import` asks Steam for every
+library to their GDB game (one without an AppID is found by its title). `POST /api/steam/replays/import` asks Steam for every
 published year since 2022 (each one appears in December) and answers
 `[{ year, status }]`: `saved`, `notShared`, `failed` or `blocked`. Steam only gives the
 years that the user shares as public, without a key or a session. A year that Steam does

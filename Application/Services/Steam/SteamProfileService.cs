@@ -685,7 +685,7 @@ public class SteamProfileService : ISteamProfileService
         return (int)(100.0 * intersection / union);
     }
 
-    private static string NormalizeName(string name)
+    internal static string NormalizeName(string name)
     {
         var normalized = name.ToLowerInvariant().Normalize(NormalizationForm.FormD);
         var chars = normalized

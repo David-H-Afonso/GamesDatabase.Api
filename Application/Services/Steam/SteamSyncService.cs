@@ -324,10 +324,13 @@ public class SteamSyncService : ISteamSyncService
 
         // Fetch store details
         var appDetails = await _steamStore.GetOrCacheAppDetailsAsync(appId);
-        // Without an answer from the store, the wishlist may still know the title.
+        // Without an answer from the store, the wishlist or a saved Replay may still know the title.
         var gameName = appDetails?.Name
             ?? await _context.SteamWishlistItems.Where(item => item.UserId == userId && item.SteamAppId == appId && item.Name != "")
                 .Select(item => item.Name).FirstOrDefaultAsync()
+            ?? (await _context.SteamReplays.AsNoTracking().Where(replay => replay.UserId == userId)
+                .OrderByDescending(replay => replay.Year).Select(replay => replay.DataJson).ToListAsync())
+                .Select(json => SteamReplayService.GameName(json, appId)).FirstOrDefault(name => name is not null)
             ?? $"Steam App {appId}";
         var assets = await _steamStore.GetAssetUrlsAsync(appId);
         var resolvedHeroUrl = IsLegacySteamAssetUrl(heroUrl) ? assets?.HeroUrl : heroUrl;

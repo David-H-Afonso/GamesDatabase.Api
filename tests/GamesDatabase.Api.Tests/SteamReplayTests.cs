@@ -64,7 +64,10 @@ public sealed class SteamReplayTests(GamesDatabaseApiFactory factory) : IClassFi
 
         game.SteamAppId = 400; await db.SaveChangesAsync();
         Assert.Equal("Portal 2", Assert.Single(await service.ListAsync(user.Id)).Replay.Games.Single(row => row.AppId == 400).Name);
-        game.SteamAppId = 620; await db.SaveChangesAsync();
+        // Added by hand, without an AppID: it is not absent.
+        game.SteamAppId = null; game.Name = "PORTAL\u2122  2"; await db.SaveChangesAsync();
+        Assert.Equal(new() { [620] = game.Id }, Assert.Single(await service.ListAsync(user.Id)).GameIds);
+        game.SteamAppId = 620; game.Name = "Portal 2"; await db.SaveChangesAsync();
 
         // Not shared any more, and a name that Steam no longer gives.
         answers.Clear(); store.Items.Clear();

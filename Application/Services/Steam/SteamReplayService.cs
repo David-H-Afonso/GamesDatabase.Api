@@ -22,6 +22,13 @@ public sealed class SteamReplayService(HttpClient httpClient, ISteamWishlistRead
         var owned = (await db.Games.AsNoTracking().Where(game => game.UserId == userId && game.SteamAppId != null)
                 .OrderBy(game => game.Id).Select(game => new { game.Id, game.Name, AppId = game.SteamAppId!.Value }).ToListAsync(cancellationToken))
             .GroupBy(game => game.AppId).ToDictionary(group => group.Key, group => group.First());
+        // A game that was added by hand has no AppID. Its title keeps it from looking absent and being added twice.
+        var titled = (await db.Games.AsNoTracking().Where(game => game.UserId == userId && game.SteamAppId == null)
+                .OrderBy(game => game.Id).Select(game => new { game.Id, game.Name }).ToListAsync(cancellationToken))
+            .GroupBy(game => SteamProfileService.NormalizeName(game.Name)).Where(group => group.Key.Length > 0)
+            .ToDictionary(group => group.Key, group => group.First().Id);
+        int? InLibrary(SteamReplayGame game) => owned.TryGetValue(game.AppId, out var match) ? match.Id
+            : game is { IsDemo: false, Name: not null } && titled.TryGetValue(SteamProfileService.NormalizeName(game.Name), out var id) ? id : null;
         return rows.Select(row =>
         {
             var replay = JsonSerializer.Deserialize<SteamReplaySummary>(row.DataJson, Json) ?? new();
@@ -32,7 +39,7 @@ public sealed class SteamReplayService(HttpClient httpClient, ISteamWishlistRead
                 Year = row.Year,
                 FetchedAt = row.FetchedAt,
                 Replay = replay,
-                GameIds = replay.Games.Where(game => owned.ContainsKey(game.AppId)).ToDictionary(game => game.AppId, game => owned[game.AppId].Id)
+                GameIds = replay.Games.Select(game => (game.AppId, Id: InLibrary(game))).Where(game => game.Id != null).ToDictionary(game => game.AppId, game => game.Id!.Value)
             };
         }).ToList();
     }
@@ -76,6 +83,10 @@ public sealed class SteamReplayService(HttpClient httpClient, ISteamWishlistRead
         await db.SaveChangesAsync(cancellationToken);
         return results;
     }
+
+    /// <summary>The title that a saved Replay has for a game, if any.</summary>
+    internal static string? GameName(string dataJson, int appId) =>
+        JsonSerializer.Deserialize<SteamReplaySummary>(dataJson, Json)?.Games.FirstOrDefault(game => game.AppId == appId)?.Name;
 
     private async Task<(string Status, SteamReplaySummary? Replay)> ReadAsync(string steamId, int year, CancellationToken token)
     {

@@ -60,7 +60,7 @@ public sealed class SteamReplayDto
     public int Year { get; set; }
     public DateTime FetchedAt { get; set; }
     public SteamReplaySummary Replay { get; set; } = new();
-    /// <summary>The user's GDB game by AppID, for the ones that are in the library.</summary>
+    /// <summary>The user's GDB game by AppID, for the ones that are in the library. One without an AppID is found by its title.</summary>
     public Dictionary<int, int> GameIds { get; set; } = [];
 }
 

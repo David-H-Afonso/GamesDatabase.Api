@@ -39,15 +39,19 @@ public sealed class SteamCriticProvenanceTests
         Assert.Equal(0, game.SteamPlaytimeForever.GetValueOrDefault());
     }
 
-    [Fact]
-    public async Task A_wished_game_keeps_its_title_when_the_store_does_not_answer()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_wished_or_replayed_game_keeps_its_title_when_the_store_does_not_answer(bool wished)
     {
         using var root = new GamesDatabaseApiFactory(); var steam = new MetadataSteamFixture { StoreDown = true };
         using var factory = root.WithWebHostBuilder(builder => builder.ConfigureTestServices(services => { services.AddSingleton<ISteamApiService>(steam); services.AddSingleton<ISteamStoreService>(steam); }));
         using var client = factory.CreateClient(); await using var scope = factory.Services.CreateAsyncScope(); var db = scope.ServiceProvider.GetRequiredService<GamesDbContext>(); var (ownerId, statusId) = await Seed(db);
-        db.SteamWishlistItems.Add(new SteamWishlistItem { UserId = ownerId, SteamAppId = MetadataSteamFixture.AppId, Name = "Wished title" }); await db.SaveChangesAsync();
+        if (wished) db.SteamWishlistItems.Add(new SteamWishlistItem { UserId = ownerId, SteamAppId = MetadataSteamFixture.AppId, Name = "Known title" });
+        else db.SteamReplays.Add(new SteamReplay { UserId = ownerId, Year = 2026, DataJson = $$"""{"games":[{"appId":{{MetadataSteamFixture.AppId}},"name":"Known title"}]}""" });
+        await db.SaveChangesAsync();
         var added = await scope.ServiceProvider.GetRequiredService<ISteamSyncService>().AddStoreGameAsync(ownerId, MetadataSteamFixture.AppId, wishlistStatusId: statusId);
-        Assert.Equal("Wished title", (await db.Games.AsNoTracking().SingleAsync(game => game.Id == added.GdbGameId)).Name);
+        Assert.Equal("Known title", (await db.Games.AsNoTracking().SingleAsync(game => game.Id == added.GdbGameId)).Name);
     }
 
     [Theory]
