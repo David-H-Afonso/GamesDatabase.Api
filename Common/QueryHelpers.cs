@@ -55,6 +55,11 @@ public class GameQueryParameters : QueryParameters
     public string? CriticProvider { get; set; }
 
     /// <summary>
+    /// Only the games of this playlist. The other filters still apply; SortBy "playlist" keeps the order of the list.
+    /// </summary>
+    public int? PlaylistId { get; set; }
+
+    /// <summary>
     /// View ID to apply. If specified, other filters and sorting will be ignored
     /// </summary>
     public int? ViewId { get; set; }

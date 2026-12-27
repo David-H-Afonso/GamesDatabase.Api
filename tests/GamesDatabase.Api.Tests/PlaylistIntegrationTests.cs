@@ -87,6 +87,42 @@ public sealed class PlaylistIntegrationTests : IClassFixture<GamesDatabaseApiFac
         Assert.DoesNotContain(outside.Name, body);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Library_shows_a_playlist_in_its_order_with_the_other_filters_and_pages(bool automatic)
+    {
+        var client = await CreateClientAsync("HouseholdUserA");
+        var prefix = $"Library list {automatic}";
+        var games = new List<GameDto>();
+        foreach (var name in new[] { "B", "C", "A" }) games.Add(await CreateGameAsync(client, $"{prefix} {name}"));
+        await CreateGameAsync(client, $"Not in it {automatic}");
+        var created = await client.PostAsJsonAsync("/api/playlists", new PlaylistCreateDto
+        {
+            Name = prefix,
+            IsAutomatic = automatic,
+            Rules = automatic ? new PlaylistRulesDto { Search = prefix, OrderedGameIds = games.Select(game => game.Id).ToList() } : null
+        });
+        created.EnsureSuccessStatusCode();
+        var id = (await created.Content.ReadFromJsonAsync<PlaylistDto>())!.Id;
+        if (!automatic)
+            (await client.PostAsJsonAsync($"/api/playlists/{id}/items/batch", new PlaylistGamesDto { GameIds = games.Select(game => game.Id).ToList() })).EnsureSuccessStatusCode();
+
+        async Task<(int Total, string Names)> Read(string query)
+        {
+            var page = await client.GetFromJsonAsync<GamesDatabase.Api.Common.PagedResult<GameDto>>($"/api/games?playlistId={id}&{query}");
+            return (page!.TotalCount, string.Concat(page.Data.Select(game => game.Name[^1])));
+        }
+        Assert.Equal((3, "BCA"), await Read("sortBy=playlist&pageSize=50"));
+        Assert.Equal((3, "ACB"), await Read("sortBy=playlist&sortDescending=true&pageSize=50"));
+        Assert.Equal((3, "A"), await Read("sortBy=playlist&pageSize=2&page=2"));
+        Assert.Equal((3, "ABC"), await Read("sortBy=name&pageSize=50"));
+        Assert.Equal((1, "C"), await Read($"sortBy=playlist&pageSize=50&search={Uri.EscapeDataString(prefix + " C")}"));
+
+        var other = await CreateClientAsync("HouseholdUserB");
+        Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync($"/api/games?playlistId={id}")).StatusCode);
+    }
+
     [Fact]
     public async Task Automatic_playlist_summary_preview_and_detail_agree_on_order_count_and_artwork()
     {

@@ -16,11 +16,13 @@ public class GamesController : BaseApiController
 {
     private readonly IGameService _gameService;
     private readonly IGameMetadataService _metadataService;
+    private readonly IPlaylistService _playlistService;
 
-    public GamesController(IGameService gameService, IGameMetadataService metadataService)
+    public GamesController(IGameService gameService, IGameMetadataService metadataService, IPlaylistService playlistService)
     {
         _gameService = gameService;
         _metadataService = metadataService;
+        _playlistService = playlistService;
     }
 
     [HttpGet]
@@ -34,7 +36,15 @@ public class GamesController : BaseApiController
             return Forbid();
 
         var userId = CurrentUserId.Value;
-        var result = await _gameService.GetGamesAsync(parameters, userId, cancellationToken);
+        IReadOnlyList<int>? playlistGameIds = null;
+        if (parameters.PlaylistId is int playlistId)
+        {
+            playlistGameIds = await _playlistService.GetGameIdsAsync(playlistId, userId, cancellationToken);
+            if (playlistGameIds is null)
+                return NotFound(new { message = "Playlist not found." });
+        }
+
+        var result = await _gameService.GetGamesAsync(parameters, userId, cancellationToken, playlistGameIds);
 
         if (!result.Success)
             return BadRequest(result.Error);

@@ -120,6 +120,16 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
     private static PlaylistItem SummaryItem(int position, string? hero, string? cover, string? logo) =>
         new() { Position = position, Game = new Game { Hero = hero, Cover = cover, Logo = logo } };
 
+    public async Task<IReadOnlyList<int>?> GetGameIdsAsync(int id, int userId, CancellationToken cancellationToken = default)
+    {
+        var playlist = await context.Playlists.AsNoTracking().SingleOrDefaultAsync(item => item.Id == id && item.UserId == userId, cancellationToken);
+        if (playlist is null) return null;
+        return playlist.IsAutomatic
+            ? (await RankAutomaticAsync(playlist, userId)).Select(game => game.Id).ToList()
+            : await context.PlaylistItems.AsNoTracking().Where(item => item.PlaylistId == id)
+                .OrderBy(item => item.Position).ThenBy(item => item.Id).Select(item => item.GameId).ToListAsync(cancellationToken);
+    }
+
     public async Task<PlaylistDto?> GetPlaylistByIdAsync(int id, int userId)
     {
         var playlist = await PlaylistQuery().FirstOrDefaultAsync(item => item.Id == id && item.UserId == userId);

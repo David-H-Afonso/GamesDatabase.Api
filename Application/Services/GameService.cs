@@ -28,10 +28,10 @@ public class GameService : IGameService
         _historyService = historyService;
     }
 
-    public Task<GameServiceResult<PagedResult<GameDto>>> GetGamesAsync(GameQueryParameters parameters, int userId, CancellationToken cancellationToken = default) =>
-        SqliteReadCancellation.RunAsync(_context, () => ReadGamesAsync(parameters, userId, cancellationToken), cancellationToken);
+    public Task<GameServiceResult<PagedResult<GameDto>>> GetGamesAsync(GameQueryParameters parameters, int userId, CancellationToken cancellationToken = default, IReadOnlyList<int>? withinGameIds = null) =>
+        SqliteReadCancellation.RunAsync(_context, () => ReadGamesAsync(parameters, userId, withinGameIds, cancellationToken), cancellationToken);
 
-    private async Task<GameServiceResult<PagedResult<GameDto>>> ReadGamesAsync(GameQueryParameters parameters, int userId, CancellationToken cancellationToken)
+    private async Task<GameServiceResult<PagedResult<GameDto>>> ReadGamesAsync(GameQueryParameters parameters, int userId, IReadOnlyList<int>? withinGameIds, CancellationToken cancellationToken)
     {
         var page = Math.Clamp(parameters.Page, 1, 1_000_000);
         var pageSize = Math.Clamp(parameters.PageSize, 1, 200);
@@ -65,6 +65,8 @@ public class GameService : IGameService
                 .ThenInclude(gpw => gpw.PlayWith)
             .Include(g => g.PlayedStatus)
             .AsQueryable();
+
+        if (withinGameIds is not null) query = query.Where(g => withinGameIds.Contains(g.Id));
 
         // Verificar si se debe aplicar una vista
         ViewConfiguration? viewConfiguration = null;
@@ -159,10 +161,23 @@ public class GameService : IGameService
 
         activity?.SetTag("gdb.library.stage", "loadPage");
         phaseStarted = Stopwatch.GetTimestamp();
-        var games = await query
-            .Skip((page - 1) * pageSize)
-            .Take(pageSize)
-            .ToListAsync(cancellationToken);
+        List<Game> games;
+        if (withinGameIds is not null && !usesSavedView && string.Equals(parameters.SortBy, "playlist", StringComparison.OrdinalIgnoreCase))
+        {
+            // The order of the list is not in the games: page over its ids and load only those games.
+            var matching = (await query.Select(g => g.Id).ToListAsync(cancellationToken)).ToHashSet();
+            var ordered = parameters.SortDescending ? withinGameIds.Reverse() : withinGameIds;
+            var pageIds = ordered.Where(matching.Contains).Skip((page - 1) * pageSize).Take(pageSize).ToList();
+            var byId = await query.Where(g => pageIds.Contains(g.Id)).ToDictionaryAsync(g => g.Id, cancellationToken);
+            games = pageIds.Where(byId.ContainsKey).Select(id => byId[id]).ToList();
+        }
+        else
+        {
+            games = await query
+                .Skip((page - 1) * pageSize)
+                .Take(pageSize)
+                .ToListAsync(cancellationToken);
+        }
         await _context.AttachPlatformsAsync(games);
         activity?.SetTag("gdb.library.page_ms", (long)Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds);
 

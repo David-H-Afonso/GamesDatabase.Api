@@ -591,6 +591,7 @@ Get all games for the current user
 - `playedStatusId` (int): Filter by played status
 - `sortBy` (string): Sort field (name, grade, score, etc.)
 - `sortDescending` (bool): Sort descending
+- `playlistId` (int): Only the games of this playlist, together with the other filters. `sortBy=playlist` keeps the order of the list; 404 if it does not exist
 - `viewId` (int): Apply a saved view
 - `viewName` (string): Apply a saved view by name
 
