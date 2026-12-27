@@ -330,20 +330,31 @@ public class SteamStoreService : ISteamStoreService
                 ? BuildAssetUrl(format, element.GetString())
                 : null;
 
-            var header = BuildAsset("header");
-            var largeHeader = BuildAsset("header_2x");
-            var capsule = BuildAsset("main_capsule");
-            var largeCapsule = BuildAsset("main_capsule_2x");
+            // During an event the store swaps its images for posters ("DLC out now"). They are the last choice.
+            string? poster = null;
+            string? BuildStoreAsset(string property)
+            {
+                var url = BuildAsset(property);
+                if (url?.Contains("_alt_assets", StringComparison.OrdinalIgnoreCase) != true) return url;
+                poster ??= url;
+                return null;
+            }
+
+            var largeHeader = BuildStoreAsset("header_2x");
+            var largeCapsule = BuildStoreAsset("main_capsule_2x");
+            var capsule = BuildStoreAsset("main_capsule");
+            var header = BuildStoreAsset("header");
             var panorama = BuildAsset("library_hero");
             var largePanorama = BuildAsset("library_hero_2x");
             var storeOption = largeHeader ?? largeCapsule ?? capsule ?? header;
+            if (storeOption is null && poster is not null) storeOption = await OriginalCapsuleAsync(appId, cancellationToken) ?? poster;
             var panoramaOption = largePanorama ?? panorama;
             var communityIcon = assets.TryGetProperty("community_icon", out var iconElement) ? iconElement.GetString() : null;
             return new SteamAssetUrlsDto
             {
                 // Prefer a high-resolution store image. The standard panorama is
                 // the default fallback, while the editor can explicitly choose 2x.
-                HeroUrl = largeHeader ?? largeCapsule ?? panorama ?? largePanorama ?? capsule ?? header,
+                HeroUrl = largeHeader ?? largeCapsule ?? panorama ?? largePanorama ?? capsule ?? header ?? storeOption,
                 HeroOptions = storeOption is not null && panoramaOption is not null && storeOption != panoramaOption
                     ? [new("store", storeOption), new("panorama", panoramaOption)] : null,
                 CoverUrl = BuildAsset("library_capsule_2x") ?? BuildAsset("library_capsule"),
@@ -361,6 +372,19 @@ public class SteamStoreService : ISteamStoreService
             _logger.LogWarning(ex, "Error fetching Steam library assets for AppID {AppId}", appId);
             return null;
         }
+    }
+
+    /// <summary>Steam keeps the usual capsule at its fixed address during an event. The header there can be an older poster.</summary>
+    private async Task<string?> OriginalCapsuleAsync(int appId, CancellationToken cancellationToken)
+    {
+        var url = $"https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{appId}/capsule_616x353.jpg";
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Head, url);
+            using var response = await _httpClient.SendAsync(request, cancellationToken);
+            return response.IsSuccessStatusCode ? url : null;
+        }
+        catch (Exception error) when (error is HttpRequestException or OperationCanceledException && !cancellationToken.IsCancellationRequested) { return null; }
     }
 
     public async Task<string?> GetLibraryCoverUrlAsync(int appId)

@@ -272,6 +272,30 @@ public sealed class SteamArtworkProviderTests(GamesDatabaseApiFactory factory) :
         else Assert.Equal([new SteamHeroOptionDto("store", Hero(storeArt)), new("panorama", Hero(panorama))], result.HeroOptions);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_event_poster_never_becomes_the_hero_and_the_usual_capsule_replaces_it_when_Steam_keeps_one(bool kept)
+    {
+        const string root = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/100/";
+        var heads = 0;
+        await using var scope = factory.Services.CreateAsyncScope();
+        using var http = new HttpClient(new Handler((request, _) =>
+        {
+            if (request.Method == HttpMethod.Head)
+            {
+                heads++; Assert.Equal(root + "capsule_616x353.jpg", request.RequestUri!.AbsoluteUri);
+                return Task.FromResult(new HttpResponseMessage(kept ? HttpStatusCode.OK : HttpStatusCode.NotFound));
+            }
+            var assets = new { asset_url_format = "steam/apps/100/${FILENAME}?t=1", header_2x = "a/header_alt_assets_4_2x.jpg", header = "a/header_alt_assets_4.jpg", main_capsule_2x = "b/capsule_616x353_alt_assets_4_2x.jpg", library_hero = "library_hero.jpg", library_hero_2x = "library_hero_2x.jpg" };
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { response = new { store_items = new[] { new { appid = 100, assets } } } }) });
+        }));
+        var store = new SteamStoreService(new Clients(http), Options.Create(new SteamSettings()), scope.ServiceProvider.GetRequiredService<GamesDbContext>(), NullLogger<SteamStoreService>.Instance);
+        var result = (await store.GetAssetUrlsAsync(100))!;
+        Assert.Equal(root + "library_hero.jpg?t=1", result.HeroUrl); Assert.Equal(1, heads);
+        Assert.Equal([new SteamHeroOptionDto("store", root + (kept ? "capsule_616x353.jpg" : "a/header_alt_assets_4_2x.jpg?t=1")), new("panorama", root + "library_hero_2x.jpg?t=1")], result.HeroOptions);
+    }
+
     [Fact]
     public async Task Editor_review_and_automatic_batch_share_role_specific_high_quality_artwork()
     {

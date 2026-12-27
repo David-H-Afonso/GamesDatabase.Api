@@ -121,6 +121,49 @@ public sealed class GameArtworkProviderTests
         Assert.Equal(2, requests.Count);
     }
 
+    [Fact]
+    public async Task Community_votes_go_before_size_and_stylised_or_tiny_images_go_last()
+    {
+        using var http = new HttpClient(new Handler((request, _) =>
+        {
+            object data = request.RequestUri!.AbsolutePath == "/api/v2/games/steam/100" ? new { id = 5, name = "Amber Trail" }
+                : new object[]
+                {
+                    new { id = 1, url = "https://cdn2.steamgriddb.com/hero/aaaaaaaa.png", width = 3840, height = 1240, score = -2, style = "alternate" },
+                    new { id = 2, url = "https://cdn2.steamgriddb.com/hero/bbbbbbbb.png", width = 1920, height = 620, score = 7, style = "alternate" },
+                    new { id = 3, url = "https://cdn2.steamgriddb.com/hero/cccccccc.png", width = 3840, height = 1240, score = 30, style = "blurred" },
+                    new { id = 4, url = "https://cdn2.steamgriddb.com/hero/dddddddd.png", width = 640, height = 207, score = 40, style = "alternate" },
+                    new { id = 5, url = "https://cdn2.steamgriddb.com/hero/eeeeeeee.png", width = 3840, height = 1240, upvotes = 9, downvotes = 2 },
+                };
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { success = true, data }) });
+        }));
+        using var cache = new MemoryCache(new MemoryCacheOptions()); var edition = Edition("Amber Trail", 2023, "PC"); edition.Identity.SteamAppId = 100;
+        var found = await Provider(http, cache, "SYNTHETIC_KEY_NOT_A_REAL_CREDENTIAL").LookupAsync([edition], ["hero"], default, selectedProvider: "steamgriddb", includeArtworkOptions: true);
+        Assert.Equal(new[] { "5", "2", "1", "4", "3" }, found.ArtworkOptions["hero"].Select(option => option.AssetId));
+    }
+
+    [Fact]
+    public async Task Covers_ask_only_for_upright_images_and_leave_titles_in_other_languages_for_the_end()
+    {
+        using var http = new HttpClient(new Handler((request, _) =>
+        {
+            var identity = request.RequestUri!.AbsolutePath == "/api/v2/games/steam/100";
+            if (!identity) Assert.Contains("&dimensions=600x900,342x482,660x930", request.RequestUri.Query);
+            object data = identity ? new { id = 5, name = "Amber Trail" }
+                : new object[]
+                {
+                    new { id = 1, url = "https://cdn2.steamgriddb.com/grid/aaaaaaaa.png", width = 660, height = 930, score = 12, style = "alternate", language = "ja" },
+                    new { id = 2, url = "https://cdn2.steamgriddb.com/grid/bbbbbbbb.png", width = 660, height = 930, score = 1, style = "alternate", language = "en" },
+                    new { id = 3, url = "https://cdn2.steamgriddb.com/grid/cccccccc.png", width = 600, height = 900, score = 8, style = "alternate", language = "en" },
+                    new { id = 4, url = "https://cdn2.steamgriddb.com/grid/dddddddd.png", width = 660, height = 930, score = 20, style = "no_logo", language = "en" },
+                };
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { success = true, data }) });
+        }));
+        using var cache = new MemoryCache(new MemoryCacheOptions()); var edition = Edition("Amber Trail", 2023, "PC"); edition.Identity.SteamAppId = 100;
+        var found = await Provider(http, cache, "SYNTHETIC_KEY_NOT_A_REAL_CREDENTIAL").LookupAsync([edition], ["cover"], default, selectedProvider: "steamgriddb", includeArtworkOptions: true);
+        Assert.Equal(new[] { "3", "2", "4", "1" }, found.ArtworkOptions["cover"].Select(option => option.AssetId));
+    }
+
     [Theory]
     [InlineData("Tomodachi Life: Living the Dream", "Nintendo Switch", 2026)]
     [InlineData("Marvel’s Wolverine", "Sony Playstation 5", 2026)]
