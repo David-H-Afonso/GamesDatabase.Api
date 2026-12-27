@@ -19,6 +19,7 @@ public sealed partial class DekuDealsDurationProvider(IHttpClientFactory clients
     // public platform preference parameter, not cookies or a guessed item slug.
     private const string Platforms = "switch_2,switch,ps5,ps4,xbox_series,xbox_one,steam";
     private const int MaxBytes = 1_000_000;
+    private const int MaxCriticGap = 5;
     private const string Cooldown = "deku-duration-cooldown";
 
     [GeneratedRegex("^[a-z0-9]+(?:-[a-z0-9]+)*$")]
@@ -29,7 +30,7 @@ public sealed partial class DekuDealsDurationProvider(IHttpClientFactory clients
     private static partial Regex HltbLink();
     [GeneratedRegex(@"^(?<number>[0-9]+(?:\.[0-9]+)?)(?<fraction>[¼½¾])?\s*(?<unit>hours?|hrs?|h|minutes?|mins?|m)$", RegexOptions.IgnoreCase)]
     private static partial Regex DurationPattern();
-    [GeneratedRegex(@"^https://www\.metacritic\.com/game/(?:[a-z0-9]+(?:-[a-z0-9]+)*/){1,2}$")]
+    [GeneratedRegex(@"^https://www\.metacritic\.com/game/(?:[a-z0-9]+(?:-[a-z0-9]+)*/){1,2}(?:\?platform=[a-z0-9]+(?:-[a-z0-9]+)*)?$")]
     private static partial Regex MetacriticLink();
     [GeneratedRegex(@"^https://opencritic\.com/game/[1-9][0-9]*/[a-z0-9]+(?:-[a-z0-9]+)*$")]
     private static partial Regex OpenCriticLink();
@@ -144,6 +145,7 @@ public sealed partial class DekuDealsDurationProvider(IHttpClientFactory clients
             result.Fields[field] = Math.Max(1, (int)decimal.Round(hours, 0, MidpointRounding.AwayFromZero));
             result.SourceHours[field] = hours;
         }
+        var ratings = new List<(string Provider, string Url, int Score)>();
         foreach (var (provider, css) in new[] { ("Metacritic", "metacritic"), ("OpenCritic", "opencritic") })
         {
             var ratingRows = document.DocumentNode.SelectNodes("//main//li[strong]")?.Where(row => Text(row.SelectSingleNode("./strong")!) == provider + ":").ToList();
@@ -154,10 +156,17 @@ public sealed partial class DekuDealsDurationProvider(IHttpClientFactory clients
             if (!ValidCriticUrl(provider, url)) continue;
             // Metacritic's adjacent second badge is a /10 USER score. Never use
             // it, page stars, recommendation percentages or unrelated numbers.
-            var scoreNode = provider == "Metacritic" ? anchor.SelectSingleNode("./span[contains(concat(' ', normalize-space(@class), ' '), ' text-white ')]") : anchor;
+            // OpenCritic writes its number after a decorative badge of its own.
+            var scoreNode = provider == "Metacritic" ? anchor.SelectSingleNode("./span[contains(concat(' ', normalize-space(@class), ' '), ' text-white ')]") : anchor.ChildNodes.LastOrDefault(node => node.NodeType == HtmlNodeType.Text && !string.IsNullOrWhiteSpace(node.InnerText));
             if (scoreNode is null || !int.TryParse(Text(scoreNode), NumberStyles.None, CultureInfo.InvariantCulture, out var score) || score is < 0 or > 100) continue;
-            result.Fields["critic"] = score; result.CriticProvider = provider; result.CriticUrl = url; result.CriticScope = "listed-platform";
-            break;
+            ratings.Add((provider, url, score));
+        }
+        if (ratings.Count > 0)
+        {
+            // Deku shows one Metacritic score without saying whose platform it is: a weak port can hide the rest.
+            // OpenCritic covers every platform, so a clear gap between both means the listed one is not representative.
+            var rating = ratings.Count == 2 && identity.Platforms.Count > 1 && Math.Abs(ratings[0].Score - ratings[1].Score) > MaxCriticGap ? ratings[1] : ratings[0];
+            result.Fields["critic"] = rating.Score; result.CriticProvider = rating.Provider; result.CriticUrl = rating.Url; result.CriticScope = "listed-platform";
         }
         return result.Fields.Count == 0 && result.ArtworkCandidates.Count == 0 ? null : result;
     }

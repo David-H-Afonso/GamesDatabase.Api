@@ -159,6 +159,55 @@ public sealed partial class PublicGameMetadataProvider(IHttpClientFactory client
         var ids = Claims(entity, "P1733").Where(value => value.ValueKind == JsonValueKind.String).Select(value => value.GetString()).Distinct().Take(2).ToList();
         return ids.Count == 1 && int.TryParse(ids[0], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var id) && id > 0 ? id : null;
     }
+    private sealed record CriticArticle(string? Title, Dictionary<string, WikipediaCriticScores.Score> Scores);
+
+    /// <summary>Wikipedia states Metacritic's score per platform. The article is reached through the game's identifiers, never through its name.</summary>
+    public async Task<PublicGameMetadata?> PlatformCriticAsync(int? appId, string? wikidataId, string platform, CancellationToken cancellationToken, bool forceRefresh = false)
+    {
+        if (appId is null or <= 0 && !EntityId(wikidataId)) return null;
+        var key = $"metadata-platform-critic:{appId}:{wikidataId}";
+        CriticArticle? article = null;
+        if (forceRefresh || !cache.TryGetValue(key, out article) || article is null)
+        {
+            article = await CriticArticleAsync(appId, wikidataId, cancellationToken);
+            cache.Set(key, article, article.Scores.Count > 0 ? TimeSpan.FromHours(24) : TimeSpan.FromHours(6));
+        }
+        if (article.Title is null || !article.Scores.TryGetValue(platform, out var score)) return null;
+        return new()
+        {
+            Identity = new() { Source = "wikipedia", Name = article.Title, Url = "https://en.wikipedia.org/wiki/" + Uri.EscapeDataString(article.Title.Replace(' ', '_')) },
+            Fields = new() { ["critic"] = score.Value },
+            CriticProvider = "Metacritic",
+            CriticUrl = score.Url,
+            CriticScope = "own-platform"
+        };
+    }
+
+    private async Task<CriticArticle> CriticArticleAsync(int? appId, string? wikidataId, CancellationToken token)
+    {
+        var none = new CriticArticle(null, []);
+        var ids = new List<string>();
+        if (appId is > 0)
+        {
+            using var found = await ReadAsync("https://www.wikidata.org/w/api.php?action=query&list=search&format=json&srlimit=5&srprop=&maxlag=5&srsearch=" + Uri.EscapeDataString($"haswbstatement:P1733={appId}"), token);
+            if (found is null || !found.RootElement.TryGetProperty("query", out var query) || !query.TryGetProperty("search", out var items) || items.ValueKind != JsonValueKind.Array) throw new MetadataSourceUnavailableException("Wikidata");
+            ids.AddRange(items.EnumerateArray().Select(item => Text(item, "title")).Where(EntityId).Cast<string>());
+        }
+        if (ids.Count == 0 && EntityId(wikidataId)) ids.Add(wikidataId!);
+        if (ids.Count == 0) return none;
+        using var data = await ReadAsync("https://www.wikidata.org/w/api.php?action=wbgetentities&format=json&props=sitelinks&sitefilter=enwiki&maxlag=5&ids=" + Uri.EscapeDataString(string.Join('|', ids)), token);
+        if (data is null || !data.RootElement.TryGetProperty("entities", out var entities) || entities.ValueKind != JsonValueKind.Object) throw new MetadataSourceUnavailableException("Wikidata");
+        var titles = ids.Select(id => entities.TryGetProperty(id, out var entity) && entity.TryGetProperty("sitelinks", out var links) && links.ValueKind == JsonValueKind.Object && links.TryGetProperty("enwiki", out var link) ? Text(link, "title") : null)
+            .Where(title => title is { Length: > 0 and <= 250 }).Distinct().ToList();
+        // One identifier on several articles does not say which one is this game.
+        if (titles.Count != 1) return none;
+        using var page = await ReadAsync("https://en.wikipedia.org/w/api.php?action=query&prop=revisions&rvprop=content&rvslots=main&format=json&formatversion=2&maxlag=5&titles=" + Uri.EscapeDataString(titles[0]!), token);
+        if (page is null || !page.RootElement.TryGetProperty("query", out var result) || !result.TryGetProperty("pages", out var pages) || pages.ValueKind != JsonValueKind.Array) throw new MetadataSourceUnavailableException("Wikipedia");
+        var text = pages.EnumerateArray().Take(1).Select(item => item.TryGetProperty("revisions", out var revisions) && revisions.ValueKind == JsonValueKind.Array && revisions.GetArrayLength() > 0
+            && revisions[0].TryGetProperty("slots", out var slots) && slots.TryGetProperty("main", out var main) ? Text(main, "content") : null).FirstOrDefault();
+        return text is null ? none : new(titles[0], WikipediaCriticScores.Read(text));
+    }
+
     private static List<string> Aliases(JsonElement entity) => entity.TryGetProperty("aliases", out var aliases) && aliases.ValueKind == JsonValueKind.Object
         ? new[] { "en", "mul" }.SelectMany(language => aliases.TryGetProperty(language, out var values) && values.ValueKind == JsonValueKind.Array ? values.EnumerateArray().ToList() : [])
             .Select(value => Text(value, "value")).Where(value => value is { Length: > 0 and <= 250 }).Cast<string>().Distinct().Take(15).ToList() : [];

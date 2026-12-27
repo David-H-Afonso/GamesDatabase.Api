@@ -101,6 +101,20 @@ public sealed class DekuDealsDurationIntegrationTests(GamesDatabaseApiFactory fa
     {
         public HttpClient CreateClient(string name) => name == "game-durations" ? client : throw new InvalidOperationException("Unexpected named client.");
     }
+    [Theory]
+    [InlineData(56, 75, "Nintendo Switch 2, PlayStation 5, Steam", "OpenCritic", 75)]
+    [InlineData(74, 75, "Nintendo Switch 2, PlayStation 5, Steam", "Metacritic", 74)]
+    [InlineData(56, 75, "Nintendo Switch 2", "Metacritic", 56)]
+    public async Task A_listed_score_far_from_the_average_of_every_platform_is_not_proposed(int metacritic, int openCritic, string platforms, string provider, int score)
+    {
+        using var remote = new HttpClient(new HtmlTransport(request => request.RequestUri!.AbsolutePath == "/search"
+            ? "<main><a class='main-link' href='/items/amber-trail'>Amber Trail</a></main>"
+            : $"<html><head><meta property='og:title' content='Amber Trail | Deku Deals'><link rel='canonical' href='https://www.dekudeals.com/items/amber-trail'></head><body><main><ul><li><strong>Metacritic:</strong><a class='metacritic' href='https://www.metacritic.com/game/amber-trail/'><span class='text-white'>{metacritic}</span></a></li><li><strong>OpenCritic:</strong><a class='opencritic' href='https://opencritic.com/game/10/amber-trail'><div class='opencritic-tier opencritic-strong'>&nbsp</div>{openCritic}</a></li><li><strong>Platforms:</strong> {platforms}</li></ul></main></body></html>"));
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var found = (await new DekuDealsDurationProvider(new NamedClient(remote), cache, TimeProvider.System).LookupAsync("Amber Trail", null, default)).Metadata!;
+        Assert.Equal(provider, found.CriticProvider); Assert.Equal(score, found.Fields["critic"]);
+    }
+
     private sealed class EmptyFacts : IPublicGameMetadataProvider
     {
         public Task<List<GameMetadataIdentityDto>> SearchSteamAsync(string name, CancellationToken token) => Task.FromResult(new List<GameMetadataIdentityDto>());

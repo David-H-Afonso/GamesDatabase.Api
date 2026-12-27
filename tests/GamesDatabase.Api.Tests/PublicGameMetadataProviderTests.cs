@@ -55,6 +55,41 @@ public sealed class PublicGameMetadataProviderTests
     private static object Entity(string name, Dictionary<string, object[]> claims) => new { labels = new { en = new { value = name } }, claims };
     private static object Item(string id) => new { id };
 
+    private static HttpClient CriticSources(List<string> reads, object search, object entities, string wikitext) => new(new Handler((request, _) =>
+    {
+        var url = request.RequestUri!.AbsoluteUri; reads.Add(url);
+        return Task.FromResult(url.Contains("list=search") ? Json(new { query = new { search } }) : url.Contains("props=sitelinks") ? Json(new { entities })
+            : Json(new { query = new { pages = new[] { new { title = "Amber Trail", revisions = new[] { new { slots = new { main = new { content = wikitext } } } } } } } }));
+    }));
+    private static Dictionary<string, object> Articles(params (string Id, string? Title)[] items) => items.ToDictionary(item => item.Id, item => (object)new { sitelinks = item.Title is null ? [] : new Dictionary<string, object> { ["enwiki"] = new { title = item.Title } } });
+    private const string TwoPlatforms = "{{Video game reviews\n| MC = (PC) 78/100<ref>https://www.metacritic.com/game/amber-trail/critic-reviews/?platform=pc</ref><br />(NS2) 56/100\n}}";
+
+    [Fact]
+    public async Task Platform_critic_follows_the_App_ID_to_one_article_and_answers_other_platforms_without_asking_again()
+    {
+        var reads = new List<string>(); using var cache = new MemoryCache(new MemoryCacheOptions());
+        using var http = CriticSources(reads, new[] { new { title = "Q10" }, new { title = "Q11" } }, Articles(("Q10", "Amber Trail (video game)"), ("Q11", null)), TwoPlatforms);
+        var provider = Provider(http, cache);
+        var pc = await provider.PlatformCriticAsync(100, null, "pc", default);
+        Assert.Equal(78, pc!.Fields["critic"]); Assert.Equal("Metacritic", pc.CriticProvider); Assert.Equal("own-platform", pc.CriticScope);
+        Assert.Equal("https://www.metacritic.com/game/amber-trail/critic-reviews/?platform=pc", pc.CriticUrl); Assert.True(DekuDealsDurationProvider.ValidCriticUrl("Metacritic", pc.CriticUrl));
+        Assert.Equal("https://en.wikipedia.org/wiki/Amber_Trail_%28video_game%29", pc.Identity.Url); Assert.Equal("wikipedia", pc.Identity.Source);
+        Assert.Equal(56, (await provider.PlatformCriticAsync(100, null, "switch2", default))!.Fields["critic"]);
+        Assert.Null(await provider.PlatformCriticAsync(100, null, "ps5", default));
+        Assert.Equal(3, reads.Count); Assert.Contains("haswbstatement%3AP1733%3D100", reads[0]);
+    }
+
+    [Fact]
+    public async Task Platform_critic_never_chooses_between_two_articles_and_reports_a_source_that_is_down()
+    {
+        var reads = new List<string>(); using var cache = new MemoryCache(new MemoryCacheOptions());
+        using var two = CriticSources(reads, new[] { new { title = "Q10" }, new { title = "Q11" } }, Articles(("Q10", "Amber Trail"), ("Q11", "Amber Trail 2")), TwoPlatforms);
+        Assert.Null(await Provider(two, cache).PlatformCriticAsync(100, null, "pc", default)); Assert.Equal(2, reads.Count);
+        using var down = new HttpClient(new Handler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.TooManyRequests)))); using var fresh = new MemoryCache(new MemoryCacheOptions());
+        await Assert.ThrowsAsync<MetadataSourceUnavailableException>(() => Provider(down, fresh).PlatformCriticAsync(100, null, "pc", default));
+        using var none = NoPublicReads(); Assert.Null(await Provider(none, fresh).PlatformCriticAsync(null, null, "pc", default));
+    }
+
     [Fact]
     public async Task Steam_returns_verified_facts_and_manual_zero_critic_but_never_estimates_or_persistent_cache()
     {

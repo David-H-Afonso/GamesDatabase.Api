@@ -261,7 +261,16 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
         }
         var durationName = request.WikidataId is not null && chosenWiki is null ? null
             : !string.IsNullOrWhiteSpace(steam?.Identity.Name) ? steam.Identity.Name : chosenWiki?.Identity.Name;
-        var needsCritic = request.IncludeCritic && request.ReviewVersion == 2 && (request.Overwrite || Empty(game.Critic)) && !HasCritic(steam);
+        var needsCritic = request.IncludeCritic && request.ReviewVersion == 2 && (request.Overwrite || Empty(game.Critic));
+        PublicGameMetadata? platformCritic = null;
+        // Steam's score is the PC one. Any other copy, or a game Steam has no score for, looks for the score of its own platform first.
+        var copyPlatform = library.Platforms.Count > 0 ? MetadataEditionMatching.Platform(library.Platforms[0]) : appId.HasValue ? "pc" : null;
+        if (needsCritic && copyPlatform is not null && (copyPlatform != "pc" || !HasCritic(steam)))
+        {
+            try { platformCritic = await sources.PlatformCriticAsync(appId, chosenWiki?.Identity.WikidataId, copyPlatform, token, refresh); }
+            catch (Exception error) when (error is HttpRequestException or JsonException or OperationCanceledException && !cancellationToken.IsCancellationRequested) { Unavailable("platformCriticSourceUnavailable", error); }
+        }
+        needsCritic = needsCritic && !HasCritic(steam) && !HasCritic(platformCritic);
         var needsDate = (request.Overwrite || Empty(game.Released)) && steam?.Fields.ContainsKey("released") != true && chosenWiki?.Fields.ContainsKey("released") != true;
         var needsArtwork = request.IncludeArtwork && artworkRoles.Any(field => (request.Overwrite || Empty(Current(game, field)))
             && (request.ArtworkProvider is not null || steam?.Fields.ContainsKey(field) != true || field == "logo" && steam?.Fields.GetValueOrDefault("logo") is string steamLogo && PublicArtworkUrl.IsSteamCommunityIcon(steamLogo)));
@@ -324,6 +333,7 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
         var facts = new List<PublicGameMetadata>();
         if (steam is not null) facts.Add(steam);
         if (chosenWiki is not null) facts.Add(chosenWiki);
+        if (ambiguousWiki && !appId.HasValue) platformCritic = null;
         if (ambiguousWiki || unresolved) result.Notices.Add("chooseIdentity");
         else if (deku is not null)
         {
@@ -435,7 +445,8 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
         cancellationToken.ThrowIfCancellationRequested();
         var fields = new Dictionary<string, GameMetadataFieldDto>();
         var resolvedArtwork = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var source in facts)
+        // The score of the copy's own platform goes before the one any other source lists.
+        foreach (var source in platformCritic is null ? facts : facts.Prepend(platformCritic))
         {
             if (source.Identity.Source is "steam" or "wikidata" or "dekudeals" or "launchbox" && !result.Matches.Any(match => match.Url == source.Identity.Url)) result.Matches.Add(source.Identity);
             foreach (var (field, value) in source.Fields)
@@ -445,7 +456,7 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
                 if (field is "logo" or "hero" or "cover" && !CanUseArtworkFrom(source)) continue;
                 if (field == "critic" && !request.IncludeCritic || field is "logo" or "hero" or "cover" && (!request.IncludeArtwork || !artworkRoles.Contains(field))) continue;
                 if (field is "story" or "completion" && (!request.IncludeDurations || source.Identity.Source != "dekudeals" || !source.SourceHours.ContainsKey(field))) continue;
-                var criticProvider = field == "critic" ? source.Identity.Source == "steam" ? "Metacritic" : request.ReviewVersion == 2 && source.Identity.Source == "dekudeals" && source.CriticProvider is "Metacritic" or "OpenCritic" && DekuDealsDurationProvider.ValidCriticUrl(source.CriticProvider, source.CriticUrl) ? source.CriticProvider : null : null;
+                var criticProvider = field == "critic" ? source.Identity.Source is "steam" or "wikipedia" ? "Metacritic" : request.ReviewVersion == 2 && source.Identity.Source == "dekudeals" && source.CriticProvider is "Metacritic" or "OpenCritic" && DekuDealsDurationProvider.ValidCriticUrl(source.CriticProvider, source.CriticUrl) ? source.CriticProvider : null : null;
                 if (field == "critic" && criticProvider is null) continue;
                 var candidate = JsonSerializer.SerializeToElement(value, Json);
                 if (!ValidValue(field, candidate)) continue;
@@ -465,7 +476,7 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
                     CriticProvider = criticProvider,
                     CurrentCriticProvider = field == "critic" && KnownCritic(game.CriticProvider) ? game.CriticProvider : null,
                     CriticUrl = field == "critic" ? source.CriticUrl : null,
-                    CriticScope = field == "critic" ? source.Identity.Source == "steam" ? "steam-edition" : "listed-platform" : null,
+                    CriticScope = field == "critic" ? source.Identity.Source switch { "steam" => "steam-edition", "wikipedia" => "own-platform", _ => "listed-platform" } : null,
                     Unchanged = unchanged
                 };
                 if (!ArtworkRoles.Contains(field)) continue;

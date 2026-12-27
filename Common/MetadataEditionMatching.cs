@@ -10,18 +10,20 @@ public static class MetadataEditionMatching
 
     public static string Platform(string value) => MetadataNameMatching.Normalize(value) switch
     {
-        "switch 2" or "nintendo switch 2" => "switch2",
+        "switch 2" or "nintendo switch 2" or "swtich 2" => "switch2",
         "switch" or "nintendo switch" => "switch",
         "n64" or "nintendo 64" => "n64",
         "3ds" or "nintendo 3ds" => "3ds",
         // Stores and launchers are where a PC copy lives, not another edition of the game.
         "pc" or "steam" or "windows" or "microsoft windows" or "epic" or "epic games" or "epic games store" or "gog" or "gog com" or "gog galaxy"
             or "itch io" or "itch" or "ea" or "ea app" or "origin" or "ubisoft" or "ubisoft connect" or "uplay" or "battle net" or "amazon games"
-            or "humble" or "humble bundle" or "rockstar" or "rockstar games launcher" or "microsoft store" or "steam deck" or "linux" => "pc",
+            or "humble" or "humble bundle" or "rockstar" or "rockstar games launcher" or "microsoft store" or "steam deck" or "linux" or "archivedcatalog" or "archivedcatalog archive" or "archivedcatalog archives" => "pc",
         "ps5" or "playstation 5" or "sony playstation 5" => "ps5",
         "ps4" or "playstation 4" or "sony playstation 4" => "ps4",
         "xbox series x" or "xbox series s" or "xbox series x s" or "xbox series" or "microsoft xbox series x s" => "xboxseries",
         "xbox one" => "xboxone",
+        "ps3" or "playstation 3" => "ps3",
+        "xbox 360" or "x360" => "xbox360",
         var normalized => normalized
     };
 

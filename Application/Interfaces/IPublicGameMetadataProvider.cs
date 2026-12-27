@@ -26,4 +26,6 @@ public interface IPublicGameMetadataProvider
     Task<List<GameMetadataIdentityDto>> SearchSteamAsync(string name, CancellationToken cancellationToken);
     Task<PublicGameMetadata?> SteamAsync(int appId, bool artwork, CancellationToken cancellationToken, bool includeArtworkAlternatives = false);
     Task<List<PublicGameMetadata>> WikidataAsync(string name, int? appId, CancellationToken cancellationToken, string? selectedId = null, bool forceRefresh = false);
+    /// <summary>The Metacritic score of one platform, or null when no public article states it for that platform.</summary>
+    Task<PublicGameMetadata?> PlatformCriticAsync(int? appId, string? wikidataId, string platform, CancellationToken cancellationToken, bool forceRefresh = false) => Task.FromResult<PublicGameMetadata?>(null);
 }

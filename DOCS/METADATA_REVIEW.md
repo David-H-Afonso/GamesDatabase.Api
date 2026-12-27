@@ -44,9 +44,11 @@ Duration proposals retain exact `sourceHours` alongside positive integer-hour
 silently treated as empty.
 
 Critic proposals add `criticProvider`, nullable `currentCriticProvider`, optional
-`criticUrl`, and `criticScope`: `steam-edition` or `listed-platform`. The priority
-is Steam-edition Metacritic, then Deku's attributed Metacritic, then its attributed
-OpenCritic. A /10 user badge is not a critic rating. Provider/link pairs are validated.
+`criticUrl`, and `criticScope`: `steam-edition`, `own-platform` or `listed-platform`. A PC
+copy takes Steam's Metacritic first. Without it, and for every console copy, the score of
+that same platform is read from the game's English Wikipedia article (`source: "wikipedia"`),
+reached through its App ID or Wikidata entity. Deku's attributed Metacritic comes last: it does
+not state a platform, so its OpenCritic is used when both differ by more than five points. A /10 user badge is not a critic rating. Provider/link pairs are validated.
 The game stores the score plus actual provider; public links/scope are review evidence,
 not a new persisted HTML/source document.
 

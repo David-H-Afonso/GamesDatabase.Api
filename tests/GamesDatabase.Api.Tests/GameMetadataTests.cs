@@ -6,6 +6,7 @@ using GamesDatabase.Api.Application.Interfaces;
 using GamesDatabase.Api.Contracts;
 using GamesDatabase.Api.Domain.Entities;
 using GamesDatabase.Api.Infrastructure.Persistence;
+using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
@@ -23,6 +24,13 @@ public sealed class GameMetadataTests(GamesDatabaseApiFactory factory) : IClassF
         public string? WikidataName { get; set; }
         public bool NoSteam { get; set; }
         public bool NoWiki { get; set; }
+        public int? OwnPlatformCritic { get; set; }
+        public List<string> CriticPlatforms { get; } = [];
+        public Task<PublicGameMetadata?> PlatformCriticAsync(int? appId, string? wikidataId, string platform, CancellationToken token, bool forceRefresh = false)
+        {
+            CriticPlatforms.Add(platform);
+            return Task.FromResult<PublicGameMetadata?>(OwnPlatformCritic is not { } score ? null : new() { Identity = new() { Source = "wikipedia", Name = "Verified title", Url = "https://en.wikipedia.org/wiki/Verified_title" }, Fields = new() { ["critic"] = score }, CriticProvider = "Metacritic", CriticScope = "own-platform" });
+        }
         public Dictionary<string, object> SteamFields { get; } = new() { ["name"] = "Verified title", ["developer"] = "Verified studio", ["released"] = "2024-02-29", ["critic"] = 90, ["grade"] = 100, ["story"] = 999, ["manualPlaytimeMinutes"] = 9999 };
         public Task<List<GameMetadataIdentityDto>> SearchSteamAsync(string name, CancellationToken token) => Task.FromResult(new List<GameMetadataIdentityDto> { new() { Source = "steam", Name = name, SteamAppId = 100, Url = "https://store.steampowered.com/app/100/" } });
         public Task<PublicGameMetadata?> SteamAsync(int appId, bool artwork, CancellationToken token, bool includeArtworkAlternatives = false) => Task.FromResult<PublicGameMetadata?>(NoSteam ? null : new() { Identity = new() { Source = "steam", Name = "Verified title", SteamAppId = appId, Url = $"https://store.steampowered.com/app/{appId}/" }, Fields = SteamFields });
@@ -200,6 +208,42 @@ public sealed class GameMetadataTests(GamesDatabaseApiFactory factory) : IClassF
         Assert.DoesNotContain(preview.Fields, field => field.Field is "story" or "completion"); Assert.Equal(provider == "OpenCritic", preview.Notices.Contains("steamDbNotAutomated"));
         var response = await Apply(owner.Client, owner.GameId, preview, "critic"); response.EnsureSuccessStatusCode(); var saved = (await response.Content.ReadFromJsonAsync<GameMetadataApplyDto>())!.Game;
         Assert.Equal(score, saved.Critic); Assert.Equal(provider, saved.CriticProvider); Assert.Equal(12, saved.Grade); Assert.Equal(0, saved.ManualPlaytimeMinutes); Assert.Equal("My personal note", saved.Comment); Assert.Null(saved.SteamAppId); Assert.Null(saved.Story); Assert.Null(saved.Completion);
+    }
+
+    private WebApplicationFactory<Program> CriticHost(PublicSources sources, DurationSource supplemental) => factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+    {
+        services.RemoveAll<IPublicGameMetadataProvider>(); services.AddSingleton<IPublicGameMetadataProvider>(sources);
+        services.RemoveAll<IGameDurationProvider>(); services.AddSingleton<IGameDurationProvider>(supplemental);
+    }));
+
+    [Fact]
+    public async Task The_score_of_the_own_platform_replaces_the_one_of_whatever_edition_Deku_lists_and_can_be_saved()
+    {
+        var sources = new PublicSources { OwnPlatformCritic = 78 }; sources.SteamFields.Remove("critic");
+        using var host = CriticHost(sources, new DurationSource { RatingProvider = "Metacritic", Rating = 58 });
+        var owner = await Owner(host.Services, host.CreateClient()); var preview = await Preview2(owner.Client, owner.GameId, durations: true);
+        var critic = Assert.Single(preview.Fields, field => field.Field == "critic");
+        Assert.Equal(78, critic.Value.GetInt32()); Assert.Equal("wikipedia", critic.Source); Assert.Equal("own-platform", critic.CriticScope); Assert.Equal("Metacritic", critic.CriticProvider);
+        Assert.Contains(preview.Fields, field => field.Field == "story"); Assert.Equal("pc", Assert.Single(sources.CriticPlatforms)); Assert.DoesNotContain(preview.Matches, match => match.Source == "wikipedia");
+        (await Apply(owner.Client, owner.GameId, preview, "critic")).EnsureSuccessStatusCode();
+        var saved = (await owner.Client.GetFromJsonAsync<GameDto>($"/api/games/{owner.GameId}"))!; Assert.Equal(78, saved.Critic); Assert.Equal("Metacritic", saved.CriticProvider);
+    }
+
+    [Fact]
+    public async Task A_console_copy_looks_for_its_own_score_before_the_PC_one_of_Steam()
+    {
+        var sources = new PublicSources { OwnPlatformCritic = 56 };
+        using var host = CriticHost(sources, new DurationSource());
+        var owner = await Owner(host.Services, host.CreateClient());
+        await using (var scope = host.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<GamesDbContext>(); var game = await db.Games.SingleAsync(game => game.Id == owner.GameId);
+            game.Platform = new GamePlatform { UserId = game.UserId, Name = "Nintendo Switch 2" }; game.SteamAppId = 100; await db.SaveChangesAsync();
+        }
+        var critic = Assert.Single((await Preview2(owner.Client, owner.GameId)).Fields, field => field.Field == "critic");
+        Assert.Equal(56, critic.Value.GetInt32()); Assert.Equal("switch2", Assert.Single(sources.CriticPlatforms));
+        sources.OwnPlatformCritic = null;
+        critic = Assert.Single((await Preview2(owner.Client, owner.GameId)).Fields, field => field.Field == "critic"); Assert.Equal(90, critic.Value.GetInt32()); Assert.Equal("steam", critic.Source);
     }
 
     [Fact]

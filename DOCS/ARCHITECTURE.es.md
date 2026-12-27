@@ -25,7 +25,7 @@ propiedad, transacciones y consultas quedan visibles en cada servicio.
 | `OnboardingService` | Guía explícita, procedencia y borrado de ejemplos |
 | `GameMetadataService` | Planes firmados/caducables y Apply parcial con timestamp |
 | `MetadataAutofillJobService`, `MetadataAutofillWorker` | Trabajos SQLite propios explícitos, leases, recibos atómicos y recuperación |
-| `PublicGameMetadataProvider` | Lecturas públicas limitadas Steam/Wikidata |
+| `PublicGameMetadataProvider` | Lecturas públicas limitadas Steam/Wikidata; Metacritic por plataforma desde Wikipedia |
 | `DekuDealsDurationProvider` | HLTB y Metacritic/OpenCritic atribuidos desde HTML público acotado de Deku, horas originales y caché/cooldown |
 | `Steam/*` | Auth, tienda, logros y sincronización explícita |
 | `GameImportExportService`, `ZipExportService` | Formatos y remapeo de referencias |
@@ -65,8 +65,8 @@ diariamente, sin worker recurrente. Los metadatos son hechos revisados; Steam
 playtime no se convierte en duración de historia/completista.
 Las estimaciones opcionales de Deku Deals conservan las fracciones originales en
 el plan firmado; se explica el redondeo a horas enteras antes de aplicar, sin migración.
-La crítica prioriza Metacritic de la edición Steam y después Metacritic/OpenCritic
-atribuidos en Deku. Reemplazar no elude bloqueos. No se guarda un porcentaje calculado
+La crítica prioriza en PC Metacritic de la edición Steam, después la nota de la plataforma
+de la copia en Wikipedia y después Metacritic/OpenCritic atribuidos en Deku. Reemplazar no elude bloqueos. No se guarda un porcentaje calculado
 de usuarios como SteamDB; las notas anteriores se conservan. Los trabajos explícitos
 persistentes reutilizan el servicio de consulta/Apply firmado en el servidor. Fijan
 cuenta/IDs/revisiones y una política de crítica explicada por lote. Mutación y recibo

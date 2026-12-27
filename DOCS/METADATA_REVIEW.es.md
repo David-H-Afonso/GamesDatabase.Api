@@ -43,8 +43,11 @@ y `token` opaco opcional. Admite `name`, `released`, `developer`, `critic`, `log
 mínimo una). Un cero existente no se trata silenciosamente como vacío.
 
 La crítica añade `criticProvider`, `currentCriticProvider` nullable, `criticUrl`
-opcional y `criticScope`: `steam-edition` o `listed-platform`. Se prioriza Metacritic
-de la edición Steam, después Metacritic atribuido en Deku y después su OpenCritic.
+opcional y `criticScope`: `steam-edition`, `own-platform` o `listed-platform`. Una copia de PC
+usa primero el Metacritic de Steam. Si falta, y en toda copia de consola, se lee la nota de esa
+misma plataforma en el artículo del juego en Wikipedia en inglés (`source: "wikipedia"`), al que
+se llega por su App ID o su entidad de Wikidata. El Metacritic atribuido en Deku va al final: no
+dice de qué plataforma es, así que se usa su OpenCritic si difieren en más de cinco puntos.
 El indicador /10 de usuarios no es crítica. Se valida la pareja proveedor/enlace.
 El juego guarda nota y proveedor real; enlaces/ámbito son evidencia de la revisión,
 no un nuevo documento HTML persistido.

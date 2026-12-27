@@ -26,7 +26,7 @@ visible in their service.
 | `OnboardingService` | Explicit guide progress, sample provenance and reviewed cleanup |
 | `GameMetadataService` | Signed expiring previews and sparse, timestamp-checked Apply |
 | `MetadataAutofillJobService`, `MetadataAutofillWorker` | Explicit owned SQLite jobs, leases, atomic item receipts and recovery |
-| `PublicGameMetadataProvider` | Steam-first/Wikidata-second bounded public reads |
+| `PublicGameMetadataProvider` | Steam-first/Wikidata-second bounded public reads; per-platform Metacritic from Wikipedia |
 | `DekuDealsDurationProvider` | Attributed HLTB and Metacritic/OpenCritic from bounded public Deku HTML, exact hours and cache/cooldown |
 | `Steam/*` | Authentication, store data, achievement policy and explicit sync jobs |
 | `GameImportExportService`, `ZipExportService` | Transfer formats and reference remapping |
@@ -66,7 +66,8 @@ daily rotation. No recurring worker is needed. Public metadata is factual and
 reviewed; unsupported durations are not synthesized from Steam playtime. Optional
 Deku Deals estimates preserve public fractional source hours in the signed plan;
 the integer-hour storage proposal is disclosed before Apply, without a migration.
-Critic priority is Steam-edition Metacritic, then attributed Deku Metacritic/OpenCritic.
+Critic priority is Steam-edition Metacritic for PC, then the copy's own platform from
+Wikipedia, then attributed Deku Metacritic/OpenCritic.
 Fresh replacement does not bypass source blocks. A calculated Steam user percentage
 is not newly stored as a SteamDB critic score; existing curated ratings remain intact.
 Explicit durable jobs reuse the signed preview/Apply service on the server. They

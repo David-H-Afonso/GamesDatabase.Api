@@ -14,7 +14,7 @@ public sealed class MetadataAutofillJobService(GamesDbContext db, IGameMetadataS
     MetadataAutofillSignal signal, ILogger<MetadataAutofillJobService> logger) : IMetadataAutofillJobService
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-    private static readonly HashSet<string> SourceFailures = ["steamUnavailable", "wikidataUnavailable", "durationSourceUnavailable", "criticSourceUnavailable", "catalogSourceUnavailable", "artworkSourceUnavailable"];
+    private static readonly HashSet<string> SourceFailures = ["steamUnavailable", "wikidataUnavailable", "durationSourceUnavailable", "criticSourceUnavailable", "platformCriticSourceUnavailable", "catalogSourceUnavailable", "artworkSourceUnavailable"];
     private static readonly HashSet<string> AllowedFields = ["name", "released", "developer", "critic", "logo", "hero", "cover", "story", "completion"];
     private DateTime Now => clock.GetUtcNow().UtcDateTime;
     private sealed class Entry : MetadataAutofillItemDto
