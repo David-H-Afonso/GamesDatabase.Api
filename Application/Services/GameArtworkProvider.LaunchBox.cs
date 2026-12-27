@@ -64,6 +64,7 @@ public sealed partial class GameArtworkProvider
         }
         if (cards is null) return null;
         var matches = new List<GameMetadataIdentityDto>();
+        var sameTitle = new List<GameMetadataIdentityDto>();
         foreach (var card in cards.Take(100))
         {
             var path = card.GetAttributeValue("href", "");
@@ -81,7 +82,17 @@ public sealed partial class GameArtworkProvider
                 Platforms = platform is null ? [] : [NodeText(platform)],
                 ReleaseYear = release is null ? null : LaunchBoxYear(NodeText(release))
             };
+            sameTitle.Add(identity);
             if (!MetadataEditionMatching.Conflicts(identity, edition)) matches.Add(identity);
+        }
+        // Steam dates a game by its full release; LaunchBox by its early access (Palworld: 2026 and 2024).
+        // Only the single PC game with that title qualifies, or an older game could pass for its remake.
+        if (matches.Count == 0 && edition.SteamAppId.HasValue && edition.ReleaseYear.HasValue
+            && sameTitle.DistinctBy(identity => identity.LaunchBoxId).Where(identity => identity.Platforms.Any(platform => MetadataEditionMatching.Platform(platform) == "pc")).ToList() is [{ ReleaseYear: { } earlier } early]
+            && earlier < edition.ReleaseYear)
+        {
+            edition = new() { Name = edition.Name, SteamAppId = edition.SteamAppId, Platforms = ["PC"], ReleaseYear = earlier };
+            matches.Add(early);
         }
         matches = matches.DistinctBy(identity => identity.LaunchBoxId).Take(10).ToList();
         lock (search.Result) search.Result.Matches.AddRange(matches);

@@ -115,7 +115,8 @@ public sealed class GameArtworkProviderTests
         var edition = Edition("Amber Trail", 2023, "PC"); edition.Identity.SteamAppId = 100;
         for (var round = 0; round < 2; round++)
         {
-            var options = (await provider.LookupAsync([edition], ["hero"], default, selectedProvider: "steamgriddb", includeArtworkOptions: true)).ArtworkOptions["hero"];
+            var found = await provider.LookupAsync([edition], ["hero"], default, selectedProvider: "steamgriddb", includeArtworkOptions: true); var options = found.ArtworkOptions["hero"];
+            Assert.Equal(options[0].Value, Assert.Single(found.Sources).Fields["hero"]); Assert.Equal(2, found.Sources[0].ArtworkOptions["hero"].Count);
             Assert.Equal(new[] { "1", "2" }, options.Select(option => option.AssetId)); Assert.Equal(1920, options[0].Width);
         }
         Assert.Equal(2, requests.Count);
@@ -171,6 +172,50 @@ public sealed class GameArtworkProviderTests
         using var cache = new MemoryCache(new MemoryCacheOptions()); var edition = Edition("Amber Trail", 2023, "PC"); edition.Identity.SteamAppId = 100;
         var found = await Provider(http, cache, "SYNTHETIC_KEY_NOT_A_REAL_CREDENTIAL").LookupAsync([edition], ["logo"], default, selectedProvider: "steamgriddb", includeArtworkOptions: true, includeWordmarks: true);
         Assert.Equal(new[] { "6", "5", "3", "4", "2", "1", "wordmark-9", "wordmark-8", "wordmark-7" }, found.ArtworkOptions["logo"].Select(option => option.AssetId));
+    }
+
+    [Fact]
+    public async Task Every_role_keeps_SteamGridDB_in_a_full_review_when_it_publishes_the_sizes()
+    {
+        using var http = new HttpClient(new Handler((request, _) =>
+        {
+            if (request.RequestUri!.Host == "gamesdb.launchbox-app.com") return Task.FromResult(Html(Search()));
+            Assert.Equal("www.steamgriddb.com", request.RequestUri.Host);
+            object Images(string kind, int width, int height) => new[] { new { id = 1, url = $"https://cdn2.steamgriddb.com/{kind}/aaaaaaaa.png", width, height, score = 0 }, new { id = 2, url = $"https://cdn2.steamgriddb.com/{kind}/bbbbbbbb.png", width, height, score = 4 } };
+            object data = request.RequestUri.AbsolutePath switch
+            {
+                "/api/v2/games/steam/100" => new { id = 5, name = "Amber Trail" },
+                "/api/v2/icons/game/5" => Images("icon", 256, 256),
+                "/api/v2/heroes/game/5" => Images("hero", 1920, 620),
+                _ => Images("grid", 600, 900)
+            };
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { success = true, data }) });
+        }));
+        using var cache = new MemoryCache(new MemoryCacheOptions()); var edition = Edition("Amber Trail", 2023, "PC"); edition.Identity.SteamAppId = 100;
+        var found = await Provider(http, cache, "SYNTHETIC_KEY_NOT_A_REAL_CREDENTIAL").LookupAsync([edition], ["logo", "hero", "cover"], default, selectedProvider: "all", includeArtworkOptions: true);
+        var source = Assert.Single(found.Sources); Assert.Equal("steamgriddb", source.Identity.Source); Assert.False(found.Unavailable);
+        foreach (var role in new[] { "logo", "hero", "cover" })
+        {
+            Assert.Equal(new[] { "2", "1" }, source.ArtworkOptions[role].Select(option => option.AssetId));
+            Assert.Equal(source.ArtworkOptions[role][0].Value, source.Fields[role]);
+        }
+    }
+
+    [Theory]
+    [InlineData(2024, null, true)]
+    [InlineData(2024, 2005, false)]
+    [InlineData(2027, null, false)]
+    public async Task LaunchBox_accepts_the_early_access_year_of_the_only_PC_game_with_that_title(int listedYear, int? otherYear, bool accepted)
+    {
+        const string name = "Amber Trail";
+        var cards = new List<string> { Card(name, 10, "Windows", listedYear), Card(name, 11, "Sony Playstation 5", listedYear) };
+        if (otherYear is { } other) cards.Add(Card(name, 12, "Windows", other));
+        using var http = new HttpClient(new Handler((request, _) => Task.FromResult(request.RequestUri!.Host != "gamesdb.launchbox-app.com" ? Artwork(request)
+            : Html(request.RequestUri.AbsolutePath.StartsWith("/games/results/", StringComparison.Ordinal) ? Search([.. cards]) : Page(name, "Windows", listedYear)))));
+        using var cache = new MemoryCache(new MemoryCacheOptions()); var edition = Edition(name, 2026, "Steam"); edition.Identity.SteamAppId = 100;
+        var found = await Provider(http, cache).LookupAsync([edition], ["cover", "hero"], default, selectedProvider: "launchbox");
+        if (accepted) { var source = Assert.Single(found.Sources); Assert.Equal(10, source.Identity.LaunchBoxId); Assert.Equal(2, source.Fields.Count); }
+        else Assert.Empty(found.Sources);
     }
 
     [Fact]

@@ -75,6 +75,8 @@ public sealed partial class GameArtworkProvider
                 // SteamGridDB publishes the size of every image. A person looks at these alternatives before saving one,
                 // so downloading up to fifty originals only to sort them made the review wait for seconds.
                 verified.AddRange(assetCandidates.Where(candidate => candidate.Published is not null).Select(candidate => (candidate.Id, candidate.Url!, candidate.Published!)));
+                // The merge drops any image without a measure, and with it the whole source: the published size is that measure.
+                foreach (var (_, url, quality) in verified) search.Measured[(role, url)] = quality;
                 foreach (var batch in assetCandidates.Where(candidate => !candidate.HasSize).Chunk(6))
                 {
                     if (token.IsCancellationRequested || verified.Count >= ManualArtworkLimit) break;
