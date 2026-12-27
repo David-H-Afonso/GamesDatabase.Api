@@ -13,6 +13,7 @@ public class UserConfiguration : IEntityTypeConfiguration<User>
         entity.HasKey(e => e.Id);
         entity.Property(e => e.Id).HasColumnName("id");
         entity.Property(e => e.Username).HasColumnName("username").IsRequired().HasMaxLength(50);
+        entity.Property(e => e.Email).HasColumnName("email").HasMaxLength(254);
         entity.Property(e => e.PasswordHash).HasColumnName("password_hash");
         entity.Property(e => e.Role).HasColumnName("role").HasConversion<int>();
         entity.Property(e => e.IsDefault).HasColumnName("is_default").HasDefaultValue(false);
@@ -29,5 +30,6 @@ public class UserConfiguration : IEntityTypeConfiguration<User>
         entity.Property(e => e.UpdatedAt).HasColumnName("updated_at");
 
         entity.HasIndex(e => e.Username).IsUnique();
+        entity.HasIndex(e => e.Email).IsUnique();
     }
 }

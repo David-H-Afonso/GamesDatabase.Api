@@ -19,7 +19,9 @@ public sealed class NetworkSyncJobMigrationTests
         Assert.False(db.Database.HasPendingModelChanges());
         var migrator = db.GetService<IMigrator>();
         await migrator.MigrateAsync("20261218172533_AddSteamWishlistAnalysisJobs");
-        var user = new User { Username = "Upgrade fixture" }; db.Users.Add(user); await db.SaveChangesAsync();
+        // Written as SQL because the current model already has columns this older schema lacks.
+        await db.Database.ExecuteSqlRawAsync("INSERT INTO user (username, role, use_score_colors, score_provider, show_price_comparison_icon, created_at, updated_at) VALUES ('Upgrade fixture', 0, 0, 'Metacritic', 0, '2026-01-01 00:00:00', '2026-01-01 00:00:00')");
+        var user = new { Id = await db.Users.Select(item => item.Id).SingleAsync() };
         var status = new GameStatus { UserId = user.Id, Name = "Kept status" }; db.GameStatuses.Add(status); await db.SaveChangesAsync();
         db.Games.Add(new Game { UserId = user.Id, StatusId = status.Id, Name = "Kept game", Comment = "Kept note" }); await db.SaveChangesAsync();
         async Task<List<string>> Tables() => await db.Database.SqlQueryRaw<string>("SELECT name || ':' || sql AS Value FROM sqlite_master WHERE type = 'table' ORDER BY name").ToListAsync();

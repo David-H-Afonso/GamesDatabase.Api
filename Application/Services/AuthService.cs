@@ -27,10 +27,12 @@ public class AuthService : IAuthService
 
     // ── Login ─────────────────────────────────────────────────────────────────
 
-    public async Task<LoginResponse?> AuthenticateAsync(string username, string? password)
+    public async Task<LoginResponse?> AuthenticateAsync(string usernameOrEmail, string? password, string? device = null)
     {
-        var user = await _context.Users
-            .FirstOrDefaultAsync(u => u.Username.ToLower() == username.ToLower());
+        var identifier = usernameOrEmail.Trim().ToLower();
+        // Usernames win; the account rules keep an email from matching somebody else's username.
+        var user = await _context.Users.FirstOrDefaultAsync(u => u.Username.ToLower() == identifier)
+            ?? await _context.Users.FirstOrDefaultAsync(u => u.Email == identifier);
 
         if (user == null)
             return null;
@@ -42,8 +44,7 @@ public class AuthService : IAuthService
                 return null;
         }
 
-        var accessToken = GenerateToken(user);
-        var refreshToken = await GenerateAndStoreRefreshTokenAsync(user.Id);
+        var (accessToken, refreshToken) = await StartSessionAsync(user, device);
 
         return new LoginResponse
         {
@@ -61,7 +62,7 @@ public class AuthService : IAuthService
 
     // ── Access-token generation ────────────────────────────────────────────────
 
-    public string GenerateToken(User user)
+    public string GenerateToken(User user, string? sessionId = null)
     {
         var tokenHandler = new JwtSecurityTokenHandler();
         var key = Encoding.UTF8.GetBytes(_jwtSettings.SecretKey);
@@ -72,6 +73,8 @@ public class AuthService : IAuthService
             new(ClaimTypes.Name, user.Username),
             new(ClaimTypes.Role, user.Role.ToString())
         };
+
+        if (sessionId is not null) claims.Add(new Claim(SessionClaim, sessionId));
 
         var tokenDescriptor = new SecurityTokenDescriptor
         {
@@ -88,45 +91,87 @@ public class AuthService : IAuthService
         return tokenHandler.WriteToken(token);
     }
 
-    // ── Refresh-token CRUD ─────────────────────────────────────────────────────
+    // ── Sessions ───────────────────────────────────────────────────────────────
 
-    public async Task<string> GenerateAndStoreRefreshTokenAsync(int userId)
+    public const string SessionClaim = "session_id";
+
+    public async Task<(string AccessToken, string RefreshToken)> StartSessionAsync(User user, string? device = null)
     {
-        try
-        {
-            // Lazily clean up expired tokens for this user (keep the table lean)
-            var cutoff = DateTime.UtcNow;
-            var expired = await _context.RefreshTokens
-                .Where(rt => rt.UserId == userId && (rt.Revoked || rt.ExpiresAt <= cutoff))
-                .ToListAsync();
-            if (expired.Count > 0)
-                _context.RefreshTokens.RemoveRange(expired);
-
-            var rawToken = GenerateRawToken();
-            var entity = new RefreshToken
-            {
-                UserId = userId,
-                Token = rawToken,
-                ExpiresAt = DateTime.UtcNow.AddDays(_jwtSettings.RefreshTokenExpirationDays),
-                CreatedAt = DateTime.UtcNow,
-                Revoked = false,
-            };
-
-            _context.RefreshTokens.Add(entity);
-            // Also persists a revocation staged by the caller, so rotation is all or nothing.
-            await _context.SaveChangesAsync();
-
-            return rawToken;
-        }
-        catch (Microsoft.Data.Sqlite.SqliteException error) when (error.SqliteErrorCode == 1)
-        {
-            // Table may not exist yet (migration pending). Return empty so login still works
-            // with just the access token — refresh will be available after next deployment.
-            return string.Empty;
-        }
+        var sessionId = Guid.NewGuid().ToString("N");
+        var refreshToken = await StoreRefreshTokenAsync(user.Id, sessionId, DateTime.UtcNow, device);
+        return (GenerateToken(user, sessionId), refreshToken);
     }
 
-    public async Task<(string AccessToken, string RefreshToken)?> RefreshAccessTokenAsync(string refreshToken)
+    public Task<bool> IsSessionActiveAsync(int userId, string sessionId)
+    {
+        var now = DateTime.UtcNow;
+        return _context.RefreshTokens.AsNoTracking()
+            .AnyAsync(rt => rt.SessionId == sessionId && rt.UserId == userId && !rt.Revoked && rt.ExpiresAt > now);
+    }
+
+    public Task<List<UserSessionDto>> GetSessionsAsync(int userId, string? currentSessionId)
+    {
+        var now = DateTime.UtcNow;
+        return _context.RefreshTokens.AsNoTracking()
+            .Where(rt => rt.UserId == userId && !rt.Revoked && rt.ExpiresAt > now)
+            .OrderByDescending(rt => rt.CreatedAt)
+            .Select(rt => new UserSessionDto
+            {
+                Id = rt.SessionId,
+                Device = rt.Device,
+                StartedAt = rt.SessionStartedAt,
+                LastUsedAt = rt.CreatedAt,
+                ExpiresAt = rt.ExpiresAt,
+                IsCurrent = rt.SessionId == currentSessionId,
+            })
+            .ToListAsync();
+    }
+
+    public async Task<bool> RevokeSessionAsync(int userId, string sessionId)
+    {
+        var now = DateTime.UtcNow;
+        return await _context.RefreshTokens
+            .Where(rt => rt.UserId == userId && rt.SessionId == sessionId && !rt.Revoked)
+            .ExecuteUpdateAsync(set => set.SetProperty(rt => rt.Revoked, true).SetProperty(rt => rt.RevokedAt, now)) > 0;
+    }
+
+    public async Task RevokeOtherSessionsAsync(int userId, string? keepSessionId)
+    {
+        var now = DateTime.UtcNow;
+        await _context.RefreshTokens
+            .Where(rt => rt.UserId == userId && !rt.Revoked && (keepSessionId == null || rt.SessionId != keepSessionId))
+            .ExecuteUpdateAsync(set => set.SetProperty(rt => rt.Revoked, true).SetProperty(rt => rt.RevokedAt, now));
+    }
+
+    private async Task<string> StoreRefreshTokenAsync(int userId, string sessionId, DateTime startedAt, string? device)
+    {
+        // Lazily clean up expired tokens for this user (keep the table lean)
+        var now = DateTime.UtcNow;
+        var expired = await _context.RefreshTokens
+            .Where(rt => rt.UserId == userId && (rt.Revoked || rt.ExpiresAt <= now))
+            .ToListAsync();
+        if (expired.Count > 0)
+            _context.RefreshTokens.RemoveRange(expired);
+
+        var rawToken = GenerateRawToken();
+        _context.RefreshTokens.Add(new RefreshToken
+        {
+            UserId = userId,
+            Token = rawToken,
+            SessionId = sessionId,
+            SessionStartedAt = startedAt,
+            Device = device is { Length: > 300 } ? device[..300] : device,
+            ExpiresAt = now.AddDays(_jwtSettings.RefreshTokenExpirationDays),
+            CreatedAt = now,
+            Revoked = false,
+        });
+        // Also persists a revocation staged by the caller, so rotation is all or nothing.
+        await _context.SaveChangesAsync();
+
+        return rawToken;
+    }
+
+    public async Task<(string AccessToken, string RefreshToken)?> RefreshAccessTokenAsync(string refreshToken, string? device = null)
     {
         try
         {
@@ -141,8 +186,8 @@ public class AuthService : IAuthService
             entity.Revoked = true;
             entity.RevokedAt = DateTime.UtcNow;
 
-            var newAccessToken = GenerateToken(entity.User);
-            var newRefreshToken = await GenerateAndStoreRefreshTokenAsync(entity.UserId);
+            var newAccessToken = GenerateToken(entity.User, entity.SessionId);
+            var newRefreshToken = await StoreRefreshTokenAsync(entity.UserId, entity.SessionId, entity.SessionStartedAt, device ?? entity.Device);
 
             return (newAccessToken, newRefreshToken);
         }

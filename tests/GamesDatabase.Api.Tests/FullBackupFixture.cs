@@ -48,7 +48,7 @@ internal static class FullBackupFixture
 
     private static readonly string[] Bookkeeping = ["Id", "UserId", "ModifiedSinceExport", "CreationRequestId", "CreationRequestHash"];
     // Account identity never travels; these JSON columns hold IDs and are compared by name below.
-    private static readonly string[] Identity = ["Username", "PasswordHash", "Role", "IsDefault", "CreatedAt", "UpdatedAt"];
+    private static readonly string[] Identity = ["Username", "Email", "PasswordHash", "Role", "IsDefault", "CreatedAt", "UpdatedAt"];
     private static readonly string[] IdJson = ["RulesJson", "FiltersJson", "HomeConfigJson", "GotySelectionsJson"];
 
     public static async Task<HttpClient> ClientAsync(GamesDatabaseApiFactory factory, string username)

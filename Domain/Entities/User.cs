@@ -17,6 +17,10 @@ public class User
     [MaxLength(50)]
     public string Username { get; set; } = string.Empty;
 
+    /// <summary>Optional second identifier for signing in, stored trimmed and in lower case.</summary>
+    [MaxLength(254)]
+    public string? Email { get; set; }
+
     [JsonIgnore]
     public string? PasswordHash { get; set; }
 

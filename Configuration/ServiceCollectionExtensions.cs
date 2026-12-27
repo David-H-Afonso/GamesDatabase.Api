@@ -166,6 +166,17 @@ public static class ServiceCollectionExtensions
 
                 options.Events = new Microsoft.AspNetCore.Authentication.JwtBearer.JwtBearerEvents
                 {
+                    // Closed sessions stop at once. Tokens from before sessions existed carry no
+                    // identifier and simply run out within their seven days.
+                    OnTokenValidated = async context =>
+                    {
+                        var sessionId = context.Principal?.FindFirst(Application.Services.AuthService.SessionClaim)?.Value;
+                        if (sessionId is null) return;
+                        var auth = context.HttpContext.RequestServices.GetRequiredService<Application.Interfaces.IAuthService>();
+                        if (!int.TryParse(context.Principal!.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value, out var userId)
+                            || !await auth.IsSessionActiveAsync(userId, sessionId))
+                            context.Fail("The session is closed.");
+                    },
                     OnAuthenticationFailed = context =>
                     {
                         var logger = context.HttpContext.RequestServices.GetRequiredService<ILogger<Program>>();

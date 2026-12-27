@@ -43,7 +43,9 @@ public sealed class UserLanguageMigrationTests
                 while (await reader.ReadAsync())
                 {
                     if (ignoreSteamWishlistSchema && table == "sqlite_sequence" &&
-                        reader.GetString(0).StartsWith("steam_wishlist_", StringComparison.Ordinal))
+                        (reader.GetString(0).StartsWith("steam_wishlist_", StringComparison.Ordinal)
+                            // Reverting the later session columns rebuilds this empty table and leaves its counter behind.
+                            || reader.GetString(0) == "refresh_token"))
                         continue;
                     var fields = new SortedDictionary<string, object?>(StringComparer.Ordinal);
                     for (var index = 0; index < reader.FieldCount; index++)
@@ -65,7 +67,7 @@ public sealed class UserLanguageMigrationTests
         {
             await migrator.MigrateAsync("20261127115001_AddMetadataAutofillJobs"); Assert.Equal(before, await Snapshot());
             await migrator.MigrateAsync(languageMigration); db.ChangeTracker.Clear(); Assert.Equal(before, await Snapshot());
-            Assert.Null((await db.Users.SingleAsync()).PreferredLanguage);
+            Assert.Null(await db.Users.Select(item => item.PreferredLanguage).SingleAsync());
         }
         await migrator.MigrateAsync(); db.ChangeTracker.Clear(); Assert.Equal(latest, await Snapshot(ignoreSteamWishlistSchema: true));
         var next = new Game { UserId = user.Id, StatusId = status.Id, Name = "After language migration" }; db.Games.Add(next); await db.SaveChangesAsync(); Assert.True(next.Id > highest);

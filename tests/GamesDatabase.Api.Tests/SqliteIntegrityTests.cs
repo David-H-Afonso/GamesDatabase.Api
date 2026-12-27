@@ -179,7 +179,8 @@ public sealed class SqliteIntegrityTests(GamesDatabaseApiFactory factory) : ICla
     {
         var owner = await Owner();
         await using var scope = factory.Services.CreateAsyncScope();
-        var token = await scope.ServiceProvider.GetRequiredService<IAuthService>().GenerateAndStoreRefreshTokenAsync(owner.UserId);
+        var context = scope.ServiceProvider.GetRequiredService<GamesDbContext>();
+        var token = (await scope.ServiceProvider.GetRequiredService<IAuthService>().StartSessionAsync(await context.Users.SingleAsync(user => user.Id == owner.UserId))).RefreshToken;
         await using (await FailWrites<RefreshToken>("INSERT"))
         {
             await using var failing = factory.Services.CreateAsyncScope();

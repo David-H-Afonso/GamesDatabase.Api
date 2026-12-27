@@ -27,6 +27,7 @@ public class UserService : IUserService
             {
                 Id = u.Id,
                 Username = u.Username,
+                Email = u.Email,
                 Role = u.Role.ToString(),
                 IsDefault = u.IsDefault,
                 HasPassword = u.PasswordHash != null,
@@ -64,6 +65,7 @@ public class UserService : IUserService
         {
             Id = user.Id,
             Username = user.Username,
+            Email = user.Email,
             Role = user.Role.ToString(),
             IsDefault = user.IsDefault,
             HasPassword = user.PasswordHash != null,
@@ -90,8 +92,14 @@ public class UserService : IUserService
         if (request.PreferredLanguage is not (null or "en" or "es"))
             return CatalogServiceResult<UserDto>.BadRequest("invalidPreferredLanguage");
 
-        if (await _context.Users.AnyAsync(u => u.Username.ToLower() == request.Username.ToLower()))
+        if (await IsIdentifierTakenAsync(request.Username, null))
             return CatalogServiceResult<UserDto>.BadRequest("Username already exists");
+
+        var email = NormalizeEmail(request.Email);
+        if (email is not null && !IsEmail(email))
+            return CatalogServiceResult<UserDto>.BadRequest("Invalid email");
+        if (email is not null && await IsIdentifierTakenAsync(email, null))
+            return CatalogServiceResult<UserDto>.BadRequest("Email already in use");
 
         if (!Enum.TryParse<UserRole>(request.Role, true, out var role))
             return CatalogServiceResult<UserDto>.BadRequest("Invalid role. Must be 'Admin' or 'Standard'");
@@ -99,6 +107,7 @@ public class UserService : IUserService
         var newUser = new User
         {
             Username = request.Username,
+            Email = email,
             Role = role,
             TutorialEnabled = request.TutorialEnabled,
             PreferredLanguage = request.PreferredLanguage,
@@ -116,6 +125,7 @@ public class UserService : IUserService
         {
             Id = newUser.Id,
             Username = newUser.Username,
+            Email = newUser.Email,
             Role = newUser.Role.ToString(),
             IsDefault = newUser.IsDefault,
             HasPassword = newUser.PasswordHash != null,
@@ -145,11 +155,22 @@ public class UserService : IUserService
         if (request.PreferredLanguage is not (null or "en" or "es"))
             return CatalogServiceResult.BadRequest("invalidPreferredLanguage");
 
+        // The owner and an admin can both set it; an empty value removes it.
+        if (request.Email != null)
+        {
+            var email = NormalizeEmail(request.Email);
+            if (email is not null && !IsEmail(email))
+                return CatalogServiceResult.BadRequest("Invalid email");
+            if (email is not null && await IsIdentifierTakenAsync(email, id))
+                return CatalogServiceResult.BadRequest("Email already in use");
+            user.Email = email;
+        }
+
         if (currentUser.Role == UserRole.Admin)
         {
             if (request.Username != null)
             {
-                if (await _context.Users.AnyAsync(u => u.Id != id && u.Username.ToLower() == request.Username.ToLower()))
+                if (await IsIdentifierTakenAsync(request.Username, id))
                     return CatalogServiceResult.BadRequest("Username already exists");
 
                 user.Username = request.Username;
@@ -232,7 +253,7 @@ public class UserService : IUserService
         return CatalogServiceResult.Ok();
     }
 
-    public async Task<CatalogServiceResult> ChangePasswordAsync(int id, ChangePasswordRequest request, int currentUserId)
+    public async Task<CatalogServiceResult> ChangePasswordAsync(int id, ChangePasswordRequest request, int currentUserId, string? currentSessionId = null)
     {
         var currentUser = await _context.Users.FindAsync(currentUserId);
         if (currentUser == null)
@@ -253,8 +274,23 @@ public class UserService : IUserService
             : null;
 
         await _context.SaveChangesAsync();
+        // A new password signs the account out everywhere else.
+        await _authService.RevokeOtherSessionsAsync(id, currentUser.Id == id ? currentSessionId : null);
 
         return CatalogServiceResult.Ok();
+    }
+
+    private static string? NormalizeEmail(string? email) =>
+        string.IsNullOrWhiteSpace(email) ? null : email.Trim().ToLower();
+
+    private static bool IsEmail(string email) =>
+        System.Net.Mail.MailAddress.TryCreate(email, out var parsed) && parsed.Address == email && !email.Any(char.IsWhiteSpace);
+
+    /// <summary>Usernames and emails share one namespace, so a sign-in can never be ambiguous.</summary>
+    private Task<bool> IsIdentifierTakenAsync(string identifier, int? exceptUserId)
+    {
+        var value = identifier.Trim().ToLower();
+        return _context.Users.AnyAsync(u => u.Id != exceptUserId && (u.Username.ToLower() == value || u.Email == value));
     }
 
     public async Task<bool> HealthCheckAsync()

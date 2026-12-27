@@ -186,8 +186,7 @@ public class SteamAuthController : ControllerBase
         if (user == null)
             return Redirect(BuildFrontendErrorUrl(frontendBase, "no_account_linked"));
 
-        var accessToken = _authService.GenerateToken(user);
-        var refreshToken = await _authService.GenerateAndStoreRefreshTokenAsync(user.Id);
+        var (accessToken, refreshToken) = await _authService.StartSessionAsync(user, Request.Headers.UserAgent.ToString());
 
         // Store tokens behind a one-time code — never put the JWT in the URL
         var loginResult = new SteamLoginResult(

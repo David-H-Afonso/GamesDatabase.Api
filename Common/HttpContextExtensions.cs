@@ -18,6 +18,10 @@ public static class HttpContextHelper
         return null;
     }
 
+    /// <summary>The sign-in behind this request, or null for a token without a session.</summary>
+    public static string? GetSessionId(this HttpContext context) =>
+        context.User.FindFirst(Application.Services.AuthService.SessionClaim)?.Value;
+
     public static int GetUserIdOrDefault(this HttpContext context, int defaultUserId = 1)
     {
         return context.GetUserId() ?? defaultUserId;

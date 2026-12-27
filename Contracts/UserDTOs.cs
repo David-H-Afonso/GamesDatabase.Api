@@ -18,6 +18,7 @@ public class SetupStatusDto
 
 public class LoginRequest
 {
+    /// <summary>Username or email.</summary>
     [Required]
     public string Username { get; set; } = string.Empty;
 
@@ -56,11 +57,24 @@ public class LogoutRequest
     public string RefreshToken { get; set; } = string.Empty;
 }
 
+public class UserSessionDto
+{
+    public string Id { get; set; } = string.Empty;
+    public string? Device { get; set; }
+    public DateTime StartedAt { get; set; }
+    public DateTime LastUsedAt { get; set; }
+    public DateTime ExpiresAt { get; set; }
+    public bool IsCurrent { get; set; }
+}
+
 public class CreateUserRequest
 {
     [Required]
     [MaxLength(50)]
     public string Username { get; set; } = string.Empty;
+
+    [MaxLength(254)]
+    public string? Email { get; set; }
 
     public string? Password { get; set; }
 
@@ -75,6 +89,10 @@ public class UpdateUserRequest
 {
     [MaxLength(50)]
     public string? Username { get; set; }
+
+    /// <summary>Omitted keeps the current email; an empty value removes it.</summary>
+    [MaxLength(254)]
+    public string? Email { get; set; }
 
     public string? Role { get; set; }
 
@@ -98,6 +116,7 @@ public class UserDto
 {
     public int Id { get; set; }
     public string Username { get; set; } = string.Empty;
+    public string? Email { get; set; }
     public string Role { get; set; } = string.Empty;
     public bool IsDefault { get; set; }
     public bool HasPassword { get; set; }

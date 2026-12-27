@@ -30,7 +30,7 @@ public class UsersController : ControllerBase
     [Produces("application/json")]
     public async Task<ActionResult<LoginResponse>> Login([FromBody] LoginRequest request)
     {
-        var response = await _authService.AuthenticateAsync(request.Username, request.Password);
+        var response = await _authService.AuthenticateAsync(request.Username, request.Password, Request.Headers.UserAgent.ToString());
 
         if (response == null)
             return Unauthorized(new { message = "Invalid username or password" });
@@ -128,7 +128,7 @@ public class UsersController : ControllerBase
         if (!currentUserId.HasValue)
             return Unauthorized(new { message = "User ID required" });
 
-        var result = await _userService.ChangePasswordAsync(id, request, currentUserId.Value);
+        var result = await _userService.ChangePasswordAsync(id, request, currentUserId.Value, HttpContext.GetSessionId());
         if (result.Success) return NoContent();
         if (result.NotFound) return NotFound(new { message = result.Error });
         if (result.StatusCode == 403) return Forbid();
@@ -141,8 +141,7 @@ public class UsersController : ControllerBase
     public async Task<IActionResult> Logout([FromBody] LogoutRequest request)
     {
         // Best-effort: revoke the refresh token so it can never be used again.
-        // The access token will expire on its own (60 min); we don't maintain an
-        // access-token blocklist to keep things stateless.
+        // The access token of that session stops working with it.
         if (!string.IsNullOrWhiteSpace(request.RefreshToken))
             await _authService.RevokeRefreshTokenAsync(request.RefreshToken);
 
@@ -159,7 +158,7 @@ public class UsersController : ControllerBase
         if (string.IsNullOrWhiteSpace(request.RefreshToken))
             return BadRequest(new { message = "Refresh token is required" });
 
-        var result = await _authService.RefreshAccessTokenAsync(request.RefreshToken);
+        var result = await _authService.RefreshAccessTokenAsync(request.RefreshToken, Request.Headers.UserAgent.ToString());
 
         if (result == null)
             return Unauthorized(new { message = "Invalid or expired refresh token" });
@@ -169,6 +168,35 @@ public class UsersController : ControllerBase
             Token = result.Value.AccessToken,
             RefreshToken = result.Value.RefreshToken,
         });
+    }
+
+    /// <summary>Open sessions of the signed-in user.</summary>
+    [HttpGet("me/sessions")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    [Produces("application/json")]
+    public async Task<ActionResult<List<UserSessionDto>>> GetSessions()
+    {
+        var userId = HttpContext.GetUserId();
+        if (!userId.HasValue) return Unauthorized(new { message = "User ID required" });
+        return Ok(await _authService.GetSessionsAsync(userId.Value, HttpContext.GetSessionId()));
+    }
+
+    [HttpDelete("me/sessions/{sessionId}")]
+    public async Task<IActionResult> CloseSession(string sessionId)
+    {
+        var userId = HttpContext.GetUserId();
+        if (!userId.HasValue) return Unauthorized(new { message = "User ID required" });
+        return await _authService.RevokeSessionAsync(userId.Value, sessionId) ? NoContent() : NotFound(new { message = "Session not found" });
+    }
+
+    /// <summary>Closes every session of the signed-in user except this one.</summary>
+    [HttpDelete("me/sessions")]
+    public async Task<IActionResult> CloseOtherSessions()
+    {
+        var userId = HttpContext.GetUserId();
+        if (!userId.HasValue) return Unauthorized(new { message = "User ID required" });
+        await _authService.RevokeOtherSessionsAsync(userId.Value, HttpContext.GetSessionId());
+        return NoContent();
     }
 
     [HttpGet("setup-status")]

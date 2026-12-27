@@ -341,7 +341,10 @@ The API includes Swagger UI with JWT authentication support:
 ### Token Expiration
 
 - **Default expiration**: 7 days (10080 minutes)
-- Token includes claims: `UserId`, `Username`, `Role`
+- Token includes claims: `UserId`, `Username`, `Role` and the session it belongs to
+- Sessions last one year from their last renewal. `GET /api/users/me/sessions` lists them, `DELETE /api/users/me/sessions/{id}` closes one and `DELETE /api/users/me/sessions` closes all the others. A closed session gets `401` on its next request
+- Changing a password closes the other sessions of that account
+- `username` in the login request accepts the username or the optional email
 - Expired tokens will return `401 Unauthorized`
 
 ### Logout
