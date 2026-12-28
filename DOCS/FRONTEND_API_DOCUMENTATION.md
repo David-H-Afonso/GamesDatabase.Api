@@ -600,8 +600,6 @@ Get all games for the current user
 - `sortBy` (string): Sort field (name, grade, score, etc.)
 - `sortDescending` (bool): Sort descending
 - `playlistId` (int): Only the games of this playlist, together with the other filters. `sortBy=playlist` keeps the order of the list; 404 if it does not exist
-- `viewId` (int): Apply a saved view
-- `viewName` (string): Apply a saved view by name
 
 **Response** (200 OK):
 
@@ -899,17 +897,31 @@ there `errors` lists warnings. See `COLLECTION_EXPERIENCE.md`.
 
 `job`: `id`, `fullExport`, `state` (`queued`, `running`, `completed`, `failed`,
 `cancelled`, `interrupted`), `cancelRequested`, dates, `totalGames`,
-`processedGames`, `error` and `result { stats, failedImages }`. A job cut by a server
+`processedGames`, `error` and `result { stats, failedImages }`. Each failed image has
+`gameName`, `imageTypes`, `kind` (`game` or `playlist`), `id` and `reason`: `missing` (our
+own address, without a file on the server) or `download` (its site did not give it). A job cut by a server
 restart is `interrupted` and is never repeated on its own. `POST
 /api/export/sync-to-network` stays as the synchronous route.
 
 #### Data cleanup and duplicate analysis
 
-- `GET /api/dataexport/analyze-folders` (Admin): compares the user's game image folders with games in the database. Response includes orphan folders, games missing folders, and database duplicate candidates.
-- `DELETE /api/dataexport/orphan-folder` (Admin): deletes an orphan folder by `{ "folderName": "..." }`. The server validates the folder is inside the current user's `Games` image directory and removes contents recursively.
+- `GET /api/dataexport/analyze-folders`: reviews the signed-in account. `databaseDuplicates` has the repeated games, `missingGameFolders` the games without a folder and `folderReviews` the image folders that need a decision: `{ entityType, name, ownerId, folders }`. Each folder says `savesHere` (the next copy is written there), `showsImages` (a stored address points inside), its `images` with an address to show them, `sizeBytes`, `fileCount`, `modifiedAt` and the `savedName` of its `info.json`. `storageAvailable` is false without image storage: only repeated games are reviewed.
+- `DELETE /api/dataexport/orphan-folder`: deletes `{ "folderName": "...", "entityType": "Game" | "Playlist" }`. Use is checked again at that moment: a folder in use answers 409 `folderInUse`, and 409 `syncAlreadyRunning` while a copy runs.
+- `POST /api/dataexport/folders/use-images`: same body. The game or playlist takes the images of that spare folder, which keeps the previous ones, so repeating it undoes the change.
 - `GET /api/dataexport/analyze-duplicate-games`: returns exact and fuzzy duplicate game candidates. Fuzzy matches catch one-character typos/transpositions such as `Beholder` vs `Beholderr` or `Final Fantasy` vs `Finla Fantasy`, while common sequel/version tokens are ignored where possible.
 - `POST /api/dataexport/duplicate-games/dismiss`: persists a false-positive dismissal by game IDs, e.g. `{ "gameIds": [12, 45] }`.
 - `DELETE /api/dataexport/duplicate-games/{id}`: deletes the selected duplicate game using the normal game delete flow.
+
+#### Copy images for other accounts
+
+From the server, without signing in as anyone, the same two actions of Administration
+(copy everything and change the image address) for the given accounts:
+
+```sh
+docker exec -w /app gamesdatabase-api dotnet GamesDatabase.Api.dll copy-images https://your-host 2 3
+```
+
+An account whose copy fails keeps its addresses.
 
 #### Legacy Data Import
 
@@ -1592,15 +1604,16 @@ lists: it adds the game to `includedGameIds` and does not change the game.
 the active statuses that would make it fit and, for each set in order (the main one
 first), the rule fields that the game does not meet.
 
-### Pins, last opened and saved views
+### Pins, last opened and former views
 
 `PUT /api/playlists/{id}/pin` accepts `{ pinned }` and `POST /api/playlists/{id}/opened`
 records a visit. Summaries and details expose `pinned` and `lastOpenedAt`. Neither
 call changes `updatedAt`.
 
-On start, each saved view that has not been converted becomes an automatic playlist
-with the same games. The view is kept and is converted only once; a Home row that
-showed it now shows the playlist. `/api/gameviews` still works.
+Saved views no longer exist: `/api/gameviews` and the `viewId`/`viewName` filters were
+removed. On start, and when an old copy is imported, each view becomes an automatic
+playlist with the same games, once, and a Home row that showed it shows the playlist.
+A view that no playlist can express is only kept in the database and in the copies.
 
 ### Shelves
 

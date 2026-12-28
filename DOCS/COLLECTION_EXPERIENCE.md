@@ -44,9 +44,7 @@ bounded serialized request. Invalid JSON, unsupported options and invalid bounds
 return 400. `searchMetadata=true` also searches assigned developer and comment;
 the Library's ordinary search remains name-only. Legacy `search` remains accepted.
 
-Saved views use `viewId` (or legacy `viewName`) and retain their configured filter
-groups and sorting. An unknown/foreign view is an error, never a fallback to all
-games. `maxStory` is an optional non-negative estimated main-story duration.
+`maxStory` is an optional non-negative estimated main-story duration.
 
 Automatic playlist rules accept the same `nameSearch` object. When present it takes
 precedence over legacy `rules.search`. An untouched legacy rule is not rewritten
@@ -197,7 +195,7 @@ update accept `color: "#RRGGBB"`; omit it to preserve the color or send `null` t
 
 There are at most 20 rows; IDs are stable bounded identifiers, preview count is
 1–24, and presentation is `covers`, `cards` or `row`. Sources are `playingNow`,
-`playlist` with an owned `playlistId`, `view` with an owned `viewId`, `filter` with
+`playlist` with an owned `playlistId`, `filter` with
 playlist-compatible `rules`, `recommendations` with included/excluded statuses,
 or `summary`. No source accepts a URL or expression.
 
@@ -295,7 +293,7 @@ Network sync compares the actual destination `info.json` before skipping a game,
 so a prior ZIP cannot consume its metadata upgrade or a later raw-time/mode edit.
 Identical JSON is not rewritten; missing metadata is regenerated. This adds a
 metadata read per unchanged network game. Clearing export flags is bookkeeping:
-it does not advance game/view/playlist edit timestamps or invalidate a reviewed
+it does not advance game/playlist edit timestamps or invalidate a reviewed
 metadata plan. Real business edits still update timestamps and dirty flags.
 
 Full exports and scheduled/manual CSV backups add a versioned

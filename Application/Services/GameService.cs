@@ -15,16 +15,13 @@ public class GameService : IGameService
 {
     private const int MaxManualPlaytimeMinutes = GamePlaytime.MaximumManualMinutes;
     private readonly GamesDbContext _context;
-    private readonly IViewFilterService _viewFilterService;
     private readonly IGameHistoryService _historyService;
 
     public GameService(
         GamesDbContext context,
-        IViewFilterService viewFilterService,
         IGameHistoryService historyService)
     {
         _context = context;
-        _viewFilterService = viewFilterService;
         _historyService = historyService;
     }
 
@@ -49,13 +46,8 @@ public class GameService : IGameService
         {
             return GameServiceResult<PagedResult<GameDto>>.BadRequest("Invalid name-search configuration.");
         }
-        var requestedViewName = parameters.ViewName?.Trim();
-        requestedViewName = string.Equals(requestedViewName, "default", StringComparison.OrdinalIgnoreCase)
-            ? null
-            : requestedViewName;
-        var usesSavedView = parameters.ViewId.HasValue || !string.IsNullOrEmpty(requestedViewName);
         var usesTextSearch = parameters.NameSearch is not null || !string.IsNullOrWhiteSpace(parameters.Search);
-        activity?.SetTag("gdb.library.query", usesSavedView ? "savedView" : usesTextSearch ? "textSearch" : "list");
+        activity?.SetTag("gdb.library.query", usesTextSearch ? "textSearch" : "list");
 
         var query = _context.Games
             .AsNoTracking()
@@ -68,91 +60,8 @@ public class GameService : IGameService
 
         if (withinGameIds is not null) query = query.Where(g => withinGameIds.Contains(g.Id));
 
-        // Verificar si se debe aplicar una vista
-        ViewConfiguration? viewConfiguration = null;
-        if (usesSavedView)
-        {
-            activity?.SetTag("gdb.library.stage", "loadSavedView");
-            GameView? gameView = null;
-
-            if (parameters.ViewId.HasValue)
-            {
-                gameView = await _context.GameViews.AsNoTracking().FirstOrDefaultAsync(v => v.Id == parameters.ViewId.Value && v.UserId == userId, cancellationToken);
-            }
-            else if (!string.IsNullOrEmpty(requestedViewName))
-            {
-                gameView = await _context.GameViews
-                    .AsNoTracking()
-                    .FirstOrDefaultAsync(v => v.Name == requestedViewName && v.UserId == userId, cancellationToken);
-            }
-
-            if (gameView == null)
-            {
-                return GameServiceResult<PagedResult<GameDto>>.BadRequest($"Vista no encontrada: {parameters.ViewId?.ToString() ?? requestedViewName}");
-            }
-
-            try
-            {
-                if (!string.IsNullOrEmpty(gameView.FiltersJson))
-                {
-                    var trimmed = gameView.FiltersJson.TrimStart();
-                    if (trimmed.StartsWith("{"))
-                    {
-                        var fullConfig = JsonSerializer.Deserialize<ViewConfiguration>(gameView.FiltersJson);
-                        if (fullConfig != null)
-                        {
-                            viewConfiguration = fullConfig;
-                        }
-                    }
-                    else if (trimmed.StartsWith("["))
-                    {
-                        var filters = JsonSerializer.Deserialize<List<ViewFilter>>(gameView.FiltersJson);
-                        if (filters != null && filters.Any())
-                        {
-                            viewConfiguration = new ViewConfiguration
-                            {
-                                FilterGroups = new List<FilterGroup>
-                                {
-                                    new FilterGroup { Filters = filters }
-                                }
-                            };
-                        }
-                    }
-                }
-
-                if (!string.IsNullOrEmpty(gameView.SortingJson))
-                {
-                    var sorting = JsonSerializer.Deserialize<List<ViewSort>>(gameView.SortingJson);
-                    if (sorting != null)
-                    {
-                        if (viewConfiguration == null) viewConfiguration = new ViewConfiguration();
-                        viewConfiguration.Sorting = sorting;
-                    }
-                }
-            }
-            catch (JsonException ex)
-            {
-                return GameServiceResult<PagedResult<GameDto>>.BadRequest($"Error procesando configuración de vista: {ex.Message}");
-            }
-        }
-
-        if (viewConfiguration != null)
-        {
-            try
-            {
-                query = _viewFilterService.ApplyFilters(query, viewConfiguration, userId);
-            }
-            catch (Exception ex)
-            {
-                return GameServiceResult<PagedResult<GameDto>>.BadRequest($"Error aplicando filtros de vista: {ex.Message}");
-            }
-        }
-        else
-        {
-            query = ApplyTraditionalFilters(query, parameters, userId);
-            query = ApplyTraditionalSorting(query, parameters);
-        }
-
+        query = ApplyTraditionalFilters(query, parameters, userId);
+        query = ApplyTraditionalSorting(query, parameters);
         query = SteamAchievementProgress.ApplyFilters(query, _context, userId, parameters.FullCompletion, parameters.AllAchievements);
         activity?.SetTag("gdb.library.stage", "countMatches");
         var phaseStarted = Stopwatch.GetTimestamp();
@@ -162,7 +71,7 @@ public class GameService : IGameService
         activity?.SetTag("gdb.library.stage", "loadPage");
         phaseStarted = Stopwatch.GetTimestamp();
         List<Game> games;
-        if (withinGameIds is not null && !usesSavedView && string.Equals(parameters.SortBy, "playlist", StringComparison.OrdinalIgnoreCase))
+        if (withinGameIds is not null && string.Equals(parameters.SortBy, "playlist", StringComparison.OrdinalIgnoreCase))
         {
             // The order of the list is not in the games: page over its ids and load only those games.
             var matching = (await query.Select(g => g.Id).ToListAsync(cancellationToken)).ToHashSet();

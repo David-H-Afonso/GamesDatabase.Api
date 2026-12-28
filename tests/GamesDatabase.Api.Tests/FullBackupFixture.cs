@@ -131,12 +131,13 @@ internal static class FullBackupFixture
             x.Name = "Automatic"; x.GroupId = null; x.IsAutomatic = true; x.SampleBatchId = null;
             x.RulesJson = JsonSerializer.Serialize(new { StatusIds = new[] { other.Id }, PlatformIds = new[] { platform.Id }, PlayedStatusIds = new[] { played.Id }, StatusPriorityIds = new[] { status.Id }, OrderedGameIds = new[] { second.Id }, ExcludedGameIds = new[] { first.Id }, SortBy = "Position", Future = "kept" });
         });
-        var view = New<GameView>(x =>
+        // Only a view that no playlist can express is still stored: a filter on the comment is one.
+        New<GameView>(x =>
         {
-            x.Name = "View"; x.IsPublic = false; x.PinnedSlot = null; x.SortingJson = "[{\"Field\":\"Name\",\"Direction\":\"Ascending\",\"Order\":1}]";
-            x.FiltersJson = JsonSerializer.Serialize(new ViewConfiguration { FilterGroups = [new FilterGroup { Filters = [new ViewFilter { Field = FilterField.StatusId, Operator = FilterOperator.Equals, Value = other.Id }, new ViewFilter { Field = FilterField.PlatformId, Operator = FilterOperator.In, Value = new[] { platform.Id } }] }] });
+            x.Name = "View"; x.PlaylistCreatedAt = null; x.IsPublic = false; x.PinnedSlot = null; x.SortingJson = "[{\"Field\":\"Name\",\"Direction\":\"Ascending\",\"Order\":1}]";
+            x.FiltersJson = JsonSerializer.Serialize(new ViewConfiguration { FilterGroups = [new FilterGroup { Filters = [new ViewFilter { Field = FilterField.Comment, Operator = FilterOperator.Contains, Value = "x" }, new ViewFilter { Field = FilterField.StatusId, Operator = FilterOperator.Equals, Value = other.Id }, new ViewFilter { Field = FilterField.PlatformId, Operator = FilterOperator.In, Value = new[] { platform.Id } }] }] });
         });
-        New<GameView>(x => { x.Name = "Pinned"; x.IsPublic = true; x.PinnedSlot = 2; x.FiltersJson = "[]"; x.SortingJson = null; });
+        New<GameView>(x => { x.Name = "Pinned"; x.PlaylistCreatedAt = null; x.IsPublic = true; x.PinnedSlot = 2; x.FiltersJson = "[{\"Field\":\"Comment\",\"Operator\":\"Contains\",\"Value\":\"y\"}]"; x.SortingJson = null; });
         await db.SaveChangesAsync();
         db.PlaylistItems.AddRange(new PlaylistItem { PlaylistId = manual.Id, GameId = second.Id, Position = 0 }, new PlaylistItem { PlaylistId = manual.Id, GameId = first.Id, Position = 1 });
         New<CollectionPreferences>(x =>
@@ -147,7 +148,7 @@ internal static class FullBackupFixture
                 revision = 0,
                 rows = new object[] {
                 new { id = "a", enabled = true, source = new { kind = "playlist", playlistId = automatic.Id }, presentation = "covers", previewCount = 12 },
-                new { id = "b", enabled = true, source = new { kind = "view", viewId = view.Id }, presentation = "covers", previewCount = 12 } }
+                new { id = "b", enabled = true, source = new { kind = "playlist", playlistId = manual.Id }, presentation = "covers", previewCount = 12 } }
             });
             x.GotySelectionsJson = $"{{\"2025\":{second.Id}}}";
         });

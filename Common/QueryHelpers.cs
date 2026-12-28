@@ -59,17 +59,6 @@ public class GameQueryParameters : QueryParameters
     /// </summary>
     public int? PlaylistId { get; set; }
 
-    /// <summary>
-    /// View ID to apply. If specified, other filters and sorting will be ignored
-    /// </summary>
-    public int? ViewId { get; set; }
-
-    /// <summary>
-    /// View name to apply. If specified, other filters and sorting will be ignored
-    /// </summary>
-    public string? ViewName { get; set; }
-
-
     public string? ReplayStartedFrom { get; set; }
     public string? ReplayStartedTo { get; set; }
     public string? ReplayFinishedFrom { get; set; }

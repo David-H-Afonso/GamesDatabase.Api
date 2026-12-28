@@ -120,6 +120,12 @@ app.MapGet("/health", () => Results.Ok(new
 
 app.MapControllers();
 
+if (args is [ImageCopyCommand.Name, var imageBaseUrl, .. var accounts])
+{
+    Environment.ExitCode = await ImageCopyCommand.RunAsync(app.Services, imageBaseUrl, accounts, Console.Out);
+    return;
+}
+
 app.Run();
 
 public partial class Program;

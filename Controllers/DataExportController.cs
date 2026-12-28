@@ -22,6 +22,7 @@ public class DataExportController : BaseApiController
     private readonly IGameService _gameService;
     private readonly GuardedImport _guardedImport;
     private readonly SafetyCopies _safetyCopies;
+    private readonly StorageReviewService _storageReview;
 
     public DataExportController(
         IGameImportExportService importExportService,
@@ -30,8 +31,10 @@ public class DataExportController : BaseApiController
         INetworkSyncService networkSyncService,
         IGameService gameService,
         GuardedImport guardedImport,
-        SafetyCopies safetyCopies)
+        SafetyCopies safetyCopies,
+        StorageReviewService storageReview)
     {
+        _storageReview = storageReview;
         _guardedImport = guardedImport;
         _safetyCopies = safetyCopies;
         _importExportService = importExportService;
@@ -76,6 +79,7 @@ public class DataExportController : BaseApiController
         {
             var userId = CurrentUserId.Value;
             var result = await _networkSyncService.AnalyzeFoldersAsync(userId);
+            result.FolderReviews = await _storageReview.ReviewAsync(userId, HttpContext.RequestAborted);
             return Ok(result);
         }
         catch (Exception ex)
@@ -104,41 +108,44 @@ public class DataExportController : BaseApiController
 
     [HttpDelete("orphan-folder")]
     [Authorize]
-    public IActionResult DeleteOrphanFolder([FromBody] DeleteOrphanFolderRequest request)
+    public Task<IActionResult> DeleteOrphanFolder([FromBody] StorageFolderRequest request, CancellationToken cancellationToken) =>
+        ChangeFolderAsync(request, _storageReview.DeleteAsync, cancellationToken);
+
+    /// <summary>The game or playlist takes the pictures of one of its spare folders, which keeps the previous ones.</summary>
+    [HttpPost("folders/use-images")]
+    [Authorize]
+    public Task<IActionResult> UseFolderImages([FromBody] StorageFolderRequest request, CancellationToken cancellationToken) =>
+        ChangeFolderAsync(request, _storageReview.UseImagesAsync, cancellationToken);
+
+    private async Task<IActionResult> ChangeFolderAsync(StorageFolderRequest request, Func<int, string, string, CancellationToken, Task<StorageChange>> change, CancellationToken cancellationToken)
     {
         if (CurrentUserId is not > 0) return Unauthorized();
-
-        if (request == null || string.IsNullOrWhiteSpace(request.FolderName))
-            return BadRequest(new { message = "Folder name is required" });
-        if (request.FolderName.IndexOfAny(['/', '\\']) >= 0 || request.FolderName is "." or "..") return BadRequest(new { message = "Invalid folder name" });
-
-        var networkSyncPath = _configuration["NetworkSync:NetworkPath"];
-        if (string.IsNullOrWhiteSpace(networkSyncPath))
-            return StatusCode(500, new { message = "NetworkSync:NetworkPath is not configured" });
+        if (string.IsNullOrWhiteSpace(request.FolderName)) return BadRequest(new { message = "Folder name is required" });
+        if (request.FolderName.IndexOfAny(['/', '\\', ':']) >= 0 || request.FolderName is "." or "..") return BadRequest(new { message = "Invalid folder name" });
+        if (string.IsNullOrWhiteSpace(_configuration["NetworkSync:NetworkPath"])) return StatusCode(500, new { message = "NetworkSync:NetworkPath is not configured" });
 
         var userId = CurrentUserId.Value;
-        var entityRootName = string.Equals(request.EntityType, "Playlist", StringComparison.OrdinalIgnoreCase) ? "Playlists" : "Games";
-        var gamesRoot = Path.GetFullPath(Path.Combine(networkSyncPath, userId.ToString(), entityRootName));
-        var folderPath = Path.GetFullPath(Path.Combine(gamesRoot, request.FolderName));
-
-        if (!folderPath.StartsWith(gamesRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-            return BadRequest(new { message = "Invalid folder path" });
-
-        if (!Directory.Exists(folderPath))
-            return NotFound(new { message = "Folder does not exist" });
-        if ((System.IO.File.GetAttributes(folderPath) & FileAttributes.ReparsePoint) != 0) return BadRequest(new { message = "Invalid folder path" });
-
+        var entityType = string.Equals(request.EntityType, "Playlist", StringComparison.OrdinalIgnoreCase) ? "Playlist" : "Game";
+        var gate = NetworkSyncService.GateFor(userId);
+        if (!await gate.WaitAsync(0, cancellationToken)) return Conflict(new { code = "syncAlreadyRunning", message = "A copy to the image storage is running" });
         try
         {
-            DeleteDirectoryRobust(folderPath);
-            _logger.LogInformation("Deleted orphan folder {FolderPath} for user {UserId}", folderPath, userId);
-            return Ok(new { folderName = request.FolderName, deleted = true, message = $"Carpeta eliminada: {request.FolderName}" });
+            var outcome = await change(userId, entityType, request.FolderName, cancellationToken);
+            if (outcome == StorageChange.Done) _logger.LogInformation("Changed {EntityType} image folder {Folder} for user {UserId}", entityType, request.FolderName, userId);
+            return outcome switch
+            {
+                StorageChange.Done => Ok(new { folderName = request.FolderName }),
+                StorageChange.NotFound => NotFound(new { message = "Folder does not exist" }),
+                StorageChange.InUse => Conflict(new { code = "folderInUse", message = "The folder is in use" }),
+                _ => Conflict(new { code = "nothingToUse", message = "The folder has no pictures for a game or playlist" })
+            };
         }
-        catch (Exception ex)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            _logger.LogError(ex, "Error deleting orphan folder {FolderPath} for user {UserId}", folderPath, userId);
-            return StatusCode(500, new { message = "Error deleting orphan folder" });
+            _logger.LogError(error, "Error changing image folder {Folder} for user {UserId}", request.FolderName, userId);
+            return StatusCode(500, new { message = "Error changing the folder" });
         }
+        finally { gate.Release(); }
     }
 
     [HttpPost("duplicate-games/dismiss")]
@@ -171,48 +178,6 @@ public class DataExportController : BaseApiController
     // Busy is left to the middleware, which answers it as retryable.
     private static bool IsDatabaseBusy(Exception error) =>
         (error as SqliteException ?? error.InnerException as SqliteException)?.SqliteErrorCode is 5 or 6;
-
-    private static void DeleteDirectoryRobust(string folderPath)
-    {
-        foreach (var file in Directory.EnumerateFiles(folderPath, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint }))
-        {
-            TryWithRetries(() =>
-            {
-                System.IO.File.SetAttributes(file, FileAttributes.Normal);
-                System.IO.File.Delete(file);
-            });
-        }
-
-        var directories = Directory.EnumerateDirectories(folderPath, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint })
-            .OrderByDescending(path => path.Length)
-            .ToList();
-
-        foreach (var directory in directories)
-        {
-            TryWithRetries(() => Directory.Delete(directory, recursive: false));
-        }
-
-        TryWithRetries(() => Directory.Delete(folderPath, recursive: false));
-    }
-
-    private static void TryWithRetries(Action action)
-    {
-        const int maxAttempts = 4;
-        for (var attempt = 1; attempt <= maxAttempts; attempt++)
-        {
-            try
-            {
-                action();
-                return;
-            }
-            catch when (attempt < maxAttempts)
-            {
-                Thread.Sleep(100 * attempt);
-            }
-        }
-
-        action();
-    }
 
     [HttpGet("full")]
     public async Task<IActionResult> ExportFullDatabase()

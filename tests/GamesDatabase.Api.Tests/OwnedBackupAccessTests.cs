@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using GamesDatabase.Api.Application.Interfaces;
+using GamesDatabase.Api.Application.Services;
 using GamesDatabase.Api.Common;
 using GamesDatabase.Api.Configuration;
 using GamesDatabase.Api.Contracts;
@@ -220,6 +221,77 @@ public sealed class OwnedBackupAccessTests(GamesDatabaseApiFactory factory) : IC
         Assert.False(Directory.Exists(Path.Combine(fixture.Root, owner.Id.ToString(), "Games", "Own_orphan")));
         Assert.Equal(HttpStatusCode.Forbidden, (await owner.Client.GetAsync("/api/BackupSchedule/admin/users")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await owner.Client.GetAsync("/api/users")).StatusCode);
+    }
+
+    [Fact]
+    public async Task The_maintenance_command_copies_and_links_only_the_accounts_it_is_given()
+    {
+        using var fixture = Host(); var owner = await Seed(fixture, "Command"); var foreign = await Seed(fixture, "Untouched"); var before = (await Game(foreign))!;
+        var output = new StringWriter();
+        Assert.Equal(2, await ImageCopyCommand.RunAsync(fixture.Host.Services, "https://images.example/path", [owner.Id.ToString()], output));
+        Assert.Equal(1, await ImageCopyCommand.RunAsync(fixture.Host.Services, "https://images.example", ["99999999"], output));
+        Assert.Equal(0, await ImageCopyCommand.RunAsync(fixture.Host.Services, "https://images.example", [owner.Id.ToString()], output));
+        Assert.StartsWith($"https://images.example/game-images/{owner.Id}/Games/", (await Game(owner))!.Logo);
+        Assert.True(File.Exists(Path.Combine(GamePath(fixture, owner), "logo.png")));
+        Assert.Equal(before.Logo, (await Game(foreign))!.Logo); Assert.False(Directory.Exists(GamePath(fixture, foreign)));
+    }
+
+    [Fact]
+    public async Task Spare_folders_are_told_from_the_ones_in_use_and_only_the_spare_ones_can_be_deleted()
+    {
+        using var fixture = Host(); var owner = await Seed(fixture, "Spare");
+        var root = Path.Combine(fixture.Root, owner.Id.ToString(), "Games");
+        byte[] Picture(SKColor color) { using var bitmap = new SKBitmap(16, 16); bitmap.Erase(color); using var image = SKImage.FromBitmap(bitmap); using var data = image.Encode(SKEncodedImageFormat.Png, 100); return data.ToArray(); }
+        async Task Folder(string name, byte[]? cover, string? info = null)
+        {
+            Directory.CreateDirectory(Path.Combine(root, name));
+            if (cover is not null) await File.WriteAllBytesAsync(Path.Combine(root, name, "cover.png"), cover);
+            if (info is not null) await File.WriteAllTextAsync(Path.Combine(root, name, "info.json"), info);
+        }
+        var used = Picture(SKColors.CadetBlue); var spare = Picture(SKColors.Orange);
+        await Folder(owner.Name, used);
+        await Folder("Earlier_name", spare, $$"""{"gameId":{{owner.GameId}},"name":"Earlier name"}""");
+        await Folder("Shown_elsewhere", used);
+        await Folder("Nobody", null);
+        using (var scope = fixture.Host.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<GamesDbContext>();
+            (await db.Games.SingleAsync(game => game.Id == owner.GameId)).Cover = $"https://shown.example/game-images/{owner.Id}/Games/{owner.Name}/cover.png";
+            (await db.Playlists.SingleAsync(list => list.Id == owner.PlaylistId)).HeroUrl = $"https://shown.example/game-images/{owner.Id}/Games/Shown_elsewhere/cover.png";
+            await db.SaveChangesAsync();
+        }
+        async Task<List<FolderReviewDto>> Review()
+        {
+            var body = await owner.Client.GetFromJsonAsync<JsonElement>("/api/DataExport/analyze-folders");
+            return body.GetProperty("folderReviews").Deserialize<List<FolderReviewDto>>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        }
+        async Task<HttpStatusCode> Change(HttpMethod method, string path, string folder)
+        {
+            using var request = new HttpRequestMessage(method, "/api/DataExport/" + path) { Content = JsonContent.Create(new { folderName = folder }) };
+            return (await owner.Client.SendAsync(request)).StatusCode;
+        }
+
+        var reviews = await Review();
+        // Renamed since: the note inside the folder says which game it was.
+        var renamed = Assert.Single(reviews, review => review.OwnerId == owner.GameId);
+        Assert.Equal([owner.Name, "Earlier_name"], renamed.Folders.Select(folder => folder.FolderName));
+        Assert.True(renamed.Folders[0].SavesHere && renamed.Folders[0].ShowsImages); Assert.False(renamed.Folders[1].InUse);
+        Assert.Equal("Earlier name", renamed.Folders[1].SavedName);
+        Assert.True(Assert.Single(reviews, review => review.Folders[0].FolderName == "Shown_elsewhere").Folders[0].InUse);
+
+        Assert.Equal(HttpStatusCode.Conflict, await Change(HttpMethod.Delete, "orphan-folder", owner.Name));
+        Assert.Equal(HttpStatusCode.Conflict, await Change(HttpMethod.Delete, "orphan-folder", "Shown_elsewhere"));
+        Assert.Equal(HttpStatusCode.NotFound, await Change(HttpMethod.Delete, "orphan-folder", "Not_there"));
+        Assert.Equal(HttpStatusCode.Conflict, await Change(HttpMethod.Post, "folders/use-images", "Nobody"));
+
+        Assert.Equal(HttpStatusCode.OK, await Change(HttpMethod.Post, "folders/use-images", "Earlier_name"));
+        Assert.Equal(spare, await File.ReadAllBytesAsync(Path.Combine(root, owner.Name, "cover.png")));
+        Assert.Equal(used, await File.ReadAllBytesAsync(Path.Combine(root, "Earlier_name", "cover.png")));
+        Assert.Equal($"https://shown.example/game-images/{owner.Id}/Games/{owner.Name}/cover.png", (await Game(owner))!.Cover);
+
+        Assert.Equal(HttpStatusCode.OK, await Change(HttpMethod.Delete, "orphan-folder", "Earlier_name"));
+        Assert.Equal(HttpStatusCode.OK, await Change(HttpMethod.Delete, "orphan-folder", "Nobody"));
+        Assert.True(File.Exists(Path.Combine(root, owner.Name, "cover.png")) && File.Exists(Path.Combine(root, "Shown_elsewhere", "cover.png")));
     }
 
     [Theory]

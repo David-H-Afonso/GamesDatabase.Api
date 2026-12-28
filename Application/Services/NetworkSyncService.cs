@@ -45,10 +45,13 @@ public class NetworkSyncService : INetworkSyncService
         _logger = logger;
     }
 
+    /// <summary>One change at a time in the image folders of an account.</summary>
+    internal static SemaphoreSlim GateFor(int userId) => SyncGates.GetOrAdd(userId, _ => new SemaphoreSlim(1, 1));
+
     public async Task<NetworkSyncResult> SyncToNetworkAsync(int userId, bool fullSync = false, Action<int, int>? progress = null, CancellationToken cancellationToken = default)
     {
         if (userId <= 0) return new() { Success = false, ErrorMessage = "Invalid backup owner" };
-        var gate = SyncGates.GetOrAdd(userId, _ => new SemaphoreSlim(1, 1));
+        var gate = GateFor(userId);
         if (!await gate.WaitAsync(0)) return new() { Success = false, ErrorMessage = "syncAlreadyRunning" };
         _cancellation = cancellationToken;
         try { return await SyncOwnedToNetworkAsync(userId, fullSync, progress, cancellationToken); }
@@ -282,25 +285,6 @@ public class NetworkSyncService : INetworkSyncService
         if (await WriteJsonToFileIfChangedAsync(Path.Combine(settingsPath, "PlayedStatus.json"), playedStatuses))
             settingsSynced++;
 
-        // Views
-        var views = records
-            .Where(r => r.Type == "View")
-            .Select(r => new
-            {
-                Name = r.Name,
-                Description = r.Description ?? "",
-                FiltersJson = r.FiltersJson ?? "{}",
-                SortingJson = r.SortingJson ?? "",
-                IsPublic = ParseBool(r.IsPublic),
-                CreatedBy = r.CreatedBy ?? "",
-                SortOrder = ParseInt(r.SortOrder) ?? 999,
-                PinnedSlot = ParseInt(r.ViewPinnedSlot),
-                LastUsedAt = r.ViewLastUsedAt ?? ""
-            })
-            .ToList();
-        if (await WriteJsonToFileIfChangedAsync(Path.Combine(settingsPath, "Views.json"), views))
-            settingsSynced++;
-
         var playlistRows = records.Where(r => r.Type == "Playlist").ToList();
         var playlistItems = records.Where(r => r.Type == "PlaylistItem").ToList();
         var playlists = playlistRows.Select(playlist => new
@@ -388,6 +372,8 @@ public class NetworkSyncService : INetworkSyncService
             };
 
             var wroteImage = false;
+            var failedTypes = new List<string>();
+            var missing = false;
             foreach (var (imageType, url) in imageSources)
             {
                 if (string.IsNullOrWhiteSpace(url)) continue;
@@ -408,6 +394,8 @@ public class NetworkSyncService : INetworkSyncService
                 if (bytes is null)
                 {
                     result.ImagesFailed++;
+                    failedTypes.Add(imageType);
+                    missing |= selfReferencing;
                     continue;
                 }
 
@@ -418,6 +406,9 @@ public class NetworkSyncService : INetworkSyncService
                 result.FilesWritten++;
                 wroteImage = true;
             }
+
+            if (failedTypes.Count > 0)
+                result.FailedImages.Add(new FailedImageInfo { GameName = dbPlaylist.Name, ImageTypes = failedTypes, Kind = "playlist", Id = dbPlaylist.Id, Reason = missing ? "missing" : "download" });
 
             if (!string.IsNullOrWhiteSpace(imageOverrides["hero"])) dbPlaylist.HeroUrl = internalUrls["hero"];
             if (!string.IsNullOrWhiteSpace(imageOverrides["cover"])) dbPlaylist.CoverUrl = internalUrls["cover"];
@@ -821,7 +812,9 @@ public class NetworkSyncService : INetworkSyncService
                 result.FailedImages.Add(new FailedImageInfo
                 {
                     GameName = game.Name,
-                    ImageTypes = failedImageTypes
+                    ImageTypes = failedImageTypes,
+                    Id = dbGame.Id,
+                    Reason = failedImageTypes.Any(type => IsSelfReferencingUrl(type switch { "logo" => game.Logo, "hero" => game.Hero, _ => game.Cover } ?? string.Empty)) ? "missing" : "download"
                 });
             }
 
@@ -903,7 +896,7 @@ public class NetworkSyncService : INetworkSyncService
                         result.FilesWritten++;
 
                         // Remove from failed images report
-                        var failedImage = result.FailedImages.FirstOrDefault(f => f.GameName == game.Name);
+                        var failedImage = result.FailedImages.FirstOrDefault(f => f.Kind == "game" && f.Id == gameId);
                         if (failedImage != null)
                         {
                             failedImage.ImageTypes.Remove(imageType);
@@ -1291,6 +1284,12 @@ public class NetworkSyncService : INetworkSyncService
 
             // ── DB duplicate detection (always run, regardless of filesystem) ───────
             result.DatabaseDuplicates = await BuildDatabaseDuplicatesAsync(userId, games);
+
+            if (string.IsNullOrWhiteSpace(_syncOptions.NetworkPath))
+            {
+                result.StorageAvailable = false;
+                return result;
+            }
 
             // Get user's games path
             var userPath = Path.Combine(_syncOptions.NetworkPath!, userId.ToString(), "Games");

@@ -10,19 +10,17 @@ with owned data are `no-store`; clients must not supply another user's identity.
 | `GET /api/onboarding` | Current guide state; never creates progress or samples |
 | `POST /api/onboarding/start` | `{ revision, restart }`; explicit resume/restart |
 | `PUT /api/onboarding` | `{ revision, step, enabled, complete }` |
-| `POST /api/onboarding/samples` | `{ revision, confirm: true, locale?: "en" | "es" }`; idempotent active batch plus retained views |
-| `POST /api/onboarding/views` | Same explicit request, but creates only three normal saved views |
+| `POST /api/onboarding/samples` | `{ revision, confirm: true, locale?: "en" | "es" }`; idempotent active batch |
 | `POST /api/onboarding/samples/keep` | Reviewed adoption of examples |
 | `DELETE /api/onboarding/samples` | Reviewed exact-batch cleanup |
 
-Steps: `welcome`, `library`, `views`, `organize`, `progress`, `home`, `discover`, `finish`.
+Steps: `welcome`, `library`, `organize`, `progress`, `home`, `discover`, `finish`.
 Complete is valid only on `finish`. Progress revisions reject stale writes with 409.
 New-user `tutorialEnabled` defaults true on create; existing migrated users remain
 false. Admin editing can enable it; self-service start does not seed games.
 
 State includes version/revision/enabled/step, sample games, sample-list summaries,
-and counts, plus `exampleViews` summaries. Older clients can ignore that additive
-field; new clients omit the Views chapter when an older API does not expose it.
+and counts. A guide left on the former `views` step continues on `organize`.
 Batch provenance is assigned by the server, never by a game name or
 client-supplied flag. Samples have no Steam App ID and use bundled role-specific art.
 
@@ -59,36 +57,7 @@ any missing/foreign/concurrently deleted member 409 `displayedScopeChanged`.
 It never broadens the pool or silently chooses from a surviving subset. Only
 the explicit empty codes are empty states, not every 404 from an obsolete route.
 
-## Recent views and retry-safe manual creation
-
-`POST /api/gameviews/{id}/use` records UTC `lastUsedAt` for an owned view and returns
-the owned summaries in their manual order. It does not change configuration,
-manual order, `updatedAt` or export-dirty flags. Clients choose the two most recent
-public views, falling back to the first two, and retain manual order within that
-pair so reusing either does not shuffle the buttons. Usage is not a view-filter edit.
-
-`POST /api/gameviews/{id}/pin` accepts `{ pinned: boolean, slot?: 1 | 2 }` and returns
-the owned summaries with an explicit nullable `pinnedSlot`. Authentication is
-required. Pinning a hidden view is400, a missing/foreign view404, and a third pin409
-`pinLimit`. The optional preferred slot retains the displayed shortcut's position;
-if occupied, the other free slot is used. Repeating a pin/unpin is idempotent.
-Hiding/deleting a view releases its slot; ordinary criteria edits retain it.
-
-Pinned positions remain fixed; unoccupied positions use recent public views in
-stable manual order, without duplicates. Pinning changes only preference metadata
-and the export-dirty flag, never criteria, manual order, creation/edit timestamps or
-last use. Client read revisions reject list responses that started before a pin.
-Old APIs that omit `pinnedSlot` remain usable without exposing unsupported controls.
-
-Full CSV and one-shot backup exports include optional `ViewPinnedSlot`,
-`ViewLastUsedAt` and the existing `SortOrder`; ZIP/network `Settings/Views.json`
-retains `pinnedSlot`, `lastUsedAt`, `sortOrder`. Imports preserve existing destination
-pins, fill only a requested free slot, report conflicts/invalid metadata, and never
-regress newer usage. Blank/absent legacy columns preserve destination preferences.
-`AddPinnedQuickViews` adds a nullable column and unique owner/slot index, without
-rebuilding existing rows; its native Down preserves the SQLite ID high-water mark.
-Production startup still requires a consistent backup and a rollback plan that
-retains any newer writes. This is not authorization to migrate a deployed server.
+## Retry-safe manual creation
 
 `POST /api/games` optionally accepts a non-empty `creationRequestId` UUID. Its
 owner-scoped unique key and canonical payload hash are stored internally with

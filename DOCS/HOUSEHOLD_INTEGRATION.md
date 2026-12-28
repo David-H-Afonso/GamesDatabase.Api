@@ -6,10 +6,10 @@ service credential or static subject-to-user mapping.
 
 ## Browser authorization
 
-Open the hash-router route:
+Open this route (the former `/#/` address still works):
 
 ```text
-/#/integrations/household/authorize
+/integrations/household/authorize
   ?client_id=household
   &redirect_uri=<exact registered callback>
   &state=<unguessable state>

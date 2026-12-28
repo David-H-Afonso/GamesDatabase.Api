@@ -36,7 +36,6 @@ internal static class CollectionPreferencesArchive
             Home = stored.HomeConfigJson == "{}" ? null : JsonSerializer.Deserialize<HomeConfigDto>(stored.HomeConfigJson, JsonOptions),
             Goty = JsonSerializer.Deserialize<Dictionary<int, int>>(stored.GotySelectionsJson, JsonOptions) ?? [],
             Playlists = await db.Playlists.Where(value => value.UserId == userId).ToDictionaryAsync(value => value.Id, value => value.Name, ct),
-            Views = await db.GameViews.Where(value => value.UserId == userId).ToDictionaryAsync(value => value.Id, value => value.Name, ct),
             Statuses = await db.GameStatuses.Where(value => value.UserId == userId).ToDictionaryAsync(value => value.Id, value => value.Name, ct),
             Platforms = await db.GamePlatforms.Where(value => value.UserId == userId).ToDictionaryAsync(value => value.Id, value => value.Name, ct),
             PlayWiths = await db.GamePlayWiths.Where(value => value.UserId == userId).ToDictionaryAsync(value => value.Id, value => value.Name, ct),
@@ -52,7 +51,7 @@ internal static class CollectionPreferencesArchive
         if (json.Length > 2_000_000) throw new ArgumentException("Collection preferences archive is too large.");
         var archive = JsonSerializer.Deserialize<Archive>(json, JsonOptions) ?? throw new ArgumentException("Missing collection preferences.");
         if (archive.Version != 1 || archive.Home is { Version: not 1 } || archive.Goty is null || archive.Games is null || archive.Playlists is null || archive.Views is null || archive.Statuses is null || archive.Platforms is null || archive.PlayedStatuses is null) throw new ArgumentException("Unsupported collection preferences archive.");
-        if (archive.Home is not null && CollectionService.ValidateRowStructure(archive.Home.Rows) is { } validation) throw new ArgumentException(validation);
+        if (archive.Home is not null && CollectionService.ValidateRowStructure(archive.Home.Rows, fromOldCopy: true) is { } validation) throw new ArgumentException(validation);
         var games = await db.Games.Where(value => value.UserId == userId).Select(value => new { value.Id, value.Name }).ToDictionaryAsync(value => value.Id, value => value.Name);
         var playlists = await db.Playlists.Where(value => value.UserId == userId).ToDictionaryAsync(value => value.Id, value => value.Name);
         var views = await db.GameViews.Where(value => value.UserId == userId).ToDictionaryAsync(value => value.Id, value => value.Name);

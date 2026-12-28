@@ -114,10 +114,10 @@ public sealed class ViewPlaylistConversionTests(GamesDatabaseApiFactory factory)
 
         var home = (await scope.ServiceProvider.GetRequiredService<ICollectionService>().GetHomeAsync(userId)).Rows;
         Assert.Equal(("playlist", (int?)existing.Id, "Mine"), (home[0].Source.Kind, home[0].Source.PlaylistId, home[0].Title));
-        Assert.Equal(("view", (int?)impossible.Id), (home[1].Source.Kind, home[1].Source.ViewId));
+        Assert.Single(home);
 
-        // The views stay, and a playlist that is deleted afterwards does not come back.
-        Assert.Equal(views.Length + 1, await db.GameViews.CountAsync(view => view.UserId == userId));
+        // Only the one without an equivalent stays stored, and a playlist that is deleted afterwards does not come back.
+        Assert.Equal(impossible.Id, (await db.GameViews.AsNoTracking().SingleAsync(view => view.UserId == userId)).Id);
         Assert.True((await playlists.DeletePlaylistAsync(lists.Single(list => list.Name == "Short").Id, userId)).Success);
         Assert.Equal(0, await ViewPlaylistConversion.RunAsync(db));
         Assert.Equal(views.Length, (await playlists.GetPlaylistsAsync(userId)).Count());

@@ -127,13 +127,14 @@ public sealed class LegacyCopyImportTests : IDisposable
     }
 
     [Fact]
-    public async Task Hidden_views_and_inactive_catalog_values_stay_that_way()
+    public async Task A_view_becomes_a_playlist_and_inactive_catalog_values_stay_that_way()
     {
         var client = await ClientAsync(factory, Owner);
 
         Assert.Equal(HttpStatusCode.OK, (await ImportAsync(client, Head + Catalog + "View,Hidden,,,,,,,,,,,False,\n")).StatusCode);
 
-        Assert.Equal(1, await CountAsync((db, id) => db.GameViews.CountAsync(view => view.UserId == id && !view.IsPublic)));
+        Assert.Equal(0, await CountAsync((db, id) => db.GameViews.CountAsync(view => view.UserId == id)));
+        Assert.Equal(1, await CountAsync((db, id) => db.Playlists.CountAsync(list => list.UserId == id && list.Name == "Hidden" && list.IsAutomatic)));
         Assert.Equal(1, await CountAsync((db, id) => db.GameStatuses.CountAsync(status => status.UserId == id && !status.IsActive)));
     }
 

@@ -179,24 +179,6 @@ public class ZipExportService : IZipExportService
             .ToList();
         await AddJsonToZip(archive, "Games Database/Settings/PlayedStatus.json", playedStatuses);
 
-        // Views
-        var views = records
-            .Where(r => r.Type == "View")
-            .Select(r => new
-            {
-                Name = r.Name,
-                Description = r.Description ?? "",
-                FiltersJson = r.FiltersJson ?? "{}",
-                SortingJson = r.SortingJson ?? "",
-                IsPublic = ParseBool(r.IsPublic),
-                CreatedBy = r.CreatedBy ?? "",
-                SortOrder = ParseInt(r.SortOrder) ?? 999,
-                PinnedSlot = ParseInt(r.ViewPinnedSlot),
-                LastUsedAt = r.ViewLastUsedAt ?? ""
-            })
-            .ToList();
-        await AddJsonToZip(archive, "Games Database/Settings/Views.json", views);
-
         var playlists = records.Where(r => r.Type == "Playlist").Select(playlist => new
         {
             Id = ParseInt(playlist.PlaylistId),

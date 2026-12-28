@@ -91,7 +91,7 @@ the signed-in account's data.
 | Area | Main routes |
 | --- | --- |
 | Users and sessions | `/api/users`, `/api/users/login`, `/api/users/refresh` |
-| Library | `/api/games`, `/api/gameviews`, `/api/playlists` |
+| Library | `/api/games`, `/api/playlists` |
 | Home and statistics | `/api/home/config`, `/api/collection/statistics` |
 | Metadata review | `/api/games/{id}/metadata/preview`, `/api/games/{id}/metadata/apply` |
 | Background autofill | `/api/metadata-autofill/jobs` |

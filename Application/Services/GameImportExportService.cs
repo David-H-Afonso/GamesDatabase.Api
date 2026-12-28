@@ -263,6 +263,7 @@ public class GameImportExportService : IGameImportExportService
         if (snapshot.Count > 0)
         {
             var restored = await AccountSnapshot.RestoreAsync(_context, userId, snapshot, CancellationToken.None);
+            await ReplaceViewsAsync(userId, restored.Warnings);
             if (transaction is not null) await transaction.CommitAsync();
             return SnapshotResponse(restored);
         }
@@ -842,6 +843,7 @@ public class GameImportExportService : IGameImportExportService
 
         // All or nothing: leaving the transaction uncommitted discards every row above.
         if (results.errors.Count > 0) throw new ImportRejectedException([.. results.errors]);
+        await ReplaceViewsAsync(userId, warnings);
         if (transaction is not null) await transaction.CommitAsync();
 
         return new
@@ -863,6 +865,14 @@ public class GameImportExportService : IGameImportExportService
             collectionPreferences = new { restored = preferencesRestored },
             errors = warnings.Count > 0 ? warnings : null
         };
+    }
+
+    /// <summary>Copies made before playlists replaced views still bring them.</summary>
+    private async Task ReplaceViewsAsync(int userId, List<string> warnings)
+    {
+        _context.ChangeTracker.Clear();
+        var (_, kept) = await ViewPlaylistConversion.ConvertAccountAsync(_context, userId);
+        warnings.AddRange(kept.Select(name => $"The saved view '{name}' has no equivalent playlist and is not shown."));
     }
 
     private static bool IsSpecialDefault(FullExportModel record) =>

@@ -88,18 +88,17 @@ public sealed class PlaytimeRoundtripTests(GamesDatabaseApiFactory factory) : IC
     }
 
     [Fact]
-    public async Task SQL_sorting_and_saved_view_numeric_filters_use_effective_long_minutes_not_raw_Steam_or_int_overflow()
+    public async Task SQL_sorting_and_numeric_filters_use_effective_long_minutes_not_raw_Steam_or_int_overflow()
     {
         var owner = await Owner(); var a = await Create(owner.Client, owner.Status, "Addition", 90, true); var b = await Create(owner.Client, owner.Status, "Replacement", 150, false); var c = await Create(owner.Client, owner.Status, "Automatic", 0, true); var huge = await Create(owner.Client, owner.Status, "Long addition", 600000, true);
         await using (var scope = factory.Services.CreateAsyncScope()) { var db = scope.ServiceProvider.GetRequiredService<GamesDbContext>(); foreach (var stored in await db.Games.Where(game => game.UserId == owner.Id).ToListAsync()) stored.SteamPlaytimeForever = stored.Id == huge.Id ? int.MaxValue : 120; await db.SaveChangesAsync(); }
         var sorted = (await owner.Client.GetFromJsonAsync<PagedResult<GameDto>>("/api/games?sortBy=steamPlaytimeForever&sortDescending=true"))!;
         Assert.Equal(new[] { huge.Id, a.Id, b.Id, c.Id }, sorted.Data.Select(game => game.Id));
+        await using var check = factory.Services.CreateAsyncScope(); var games = check.ServiceProvider.GetRequiredService<GamesDbContext>().Games;
         foreach (var op in new[] { FilterOperator.Equals, FilterOperator.GreaterThan })
         {
-            var view = await owner.Client.PostAsJsonAsync("/api/gameviews", new GameViewCreateDto { Name = "Long minutes " + op, Configuration = new ViewConfiguration { FilterGroups = [new() { Filters = [new() { Field = FilterField.SteamPlaytimeForever, Operator = op, Value = op == FilterOperator.Equals ? 2148083647L : 2147483647L }] }] } }); view.EnsureSuccessStatusCode();
-            var id = (await view.Content.ReadFromJsonAsync<GameViewDto>())!.Id;
-            var filtered = await owner.Client.GetAsync($"/api/games?viewId={id}"); Assert.True(filtered.StatusCode == HttpStatusCode.OK, await filtered.Content.ReadAsStringAsync());
-            Assert.Equal(huge.Id, Assert.Single((await filtered.Content.ReadFromJsonAsync<PagedResult<GameDto>>())!.Data).Id);
+            var rule = new ViewConfiguration { FilterGroups = [new() { Filters = [new() { Field = FilterField.SteamPlaytimeForever, Operator = op, Value = op == FilterOperator.Equals ? 2148083647L : 2147483647L }] }] };
+            Assert.Equal(huge.Id, Assert.Single(await new GamesDatabase.Api.Application.Services.ViewFilterService().ApplyFilters(games.AsNoTracking(), rule, owner.Id).ToListAsync()).Id);
         }
     }
 }

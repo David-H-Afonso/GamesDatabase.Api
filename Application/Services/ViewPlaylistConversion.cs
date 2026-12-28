@@ -8,9 +8,9 @@ using Microsoft.EntityFrameworkCore;
 namespace GamesDatabase.Api.Application.Services;
 
 /// <summary>
-/// Playlists replace saved views. Each view becomes one automatic playlist, once, and the Home rows that
-/// showed the view show the playlist. The views themselves stay untouched. A view whose filters a playlist
-/// cannot express exactly is left alone and logged.
+/// Playlists replaced saved views. A view can still arrive inside an old copy: it becomes one automatic
+/// playlist, the Home rows that showed it show the playlist, and the view goes away. One whose filters a
+/// playlist cannot express exactly stays stored, so that nothing is lost, and is reported by name.
 /// </summary>
 public static class ViewPlaylistConversion
 {
@@ -19,10 +19,16 @@ public static class ViewPlaylistConversion
     public static async Task<int> RunAsync(GamesDbContext db, ILogger? logger = null, CancellationToken ct = default)
     {
         var converted = 0;
-        var owners = await db.GameViews.Where(view => view.PlaylistCreatedAt == null).Select(view => view.UserId).Distinct().ToListAsync(ct);
+        var owners = await db.GameViews.Select(view => view.UserId)
+            .Union(db.CollectionPreferences.Where(value => value.HomeConfigJson.Contains("\"view\"")).Select(value => value.UserId)).ToListAsync(ct);
         foreach (var owner in owners)
         {
-            try { converted += await ConvertAccountAsync(db, owner, logger, ct); }
+            try
+            {
+                var outcome = await ConvertAccountAsync(db, owner, ct);
+                converted += outcome.Converted;
+                if (outcome.Kept.Count > 0) logger?.LogWarning("{Count} views of user {UserId} use filters that a playlist cannot express; they stay stored.", outcome.Kept.Count, owner);
+            }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
                 // One account's views must not keep the application, or the other accounts, from starting.
@@ -33,18 +39,20 @@ public static class ViewPlaylistConversion
         return converted;
     }
 
-    private static async Task<int> ConvertAccountAsync(GamesDbContext db, int userId, ILogger? logger, CancellationToken ct)
+    /// <summary>Joins the transaction in progress, if there is one, so that a rejected import leaves nothing behind.</summary>
+    public static async Task<(int Converted, List<string> Kept)> ConvertAccountAsync(GamesDbContext db, int userId, CancellationToken ct = default)
     {
-        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        await using var transaction = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(ct) : null;
         var views = await db.GameViews.Where(view => view.UserId == userId && view.PlaylistCreatedAt == null).OrderBy(view => view.SortOrder).ThenBy(view => view.Id).ToListAsync(ct);
         var playlists = await db.Playlists.Where(list => list.UserId == userId).ToListAsync(ct);
         var statusIds = await db.GameStatuses.Where(status => status.UserId == userId).OrderBy(status => status.SortOrder).ThenBy(status => status.Id).Select(status => status.Id).ToListAsync(ct);
         var replacements = new Dictionary<int, Playlist>();
+        var kept = new List<string>();
         foreach (var view in views)
         {
             if (ToRules(view, statusIds) is not { } rules)
             {
-                logger?.LogWarning("View {ViewId} uses filters that a playlist cannot express; it stays as a view.", view.Id);
+                kept.Add(view.Name);
                 continue;
             }
             var playlist = playlists.FirstOrDefault(list => SameGames(list, rules));
@@ -70,22 +78,19 @@ public static class ViewPlaylistConversion
         }
         await db.SaveChangesAsync(ct);
         await ReplaceHomeRowsAsync(db, userId, replacements, ct);
-        await transaction.CommitAsync(ct);
-        return replacements.Count;
+        await db.GameViews.Where(view => view.UserId == userId && view.PlaylistCreatedAt != null).ExecuteDeleteAsync(ct);
+        if (transaction is not null) await transaction.CommitAsync(ct);
+        return (replacements.Count, kept);
     }
 
     private static async Task ReplaceHomeRowsAsync(GamesDbContext db, int userId, Dictionary<int, Playlist> replacements, CancellationToken ct)
     {
         var stored = await db.CollectionPreferences.SingleOrDefaultAsync(value => value.UserId == userId, ct);
         if (stored is null || stored.HomeConfigJson == "{}" || JsonSerializer.Deserialize<HomeConfigDto>(stored.HomeConfigJson, HomeJson) is not { } home) return;
-        var changed = false;
+        if (!home.Rows.Any(row => row.Source.Kind == "view")) return;
         foreach (var row in home.Rows.Where(row => row.Source.Kind == "view"))
-        {
-            if (!replacements.TryGetValue(row.Source.ViewId ?? 0, out var playlist)) continue;
-            row.Source = new() { Kind = "playlist", PlaylistId = playlist.Id };
-            changed = true;
-        }
-        if (!changed) return;
+            if (replacements.TryGetValue(row.Source.ViewId ?? 0, out var playlist)) row.Source = new() { Kind = "playlist", PlaylistId = playlist.Id };
+        home.Rows.RemoveAll(row => row.Source.Kind == "view");
         stored.HomeConfigJson = JsonSerializer.Serialize(new HomeConfigDto { Version = home.Version, Rows = home.Rows }, HomeJson);
         stored.Revision++;
         stored.UpdatedAt = DateTime.UtcNow;

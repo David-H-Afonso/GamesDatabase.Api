@@ -87,22 +87,21 @@ public sealed class CollectionService(GamesDbContext context, IGameService gameS
             // A deleted source may remain in an existing row; it still cannot resolve.
             // Never allow adding it to a new row or replacing a row's source with it.
             var changedRows = rows!.Where(row => !(previouslySaved?.Any(old => old?.Source is { } source && old.Id == row.Id &&
-                source.Kind == row.Source.Kind && source.PlaylistId == row.Source.PlaylistId && source.ViewId == row.Source.ViewId) ?? false)).ToList();
+                source.Kind == row.Source.Kind && source.PlaylistId == row.Source.PlaylistId) ?? false)).ToList();
             var listIds = changedRows.Where(row => row.Source.Kind == "playlist").Select(row => row.Source.PlaylistId!.Value).Distinct().ToList();
-            var viewIds = changedRows.Where(row => row.Source.Kind == "view").Select(row => row.Source.ViewId!.Value).Distinct().ToList();
-            if (await context.Playlists.CountAsync(value => value.UserId == userId && listIds.Contains(value.Id)) != listIds.Count || await context.GameViews.CountAsync(value => value.UserId == userId && viewIds.Contains(value.Id)) != viewIds.Count) return "One or more sources are no longer available.";
+            if (await context.Playlists.CountAsync(value => value.UserId == userId && listIds.Contains(value.Id)) != listIds.Count) return "One or more sources are no longer available.";
         }
         return null;
     }
 
-    internal static string? ValidateRowStructure(List<HomeRowDto>? rows)
+    internal static string? ValidateRowStructure(List<HomeRowDto>? rows, bool fromOldCopy = false)
     {
         if (rows is null || rows.Count > 20 || rows.Any(row => row is null)) return "Home supports at most 20 rows.";
         if (rows.Select(row => row.Id).Distinct(StringComparer.Ordinal).Count() != rows.Count) return "Row IDs must be unique.";
         foreach (var row in rows)
         {
             if (string.IsNullOrWhiteSpace(row.Id) || !Regex.IsMatch(row.Id, "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$") || row.Title?.Length > 120 || row.PreviewCount is < 1 or > 24 || row.Presentation is not ("cards" or "covers" or "row")) return "Invalid Home row settings.";
-            if (row.Source is null || row.Source.Kind is not ("playingNow" or "playlist" or "view" or "filter" or "summary" or "recommendations")) return "Unsupported Home source.";
+            if (row.Source is null || row.Source.Kind is not ("playingNow" or "playlist" or "filter" or "summary" or "recommendations") && !(fromOldCopy && row.Source.Kind == "view")) return "Unsupported Home source.";
             if (row.Source.Kind == "playlist" && row.Source.PlaylistId is not > 0 || row.Source.Kind == "view" && row.Source.ViewId is not > 0) return "A source ID is required.";
             if (row.Source.Kind == "filter" && (row.Source.Rules is null || PlaylistService.ValidateRules(row.Source.Rules) is not null)) return "Invalid row filters.";
             if (row.Source.Kind == "recommendations" && GameDiscoveryService.ValidateFilterStructure(row.Source.Recommendations) is { } error) return error;
@@ -125,13 +124,6 @@ public sealed class CollectionService(GamesDbContext context, IGameService gameS
                     result.SourceName = list.Value.Name;
                     result.TotalMatches = list.Value.Total;
                     result.Items = list.Value.Games;
-                    break;
-                case "view":
-                    var view = await context.GameViews.AsNoTracking().SingleOrDefaultAsync(value => value.UserId == userId && value.Id == row.Source.ViewId);
-                    if (view is null) { result.State = "unavailable"; result.ErrorCode = "sourceUnavailable"; break; }
-                    var viewed = await gameService.GetGamesAsync(new() { ViewId = view.Id, PageSize = row.PreviewCount }, userId);
-                    if (!viewed.Success) { result.State = "error"; result.ErrorCode = "sourceUnavailable"; break; }
-                    result.SourceName = view.Name; result.TotalMatches = viewed.Data!.TotalCount; result.Items = viewed.Data.Data.ToList();
                     break;
                 case "filter":
                     var preview = await playlists.PreviewAsync(new() { Rules = row.Source.Rules!, PreviewCount = row.PreviewCount }, userId);
@@ -185,11 +177,6 @@ public sealed class CollectionService(GamesDbContext context, IGameService gameS
             if (list is null) return null;
             var games = list.Items.OrderBy(item => item.Position).Select(item => item.Game).Where(game => NameSearchMatching.Matches(game.Name, phrase, ignorePunctuation: true)).ToList();
             return new() { Data = games.Skip((page - 1) * pageSize).Take(pageSize), TotalCount = games.Count, Page = page, PageSize = pageSize };
-        }
-        if (row.Source.Kind == "view")
-        {
-            var result = await gameService.GetGamesAsync(new() { ViewId = row.Source.ViewId, Page = page, PageSize = pageSize }, userId);
-            return result.Success ? result.Data : null;
         }
         if (row.Source.Kind == "playingNow")
         {

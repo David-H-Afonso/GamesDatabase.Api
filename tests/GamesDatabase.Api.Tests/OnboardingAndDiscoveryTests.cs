@@ -119,7 +119,7 @@ public sealed class OnboardingAndDiscoveryTests(GamesDatabaseApiFactory factory)
     public async Task Samples_need_confirmation_are_idempotent_and_never_link_Steam_or_overwrite_a_matching_title()
     {
         var owner = await CreateOwner(); Assert.Equal(HttpStatusCode.BadRequest, (await owner.Client.PostAsJsonAsync("/api/onboarding/samples", new { confirm = false })).StatusCode);
-        var state = await Samples(owner); Assert.Equal(6, state.SampleGames.Count); Assert.Equal(1, state.SamplePlaylists); Assert.All(state.SampleGames, game => { Assert.True(game.IsSample); Assert.Null(game.SteamAppId); Assert.Equal(game.CreatedAt, game.UpdatedAt); });
+        var state = await Samples(owner); Assert.Equal(6, state.SampleGames.Count); Assert.Equal(4, state.SamplePlaylists); Assert.All(state.SampleGames, game => { Assert.True(game.IsSample); Assert.Null(game.SteamAppId); Assert.Equal(game.CreatedAt, game.UpdatedAt); });
         var retry = await owner.Client.PostAsJsonAsync("/api/onboarding/samples", new { revision = state.Revision, confirm = true }); retry.EnsureSuccessStatusCode();
         Assert.Equal(state.SampleGames.Select(game => game.Id), (await retry.Content.ReadFromJsonAsync<OnboardingStateDto>())!.SampleGames.Select(game => game.Id));
         Assert.Equal("My original note", (await owner.Client.GetFromJsonAsync<GameDto>($"/api/games/{owner.Original}"))!.Comment);

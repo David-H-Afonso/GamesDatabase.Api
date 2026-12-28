@@ -287,7 +287,6 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IAuthService, AuthService>();
         services.AddScoped<IGameService, GameService>();
         services.AddScoped<ICatalogService, CatalogService>();
-        services.AddScoped<IGameViewService, GameViewService>();
         services.AddScoped<IPlaylistService, PlaylistService>();
         services.AddScoped<ICollectionService, CollectionService>();
         services.AddScoped<IGameDiscoveryService, GameDiscoveryService>();
@@ -362,6 +361,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IZipExportService, ZipExportService>();
         services.AddExportMediaDownloads(configuration);
         services.AddScoped<INetworkSyncService, NetworkSyncService>();
+        services.AddScoped<StorageReviewService>();
         services.AddSingleton<NetworkSyncJobService>();
         services.AddHostedService(provider => provider.GetRequiredService<NetworkSyncJobService>());
         services.AddScoped<IGameHistoryService, GameHistoryService>();

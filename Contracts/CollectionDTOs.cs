@@ -4,6 +4,8 @@ public sealed class HomeSourceDto
 {
     public string Kind { get; set; } = "playlist";
     public int? PlaylistId { get; set; }
+    /// <summary>Only in copies made when Home could still show a saved view; the import turns it into its playlist.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public int? ViewId { get; set; }
     public PlaylistRulesDto? Rules { get; set; }
     public RecommendationFiltersDto? Recommendations { get; set; }

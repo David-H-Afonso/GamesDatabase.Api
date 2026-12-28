@@ -68,25 +68,6 @@ public sealed class LibraryReviewContractsTests(GamesDatabaseApiFactory factory)
     }
 
     [Fact]
-    public async Task A_foreign_view_configuration_cannot_be_changed_and_recent_usage_does_not_change_config_or_shuffle_shortcuts()
-    {
-        var owner = await Owner(); var other = await Owner(); int[] ids;
-        await using (var scope = factory.Services.CreateAsyncScope()) { var db = scope.ServiceProvider.GetRequiredService<GamesDbContext>(); var views = Enumerable.Range(1, 4).Select(index => new GameView { UserId = owner.Id, Name = "View " + index, FiltersJson = "[]", SortOrder = index }).ToList(); db.GameViews.AddRange(views); await db.SaveChangesAsync(); ids = views.Select(view => view.Id).ToArray(); }
-        Assert.Equal(HttpStatusCode.NotFound, (await other.Client.PutAsJsonAsync($"/api/gameviews/{ids[0]}/configuration", Array.Empty<object>())).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await other.Client.PostAsJsonAsync($"/api/gameviews/{ids[0]}/use", new { })).StatusCode);
-        await using (var scope = factory.Services.CreateAsyncScope()) await scope.ServiceProvider.GetRequiredService<GamesDbContext>().GameViews.Where(view => view.UserId == owner.Id).ExecuteUpdateAsync(setters => setters.SetProperty(view => view.ModifiedSinceExport, false));
-        var before = (await owner.Client.GetFromJsonAsync<GameViewDto>($"/api/gameviews/{ids[2]}"))!;
-        (await owner.Client.PostAsJsonAsync($"/api/gameviews/{ids[2]}/use", new { })).EnsureSuccessStatusCode();
-        var recent = (await owner.Client.GetFromJsonAsync<GameViewDto>($"/api/gameviews/{ids[2]}"))!; Assert.NotNull(recent.LastUsedAt); Assert.Equal(before.UpdatedAt, recent.UpdatedAt); Assert.Equal(before.SortOrder, recent.SortOrder);
-        Assert.Equal(DateTimeKind.Utc, recent.LastUsedAt.Value.Kind); // SQLite must not turn persisted UTC into browser-local time.
-        (await owner.Client.PostAsJsonAsync($"/api/gameviews/{ids[0]}/use", new { })).EnsureSuccessStatusCode(); Assert.NotNull((await owner.Client.GetFromJsonAsync<GameViewDto>($"/api/gameviews/{ids[0]}"))!.LastUsedAt);
-        var summaries = (await owner.Client.PostAsJsonAsync($"/api/gameviews/{ids[2]}/use", new { })); summaries.EnsureSuccessStatusCode();
-        Assert.Equal(ids, (await summaries.Content.ReadFromJsonAsync<List<GameViewSummaryDto>>())!.Select(view => view.Id));
-        Assert.True((await owner.Client.GetFromJsonAsync<GameViewDto>($"/api/gameviews/{ids[2]}"))!.LastUsedAt >= recent.LastUsedAt);
-        await using var after = factory.Services.CreateAsyncScope(); Assert.All(await after.ServiceProvider.GetRequiredService<GamesDbContext>().GameViews.Where(view => view.UserId == owner.Id).ToListAsync(), view => { Assert.Equal("[]", view.FiltersJson); Assert.False(view.ModifiedSinceExport); });
-    }
-
-    [Fact]
     public async Task Displayed_random_uses_exact_owned_ids_and_rejects_foreign_or_deleted_ids_without_fallback()
     {
         var owner = await Owner(); var other = await Owner(); var own = await owner.Client.PostAsJsonAsync("/api/games", new { name = "Shown", statusId = owner.Status }); own.EnsureSuccessStatusCode(); var id = (await own.Content.ReadFromJsonAsync<GameDto>())!.Id;

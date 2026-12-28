@@ -23,4 +23,9 @@ public class FailedImageInfo
 {
     public string GameName { get; set; } = string.Empty;
     public List<string> ImageTypes { get; set; } = new();
+    /// <summary>"game" or "playlist".</summary>
+    public string Kind { get; set; } = "game";
+    public int? Id { get; set; }
+    /// <summary>"missing": our own address without a file. "download": the site did not give the image.</summary>
+    public string Reason { get; set; } = "download";
 }

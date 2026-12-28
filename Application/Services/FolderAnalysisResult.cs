@@ -15,6 +15,10 @@ public class FolderAnalysisResult
     public List<OrphanFolder> PlaylistOrphanFolders { get; set; } = new();
     /// <summary>Database duplicate detection results, always populated regardless of filesystem availability.</summary>
     public DatabaseDuplicatesResult DatabaseDuplicates { get; set; } = new();
+    /// <summary>Folders that need a decision, with what is inside and what uses them.</summary>
+    public List<GamesDatabase.Api.Contracts.FolderReviewDto> FolderReviews { get; set; } = new();
+    /// <summary>False when this installation has no image storage: only repeated games can be reviewed.</summary>
+    public bool StorageAvailable { get; set; } = true;
 }
 
 public class PotentialDuplicate
@@ -114,11 +118,7 @@ public class DatabaseDuplicateEntry
     public bool ModifiedSinceExport { get; set; }
 }
 
-public class DeleteOrphanFolderRequest
-{
-    public string FolderName { get; set; } = string.Empty;
-    public string EntityType { get; set; } = "Game";
-}
+
 
 public class DismissDuplicateGamesRequest
 {
