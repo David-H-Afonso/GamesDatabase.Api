@@ -33,6 +33,14 @@ public class GamesDbContext : DbContext
         return base.SaveChangesAsync(cancellationToken);
     }
 
+    // What a Steam sync writes on every run. Copies still need it, but "last modified" must not move.
+    private static readonly HashSet<string> SteamSyncProperties =
+    [
+        nameof(Game.SteamPlaytimeForever), nameof(Game.SteamPlaytime2Weeks), nameof(Game.SteamLastSynced),
+        nameof(Game.SteamCompletionPreserved), nameof(Game.SteamAchievementsSource), nameof(Game.SteamAchievementsSyncedAt),
+        nameof(Game.SteamAchievementsLastError), nameof(Game.SteamAchievementSchemaVersion), nameof(Game.SteamAchievementSchemaHash)
+    ];
+
     private void UpdateTimestamps()
     {
         if (PreserveStoredValues) return;
@@ -80,7 +88,8 @@ public class GamesDbContext : DbContext
 
                     if (modifiedProperties.Any())
                     {
-                        game.UpdatedAt = DateTime.UtcNow;
+                        // Focus and the Steam tab sync by themselves: that is not the person editing the game.
+                        if (modifiedProperties.Any(p => !SteamSyncProperties.Contains(p.Metadata.Name))) game.UpdatedAt = DateTime.UtcNow;
                         game.ModifiedSinceExport = true;
                     }
 

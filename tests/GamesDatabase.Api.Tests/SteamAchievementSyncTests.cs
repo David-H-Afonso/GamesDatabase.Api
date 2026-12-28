@@ -15,6 +15,30 @@ namespace GamesDatabase.Api.Tests;
 public sealed class SteamAchievementSyncTests
 {
     [Fact]
+    public async Task Steam_bookkeeping_does_not_count_as_an_edit_but_is_still_exported()
+    {
+        await using var db = await TestDatabase.CreateAsync();
+        db.Game.ModifiedSinceExport = false;
+        await db.Context.SaveChangesAsync();
+        var edited = db.Game.UpdatedAt;
+
+        db.Game.SteamPlaytimeForever = 1234;
+        db.Game.SteamPlaytime2Weeks = 56;
+        db.Game.SteamLastSynced = DateTime.UtcNow;
+        await db.SyncAsync(SteamAchievementFixtures.Snapshot([2], [2], 0));
+        await db.Context.SaveChangesAsync();
+
+        Assert.NotNull(db.Game.SteamAchievementsSyncedAt);
+        Assert.Equal(edited, db.Game.UpdatedAt);
+        Assert.True(db.Game.ModifiedSinceExport);
+
+        db.Game.SteamLastSynced = DateTime.UtcNow;
+        db.Game.Comment = "Edited by hand";
+        await db.Context.SaveChangesAsync();
+        Assert.True(db.Game.UpdatedAt > edited);
+    }
+
+    [Fact]
     public async Task Legacy_100_percent_survives_new_locked_dlc_without_claiming_current_100_percent()
     {
         await using var db = await TestDatabase.CreateAsync();
