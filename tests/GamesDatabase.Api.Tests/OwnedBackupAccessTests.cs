@@ -237,6 +237,20 @@ public sealed class OwnedBackupAccessTests(GamesDatabaseApiFactory factory) : IC
     }
 
     [Fact]
+    public async Task Apps_that_preview_links_can_ask_for_the_shared_picture_before_downloading_it()
+    {
+        using var fixture = Host(); using var visitor = fixture.Host.CreateClient();
+        using var bitmap = new SKBitmap(120, 63); bitmap.Erase(SKColors.CadetBlue);
+        using var image = SKImage.FromBitmap(bitmap); using var data = image.Encode(SKEncodedImageFormat.Jpeg, 90); var bytes = data.ToArray();
+        await File.WriteAllBytesAsync(Path.Combine(fixture.Root, "share-card.jpg"), bytes);
+        using var head = await visitor.SendAsync(new HttpRequestMessage(HttpMethod.Head, "/game-images/share-card.jpg?original=true"));
+        Assert.Equal(HttpStatusCode.OK, head.StatusCode);
+        Assert.Equal("image/jpeg", head.Content.Headers.ContentType?.MediaType);
+        Assert.Equal(bytes.Length, head.Content.Headers.ContentLength);
+        Assert.Equal(bytes, await visitor.GetByteArrayAsync("/game-images/share-card.jpg?original=true"));
+    }
+
+    [Fact]
     public async Task Spare_folders_are_told_from_the_ones_in_use_and_only_the_spare_ones_can_be_deleted()
     {
         using var fixture = Host(); var owner = await Seed(fixture, "Spare");

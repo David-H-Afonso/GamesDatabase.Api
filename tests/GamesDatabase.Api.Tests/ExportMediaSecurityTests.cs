@@ -202,6 +202,40 @@ public sealed class ExportMediaSecurityTests(GamesDatabaseApiFactory factory) : 
         Assert.InRange(started.Elapsed.TotalSeconds, 8, 30);
     }
 
+    [Fact]
+    public async Task A_copy_to_the_storage_goes_on_after_the_limits_of_a_zip_are_spent()
+    {
+        var handler = new Outbound(_ => Image());
+        using var http = Client(handler, new ExportMediaOptions());
+        var downloader = new ExportMediaDownloader(new Clients(http), Options.Create(new ExportMediaOptions()), NullLogger<ExportMediaDownloader>.Instance);
+        var archive = ExportMediaBudget.ForArchive(); var storage = ExportMediaBudget.ForStorage();
+        foreach (var budget in new[] { archive, storage })
+            for (var chunk = 0; chunk < 9; chunk++) budget.TryConsume(16 * 1024 * 1024);
+        Assert.Null(await downloader.DownloadAsync(PublicImage, CancellationToken.None, archive));
+        Assert.Empty(handler.Requests);
+        Assert.NotNull(await downloader.DownloadAsync(PublicImage, CancellationToken.None, storage));
+        Assert.InRange(storage.Remaining.TotalMinutes, 50, 60);
+    }
+
+    [Fact]
+    public async Task Nothing_else_is_requested_once_the_sites_stop_answering()
+    {
+        var answers = true;
+        var handler = new Outbound(_ => answers ? Image() : throw new HttpRequestException("offline fixture"));
+        using var http = Client(handler, new ExportMediaOptions());
+        var downloader = new ExportMediaDownloader(new Clients(http), Options.Create(new ExportMediaOptions()), NullLogger<ExportMediaDownloader>.Instance);
+        var budget = new ExportMediaBudget(TimeSpan.FromHours(1), long.MaxValue, TimeSpan.FromSeconds(30));
+        budget.Unanswered(TimeSpan.FromSeconds(29));
+        Assert.NotNull(await downloader.DownloadAsync(PublicImage, CancellationToken.None, budget));
+        budget.Unanswered(TimeSpan.FromSeconds(29));
+        Assert.False(budget.IsSpent); // The answer in between started the count again.
+        answers = false;
+        budget.Unanswered(TimeSpan.FromSeconds(1));
+        Assert.True(budget.IsSpent);
+        Assert.Null(await downloader.DownloadAsync(PublicImage, CancellationToken.None, budget));
+        Assert.Single(handler.Requests);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

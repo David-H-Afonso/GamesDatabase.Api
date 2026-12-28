@@ -20,6 +20,7 @@ public class NetworkSyncService : INetworkSyncService
     private readonly ExportMediaDownloader _mediaDownloader;
     private readonly FullExportBuilder _exporter;
     private CancellationToken _cancellation;
+    private ExportMediaBudget _budget = ExportMediaBudget.ForStorage();
     private readonly NetworkSyncOptions _syncOptions;
     private readonly GamesDbContext _context;
     private readonly ILogger<NetworkSyncService> _logger;
@@ -54,6 +55,7 @@ public class NetworkSyncService : INetworkSyncService
         var gate = GateFor(userId);
         if (!await gate.WaitAsync(0)) return new() { Success = false, ErrorMessage = "syncAlreadyRunning" };
         _cancellation = cancellationToken;
+        _budget = ExportMediaBudget.ForStorage();
         try { return await SyncOwnedToNetworkAsync(userId, fullSync, progress, cancellationToken); }
         finally { gate.Release(); }
     }
@@ -856,7 +858,7 @@ public class NetworkSyncService : INetworkSyncService
 
             var currentFailedRetries = failedImageRetries.ToList();
 
-            for (int pass = 1; pass <= maxRetryPasses && currentFailedRetries.Count > 0; pass++)
+            for (int pass = 1; pass <= maxRetryPasses && currentFailedRetries.Count > 0 && !_budget.IsSpent; pass++)
             {
                 _logger.LogInformation("Retry pass {Pass}/{MaxPasses} - Attempting {Count} failed images...",
                     pass, maxRetryPasses, currentFailedRetries.Count);
@@ -865,6 +867,7 @@ public class NetworkSyncService : INetworkSyncService
 
                 foreach (var (game, gameId, gamePath, imageType, url, cache) in currentFailedRetries)
                 {
+                    if (_budget.IsSpent) break;
                     _logger.LogInformation("Retrying {ImageType} for '{Name}' (pass {Pass})", imageType, game.Name, pass);
                     result.ImagesRetried++;
 
@@ -1104,7 +1107,7 @@ public class NetworkSyncService : INetworkSyncService
 
         // The same verified, credential-free egress policy used by ZIP exports
         // now protects every account's explicit network backup as well.
-        var verified = await _mediaDownloader.DownloadAsync(url, _cancellation);
+        var verified = await _mediaDownloader.DownloadAsync(url, _cancellation, _budget);
         return verified?.Bytes;
     }
 

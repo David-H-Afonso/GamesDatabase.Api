@@ -38,10 +38,12 @@ public class ImageProxyController : ControllerBase
     }
 
     [HttpGet("{**imagePath}")]
+    [HttpHead("{**imagePath}")]
     public async Task<IActionResult> GetOptimizedImage(
         string imagePath,
         [FromQuery] int w = 0,
         [FromQuery] int h = 0,
+        [FromQuery] bool original = false,
         CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
@@ -72,6 +74,13 @@ public class ImageProxyController : ControllerBase
 
         w = w > 0 ? Math.Clamp(w, 1, 2560) : 0;
         h = h > 0 ? Math.Clamp(h, 1, 2560) : 0;
+
+        // Apps that preview a shared link may not read WebP: they get the file as it is.
+        if (original)
+        {
+            Response.Headers.CacheControl = "no-cache";
+            return PhysicalFile(requestedFull, GetMimeType(requestedFull));
+        }
 
         // ETag is derived from the source file's modification time, size and requested
         // dimensions AND encoder version, so a quality/codec change cannot return a

@@ -10,18 +10,17 @@ namespace GamesDatabase.Api.Application.Services;
 public sealed class ExportMediaDownloader(IHttpClientFactory factory, IOptions<ExportMediaOptions> options, ILogger<ExportMediaDownloader> logger)
 {
     public const int MaximumImageBytes = 16 * 1024 * 1024;
-    public const long MaximumExportMediaBytes = 128L * 1024 * 1024;
     private readonly HttpClient client = factory.CreateClient(ExportMediaHttpClient.Name);
     private readonly ExportMediaDestinationPolicy policy = new(options.Value);
-    private readonly Stopwatch elapsed = Stopwatch.StartNew();
-    private long consumedBytes;
+    private readonly ExportMediaBudget archive = ExportMediaBudget.ForArchive();
 
-    public async Task<VerifiedImageContent?> DownloadAsync(string url, CancellationToken cancellationToken)
+    public async Task<VerifiedImageContent?> DownloadAsync(string url, CancellationToken cancellationToken, ExportMediaBudget? budget = null)
     {
-        if (elapsed.Elapsed >= TimeSpan.FromMinutes(2) || consumedBytes >= MaximumExportMediaBytes
-            || !Uri.TryCreate(url, UriKind.Absolute, out var current)) return null;
+        budget ??= archive;
+        if (budget.IsSpent || !Uri.TryCreate(url, UriKind.Absolute, out var current)) return null;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(TimeSpan.FromSeconds(Math.Min(10, Math.Max(0.001, 120 - elapsed.Elapsed.TotalSeconds))));
+        deadline.CancelAfter(TimeSpan.FromSeconds(Math.Min(10, Math.Max(0.001, budget.Remaining.TotalSeconds))));
+        var waiting = Stopwatch.StartNew();
         try
         {
             for (var redirects = 0; redirects <= 3; redirects++)
@@ -33,6 +32,7 @@ public sealed class ExportMediaDownloader(IHttpClientFactory factory, IOptions<E
                     VersionPolicy = HttpVersionPolicy.RequestVersionExact
                 };
                 using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+                budget.Answered();
                 if (response.StatusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Found or HttpStatusCode.SeeOther or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect)
                 {
                     var location = response.Headers.Location;
@@ -50,8 +50,7 @@ public sealed class ExportMediaDownloader(IHttpClientFactory factory, IOptions<E
                 int read;
                 while ((read = await source.ReadAsync(buffer, deadline.Token)) != 0)
                 {
-                    consumedBytes += read;
-                    if (output.Length + read > MaximumImageBytes || consumedBytes > MaximumExportMediaBytes) return null;
+                    if (!budget.TryConsume(read) || output.Length + read > MaximumImageBytes) return null;
                     await output.WriteAsync(buffer.AsMemory(0, read), deadline.Token);
                 }
                 deadline.Token.ThrowIfCancellationRequested();
@@ -61,6 +60,7 @@ public sealed class ExportMediaDownloader(IHttpClientFactory factory, IOptions<E
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception exception) when (exception is HttpRequestException or IOException or OperationCanceledException or ArgumentException)
         {
+            budget.Unanswered(waiting.Elapsed);
             // URL queries and exception text can contain signed URLs/credentials. Do
             // not include either in export diagnostics.
             logger.LogWarning("An export artwork download was rejected, unavailable or exceeded its limits.");

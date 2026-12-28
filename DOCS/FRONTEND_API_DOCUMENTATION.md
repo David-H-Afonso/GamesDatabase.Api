@@ -921,7 +921,10 @@ From the server, without signing in as anyone, the same two actions of Administr
 docker exec -w /app gamesdatabase-api dotnet GamesDatabase.Api.dll copy-images https://your-host 2 3
 ```
 
-An account whose copy fails keeps its addresses.
+An account whose copy fails keeps its addresses. A copy downloads for up to an hour and stops earlier only
+when no site has answered for two minutes. ZIP exports keep their own limits of two minutes and 128 MB.
+
+`GET /game-images/{path}` answers with WebP; `?original=true` returns the file as it is, for apps that preview links.
 
 #### Legacy Data Import
 

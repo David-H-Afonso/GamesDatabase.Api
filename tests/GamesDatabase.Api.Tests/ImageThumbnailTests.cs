@@ -67,6 +67,19 @@ public sealed class ImageThumbnailTests : IDisposable
         Assert.IsType<BadRequestObjectResult>(await Controller().GetOptimizedImage(path, 80));
 
     [Fact]
+    public async Task The_picture_of_a_shared_link_is_served_in_its_own_format()
+    {
+        Directory.CreateDirectory(root);
+        var file = Path.Combine(root, "share-card.png");
+        await File.WriteAllBytesAsync(file, Png(80, 40));
+        Assert.Equal("image/webp", Assert.IsType<FileStreamResult>(await Controller().GetOptimizedImage("share-card.png")).ContentType);
+        var response = Assert.IsType<PhysicalFileResult>(await Controller().GetOptimizedImage("share-card.png", original: true));
+        Assert.Equal(file, response.FileName);
+        Assert.Equal("image/png", response.ContentType);
+        Assert.IsType<BadRequestObjectResult>(await Controller().GetOptimizedImage("../share-card.png", original: true));
+    }
+
+    [Fact]
     public async Task Animated_gif_remains_original_instead_of_silently_losing_frames()
     {
         byte[] header = [71, 73, 70, 56, 57, 97, 1, 0, 1, 0, 128, 0, 0, 0, 0, 0, 255, 255, 255];
