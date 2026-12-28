@@ -1,17 +1,16 @@
 namespace GamesDatabase.Api.Contracts;
 
-/// <summary>Folders on disk that belong together, or one that nothing uses.</summary>
-public sealed record FolderReviewDto(string EntityType, string Name, int? OwnerId, List<ReviewedFolderDto> Folders);
+/// <summary>Folders left over from one game or playlist, or from something that is no longer in the library.</summary>
+/// <param name="Current">What the game or playlist shows now, to compare. Empty without an owner.</param>
+public sealed record FolderReviewDto(string EntityType, string Name, int? OwnerId, List<ReviewedImageDto> Current, List<ReviewedFolderDto> Folders);
 
-/// <param name="SavesHere">The next copy of the game or playlist is written in this folder.</param>
-/// <param name="ShowsImages">A stored image address points inside this folder.</param>
+/// <param name="Repeated">Everything inside is also in the folder in use: deleting this one loses nothing.</param>
+/// <param name="CanUse">Its pictures can replace the current ones, which are saved and would not be lost.</param>
 /// <param name="SavedName">The name written in the folder when it was last saved.</param>
-public sealed record ReviewedFolderDto(string FolderName, bool SavesHere, bool ShowsImages, List<ReviewedImageDto> Images,
-    long SizeBytes, int FileCount, DateTime? ModifiedAt, string? SavedName)
-{
-    public bool InUse => SavesHere || ShowsImages;
-}
+public sealed record ReviewedFolderDto(string FolderName, bool Repeated, bool CanUse, List<ReviewedImageDto> Images,
+    long SizeBytes, int FileCount, DateTime? ModifiedAt, string? SavedName);
 
-public sealed record ReviewedImageDto(string Type, string Url, long SizeBytes);
+/// <param name="Same">Identical to the current one of the same type.</param>
+public sealed record ReviewedImageDto(string Type, string Url, bool Same);
 
 public sealed record StorageFolderRequest(string FolderName, string EntityType = "Game");

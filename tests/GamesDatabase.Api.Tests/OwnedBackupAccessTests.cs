@@ -251,60 +251,84 @@ public sealed class OwnedBackupAccessTests(GamesDatabaseApiFactory factory) : IC
     }
 
     [Fact]
-    public async Task Spare_folders_are_told_from_the_ones_in_use_and_only_the_spare_ones_can_be_deleted()
+    public async Task Left_over_folders_are_compared_with_the_one_in_use_before_deleting_or_using_them()
     {
         using var fixture = Host(); var owner = await Seed(fixture, "Spare");
         var root = Path.Combine(fixture.Root, owner.Id.ToString(), "Games");
         byte[] Picture(SKColor color) { using var bitmap = new SKBitmap(16, 16); bitmap.Erase(color); using var image = SKImage.FromBitmap(bitmap); using var data = image.Encode(SKEncodedImageFormat.Png, 100); return data.ToArray(); }
-        async Task Folder(string name, byte[]? cover, string? info = null)
+        var note = $$"""{"gameId":{{owner.GameId}},"name":"Earlier name"}""";
+        async Task Folder(string name, byte[]? cover, string? info = null, byte[]? extra = null)
         {
             Directory.CreateDirectory(Path.Combine(root, name));
             if (cover is not null) await File.WriteAllBytesAsync(Path.Combine(root, name, "cover.png"), cover);
+            if (extra is not null) await File.WriteAllBytesAsync(Path.Combine(root, name, "extra.png"), extra);
             if (info is not null) await File.WriteAllTextAsync(Path.Combine(root, name, "info.json"), info);
         }
-        var used = Picture(SKColors.CadetBlue); var spare = Picture(SKColors.Orange);
-        await Folder(owner.Name, used);
-        await Folder("Earlier_name", spare, $$"""{"gameId":{{owner.GameId}},"name":"Earlier name"}""");
-        await Folder("Shown_elsewhere", used);
-        await Folder("Nobody", null);
-        using (var scope = fixture.Host.Services.CreateScope())
+        string Address(string folder) => $"https://shown.example/game-images/{owner.Id}/Games/{folder}/cover.png";
+        async Task Change(Action<Game, Playlist> change)
         {
+            using var scope = fixture.Host.Services.CreateScope();
             var db = scope.ServiceProvider.GetRequiredService<GamesDbContext>();
-            (await db.Games.SingleAsync(game => game.Id == owner.GameId)).Cover = $"https://shown.example/game-images/{owner.Id}/Games/{owner.Name}/cover.png";
-            (await db.Playlists.SingleAsync(list => list.Id == owner.PlaylistId)).HeroUrl = $"https://shown.example/game-images/{owner.Id}/Games/Shown_elsewhere/cover.png";
+            change(await db.Games.SingleAsync(game => game.Id == owner.GameId), await db.Playlists.SingleAsync(list => list.Id == owner.PlaylistId));
             await db.SaveChangesAsync();
         }
+        var used = Picture(SKColors.CadetBlue); var other = Picture(SKColors.Orange);
+        await Folder(owner.Name, used);
+        await Folder("Earlier_name", other, note);
+        await Folder("Same_pictures", used, note);
+        await Folder("Same_and_more", used, note, other);
+        await Folder("Shown_elsewhere", other, note);
+        await Folder("Nobody", other);
+        await Folder("Nothing", null);
+        // The game opens its picture from the repeated folder, as happens after deleting its twin.
+        await Change((game, list) => { game.Cover = Address("Same_pictures"); game.Hero = game.Logo = null; list.HeroUrl = Address("Shown_elsewhere"); });
         async Task<List<FolderReviewDto>> Review()
         {
             var body = await owner.Client.GetFromJsonAsync<JsonElement>("/api/DataExport/analyze-folders");
             return body.GetProperty("folderReviews").Deserialize<List<FolderReviewDto>>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
         }
-        async Task<HttpStatusCode> Change(HttpMethod method, string path, string folder)
+        async Task<HttpStatusCode> Send(HttpMethod method, string path, string folder)
         {
             using var request = new HttpRequestMessage(method, "/api/DataExport/" + path) { Content = JsonContent.Create(new { folderName = folder }) };
             return (await owner.Client.SendAsync(request)).StatusCode;
         }
 
         var reviews = await Review();
-        // Renamed since: the note inside the folder says which game it was.
-        var renamed = Assert.Single(reviews, review => review.OwnerId == owner.GameId);
-        Assert.Equal([owner.Name, "Earlier_name"], renamed.Folders.Select(folder => folder.FolderName));
-        Assert.True(renamed.Folders[0].SavesHere && renamed.Folders[0].ShowsImages); Assert.False(renamed.Folders[1].InUse);
-        Assert.Equal("Earlier name", renamed.Folders[1].SavedName);
-        Assert.True(Assert.Single(reviews, review => review.Folders[0].FolderName == "Shown_elsewhere").Folders[0].InUse);
+        var mine = Assert.Single(reviews, review => review.OwnerId == owner.GameId);
+        Assert.Equal(["Earlier_name", "Same_and_more", "Same_pictures"], mine.Folders.Select(folder => folder.FolderName));
+        Assert.Equal([false, false, true], mine.Folders.Select(folder => folder.Repeated));
+        Assert.Equal([true, true, false], mine.Folders.Select(folder => folder.CanUse));
+        Assert.False(Assert.Single(mine.Folders[0].Images).Same); Assert.True(Assert.Single(mine.Folders[2].Images).Same);
+        Assert.StartsWith($"/game-images/{owner.Id}/Games/Same_pictures/cover.png?v=", Assert.Single(mine.Current).Url);
+        Assert.Equal("Earlier name", mine.Folders[0].SavedName);
+        Assert.DoesNotContain(reviews, review => review.Folders.Any(folder => folder.FolderName == "Shown_elsewhere"));
+        var nobody = Assert.Single(reviews, review => review.Name == "Nobody"); Assert.Null(nobody.OwnerId); Assert.False(nobody.Folders[0].Repeated);
+        Assert.True(Assert.Single(reviews, review => review.Name == "Nothing").Folders[0].Repeated);
 
-        Assert.Equal(HttpStatusCode.Conflict, await Change(HttpMethod.Delete, "orphan-folder", owner.Name));
-        Assert.Equal(HttpStatusCode.Conflict, await Change(HttpMethod.Delete, "orphan-folder", "Shown_elsewhere"));
-        Assert.Equal(HttpStatusCode.NotFound, await Change(HttpMethod.Delete, "orphan-folder", "Not_there"));
-        Assert.Equal(HttpStatusCode.Conflict, await Change(HttpMethod.Post, "folders/use-images", "Nobody"));
+        Assert.Equal(HttpStatusCode.Conflict, await Send(HttpMethod.Delete, "orphan-folder", owner.Name));
+        Assert.Equal(HttpStatusCode.Conflict, await Send(HttpMethod.Delete, "orphan-folder", "Shown_elsewhere"));
+        Assert.Equal(HttpStatusCode.NotFound, await Send(HttpMethod.Delete, "orphan-folder", "Not_there"));
+        Assert.Equal(HttpStatusCode.Conflict, await Send(HttpMethod.Post, "folders/use-images", "Nobody"));
 
-        Assert.Equal(HttpStatusCode.OK, await Change(HttpMethod.Post, "folders/use-images", "Earlier_name"));
-        Assert.Equal(spare, await File.ReadAllBytesAsync(Path.Combine(root, owner.Name, "cover.png")));
+        // Deleting the repeated folder leaves the game showing the same picture from its own.
+        var edited = (await Game(owner))!.UpdatedAt;
+        Assert.Equal(HttpStatusCode.OK, await Send(HttpMethod.Delete, "orphan-folder", "Same_pictures"));
+        Assert.Equal(Address(owner.Name), (await Game(owner))!.Cover); Assert.Equal(edited, (await Game(owner))!.UpdatedAt);
+        Assert.False(Directory.Exists(Path.Combine(root, "Same_pictures")));
+
+        // A picture that was never copied would be lost: it is not replaced.
+        await Change((game, _) => game.Cover = "https://pictures.example/new.png");
+        Assert.False(Assert.Single(await Review(), review => review.OwnerId == owner.GameId).Folders[0].CanUse);
+        Assert.Equal(HttpStatusCode.Conflict, await Send(HttpMethod.Post, "folders/use-images", "Earlier_name"));
+        await Change((game, _) => game.Cover = Address(owner.Name));
+
+        Assert.Equal(HttpStatusCode.OK, await Send(HttpMethod.Post, "folders/use-images", "Earlier_name"));
+        Assert.Equal(other, await File.ReadAllBytesAsync(Path.Combine(root, owner.Name, "cover.png")));
         Assert.Equal(used, await File.ReadAllBytesAsync(Path.Combine(root, "Earlier_name", "cover.png")));
-        Assert.Equal($"https://shown.example/game-images/{owner.Id}/Games/{owner.Name}/cover.png", (await Game(owner))!.Cover);
+        Assert.Equal(Address(owner.Name), (await Game(owner))!.Cover);
 
-        Assert.Equal(HttpStatusCode.OK, await Change(HttpMethod.Delete, "orphan-folder", "Earlier_name"));
-        Assert.Equal(HttpStatusCode.OK, await Change(HttpMethod.Delete, "orphan-folder", "Nobody"));
+        Assert.Equal(HttpStatusCode.OK, await Send(HttpMethod.Delete, "orphan-folder", "Earlier_name"));
+        Assert.Equal(HttpStatusCode.OK, await Send(HttpMethod.Delete, "orphan-folder", "Nobody"));
         Assert.True(File.Exists(Path.Combine(root, owner.Name, "cover.png")) && File.Exists(Path.Combine(root, "Shown_elsewhere", "cover.png")));
     }
 

@@ -14,8 +14,8 @@ namespace GamesDatabase.Api.Application.Services;
 public enum StorageChange { Done, NotFound, InUse, NothingToUse }
 
 /// <summary>
-/// Tells which image folders are in use, by what, and lets the owner keep the pictures of one or
-/// delete it. A folder in use is never deleted.
+/// Finds the image folders that are left over, compares them with the one in use and lets the owner
+/// take their pictures or delete them. A folder in use is only deleted when the same pictures stay in another.
 /// </summary>
 public sealed class StorageReviewService(GamesDbContext context, IOptions<NetworkSyncOptions> options)
 {
@@ -34,13 +34,22 @@ public sealed class StorageReviewService(GamesDbContext context, IOptions<Networ
         return reviews;
     }
 
-    /// <summary>Deletes a folder that nothing uses. Use is checked again now, not when it was listed.</summary>
+    /// <summary>
+    /// Deletes a left over folder. Use is checked again now, not when it was listed. Addresses that still
+    /// open pictures from it move first to the folder in use, only when that one has the very same files.
+    /// </summary>
     public async Task<StorageChange> DeleteAsync(int userId, string entityType, string folderName, CancellationToken cancellationToken = default)
     {
         var path = Path.Combine(EntityRoot(userId, entityType), folderName);
         if (!Directory.Exists(path)) return StorageChange.NotFound;
-        var (owners, saves, shown) = await UsageAsync(userId, entityType, FolderNames(userId, entityType), cancellationToken);
-        if (saves.Values.Contains(folderName, Names) || shown.Contains(folderName)) return StorageChange.InUse;
+        var folders = FolderNames(userId, entityType);
+        var (owners, saves, shown) = await UsageAsync(userId, entityType, folders, cancellationToken);
+        if (saves.Values.Contains(folderName, Names)) return StorageChange.InUse;
+        if (shown.Contains(folderName))
+        {
+            var owner = OwnerOf(userId, entityType, folderName, ByWords(owners), SavedBy(saves));
+            if (owner is not { } id || !await MoveAddressesAsync(userId, entityType, folderName, saves[id], cancellationToken)) return StorageChange.InUse;
+        }
         DeleteDirectory(path);
         return StorageChange.Done;
     }
@@ -51,19 +60,20 @@ public sealed class StorageReviewService(GamesDbContext context, IOptions<Networ
     /// </summary>
     public async Task<StorageChange> UseImagesAsync(int userId, string entityType, string folderName, CancellationToken cancellationToken = default)
     {
-        var review = (await ReviewAsync(userId, entityType, cancellationToken)).FirstOrDefault(item => item.Folders.Any(folder => Names.Equals(folder.FolderName, folderName)));
-        if (review is null) return StorageChange.NotFound;
-        var source = review.Folders.First(folder => Names.Equals(folder.FolderName, folderName));
-        if (source.InUse) return StorageChange.InUse;
-        if (review.OwnerId is not { } ownerId || source.Images.Count == 0) return StorageChange.NothingToUse;
-
         var root = EntityRoot(userId, entityType);
-        var owners = await OwnersAsync(userId, entityType, cancellationToken);
-        var target = ExportNames(entityType, owners)[ownerId];
-        var from = Path.Combine(root, source.FolderName);
+        if (!Directory.Exists(Path.Combine(root, folderName))) return StorageChange.NotFound;
+        var (owners, saves, shown) = await UsageAsync(userId, entityType, FolderNames(userId, entityType), cancellationToken);
+        if (saves.Values.Contains(folderName, Names) || shown.Contains(folderName)) return StorageChange.InUse;
+        if (OwnerOf(userId, entityType, folderName, ByWords(owners), SavedBy(saves)) is not { } ownerId) return StorageChange.NothingToUse;
+        var target = saves[ownerId];
+        var current = owners.Single(owner => owner.Id == ownerId);
+        var saved = await SavedTypesAsync(userId, entityType, current, target, cancellationToken);
+        if (!CanUse(Path.Combine(root, folderName), saved)) return StorageChange.NothingToUse;
+
+        var from = Path.Combine(root, folderName);
         var to = Path.Combine(root, target);
         Directory.CreateDirectory(to);
-        var origin = owners.Single(owner => owner.Id == ownerId).Images.Select(ImageOrigin).FirstOrDefault(value => value is not null)
+        var origin = current.Images.Select(ImageOrigin).FirstOrDefault(value => value is not null)
             ?? options.Value.ImageBaseUrl.TrimEnd('/');
         var chosen = new Dictionary<string, string>();
         foreach (var type in ImageTypes)
@@ -108,31 +118,142 @@ public sealed class StorageReviewService(GamesDbContext context, IOptions<Networ
         var folders = FolderNames(userId, entityType);
         if (folders.Count == 0) return [];
         var (owners, saves, shown) = await UsageAsync(userId, entityType, folders, cancellationToken);
-        var savedBy = saves.ToDictionary(entry => entry.Value, entry => entry.Key, Names);
-        var names = owners.ToDictionary(owner => owner.Id, owner => owner.Name);
-        var savedInfo = new Dictionary<string, (int? Id, string? Name)>(Names);
-        // A folder belongs with the one whose words match, or with the game it says it was saved for.
-        var byWords = savedBy.GroupBy(entry => Words(names[entry.Value])).ToDictionary(group => group.Key, group => group.Select(entry => entry.Value).ToList());
-        var spare = folders.Where(folder => !savedBy.ContainsKey(folder)).ToList();
-        var groups = new Dictionary<string, (int? Owner, List<string> Folders)>();
-        foreach (var folder in spare)
+        var savedBy = SavedBy(saves);
+        var byWords = ByWords(owners);
+        var root = EntityRoot(userId, entityType);
+        var groups = new Dictionary<string, (int? Owner, List<ReviewedFolderDto> Folders)>();
+        foreach (var folder in folders.Where(folder => !savedBy.ContainsKey(folder)).Order(StringComparer.Ordinal))
         {
-            var info = savedInfo[folder] = ReadInfo(Path.Combine(EntityRoot(userId, entityType), folder), entityType);
-            int? owner = byWords.TryGetValue(Words(WithoutSuffix(folder)), out var matches) && matches.Count == 1 ? matches[0]
-                : info.Id is { } id && names.ContainsKey(id) ? id : null;
+            var owner = OwnerOf(userId, entityType, folder, byWords, savedBy);
+            var path = Path.Combine(root, folder);
+            var main = owner is { } id ? Path.Combine(root, saves[id]) : null;
+            var repeated = IsRepeated(path, main);
+            // Used by something else and not repeated: there is nothing to decide about it.
+            if (shown.Contains(folder) && !repeated) continue;
+            var canUse = !repeated && owner is { } user && CanUse(path, await SavedTypesAsync(userId, entityType, owners.Single(item => item.Id == user), saves[user], cancellationToken));
+            var files = Files(path);
             var key = owner is null ? "folder:" + Words(folder) : "owner:" + owner;
             if (!groups.TryGetValue(key, out var group)) groups[key] = group = (owner, []);
-            group.Folders.Add(folder);
+            group.Folders.Add(new ReviewedFolderDto(folder, repeated, canUse, Images(userId, entityType, folder, main),
+                files.Sum(file => file.Length), files.Count, files.Count == 0 ? null : files.Max(file => file.LastWriteTimeUtc), ReadInfo(path, entityType).Name));
         }
-        var reviews = new List<FolderReviewDto>();
-        foreach (var (_, group) in groups)
+        return [.. groups.Values.Select(group =>
         {
-            var inside = new List<string>(group.Folders);
-            if (group.Owner is { } owner && folders.FirstOrDefault(folder => Names.Equals(folder, saves[owner])) is { } main) inside.Insert(0, main);
-            reviews.Add(new FolderReviewDto(entityType, group.Owner is { } id ? names[id] : savedInfo[inside[0]].Name ?? inside[0].Replace('_', ' '), group.Owner,
-                inside.Select(folder => Describe(userId, entityType, folder, savedBy.ContainsKey(folder), shown.Contains(folder), savedInfo.GetValueOrDefault(folder).Name)).ToList()));
+            if (group.Owner is not { } id) return new FolderReviewDto(entityType, group.Folders[0].SavedName ?? group.Folders[0].FolderName.Replace('_', ' '), null, [], group.Folders);
+            var owner = owners.Single(item => item.Id == id);
+            return new FolderReviewDto(entityType, owner.Name, id, Current(userId, entityType, owner, saves[id]), group.Folders);
+        }).OrderBy(review => review.OwnerId is null).ThenBy(review => review.Name, StringComparer.CurrentCultureIgnoreCase)];
+    }
+
+    private static Dictionary<string, int> SavedBy(Dictionary<int, string> saves) => saves.ToDictionary(entry => entry.Value, entry => entry.Key, Names);
+    private static ILookup<string, int> ByWords(List<Owner> owners) => owners.ToLookup(owner => Words(owner.Name), owner => owner.Id);
+
+    /// <summary>A folder belongs with the one whose words match, or with the game it says it was saved for.</summary>
+    private int? OwnerOf(int userId, string entityType, string folder, ILookup<string, int> byWords, Dictionary<string, int> savedBy)
+    {
+        var matches = byWords[Words(WithoutSuffix(folder))].Take(2).ToList();
+        if (matches.Count == 1) return matches[0];
+        return ReadInfo(Path.Combine(EntityRoot(userId, entityType), folder), entityType).Id is { } id && savedBy.ContainsValue(id) ? id : null;
+    }
+
+    /// <summary>Whether every file of the folder, apart from its note, is also in the one in use.</summary>
+    private static bool IsRepeated(string folder, string? main)
+    {
+        var files = Files(folder).Where(file => !file.Name.Equals("info.json", StringComparison.OrdinalIgnoreCase)).ToList();
+        if (files.Count == 0) return true;
+        if (main is null || !Directory.Exists(main)) return false;
+        var kept = Files(main);
+        return files.All(file => kept.Any(other => SameFile(file, other)));
+    }
+
+    private static bool SameFile(FileInfo one, FileInfo other) =>
+        one.Length == other.Length && File.ReadAllBytes(one.FullName).AsSpan().SequenceEqual(File.ReadAllBytes(other.FullName));
+
+    /// <summary>The types whose current picture is safe in the folder in use, or that have none.</summary>
+    private async Task<HashSet<string>> SavedTypesAsync(int userId, string entityType, Owner owner, string folder, CancellationToken cancellationToken)
+    {
+        var copied = entityType == "Game" ? await context.GameExportCaches.AsNoTracking().SingleOrDefaultAsync(item => item.GameId == owner.Id, cancellationToken) : null;
+        var saved = new HashSet<string>();
+        for (var index = 0; index < ImageTypes.Length; index++)
+        {
+            var address = owner.Images[index];
+            var file = FindImage(Path.Combine(EntityRoot(userId, entityType), folder), ImageTypes[index]);
+            var copy = index switch
+            {
+                0 => copied is { CoverDownloaded: true } ? copied.CoverUrl : null,
+                1 => copied is { HeroDownloaded: true } ? copied.HeroUrl : null,
+                _ => copied is { LogoDownloaded: true } ? copied.LogoUrl : null
+            };
+            if (string.IsNullOrWhiteSpace(address) || file is not null && (copy == address || LocalFile(userId, address) is { } shown && SameFile(shown, new FileInfo(file)))) saved.Add(ImageTypes[index]);
         }
-        return [.. reviews.OrderBy(review => review.OwnerId is null).ThenBy(review => review.Name, StringComparer.CurrentCultureIgnoreCase)];
+        return saved;
+    }
+
+    private static bool CanUse(string folder, HashSet<string> saved)
+    {
+        var types = ImageTypes.Where(type => FindImage(folder, type) is not null).ToList();
+        return types.Count > 0 && types.All(saved.Contains);
+    }
+
+    private FileInfo? LocalFile(int userId, string address)
+    {
+        var match = Regex.Match(address, $"/game-images/{userId}/(Games|Playlists)/([^/?#]+)/([^/?#]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        if (!match.Success) return null;
+        var folder = Uri.UnescapeDataString(match.Groups[2].Value);
+        var name = Uri.UnescapeDataString(match.Groups[3].Value);
+        if (folder is "." or ".." || folder.IndexOfAny(['/', '\\']) >= 0 || name.IndexOfAny(['/', '\\']) >= 0) return null;
+        var file = new FileInfo(Path.Combine(EntityRoot(userId, match.Groups[1].Value.StartsWith("P", StringComparison.OrdinalIgnoreCase) ? "Playlist" : "Game"), folder, name));
+        return file.Exists ? file : null;
+    }
+
+    private List<ReviewedImageDto> Images(int userId, string entityType, string folder, string? main) => ImageTypes
+        .Select(type => (Type: type, Path: FindImage(Path.Combine(EntityRoot(userId, entityType), folder), type))).Where(item => item.Path is not null)
+        .Select(item => new ReviewedImageDto(item.Type, FileUrl(userId, entityType, folder, item.Path!),
+            main is not null && FindImage(main, item.Type) is { } kept && SameFile(new FileInfo(item.Path!), new FileInfo(kept)))).ToList();
+
+    private List<ReviewedImageDto> Current(int userId, string entityType, Owner owner, string folder) => ImageTypes
+        .Select((type, index) => (Type: type, Address: owner.Images[index]))
+        .Where(item => !string.IsNullOrWhiteSpace(item.Address))
+        .Select(item => new ReviewedImageDto(item.Type, LocalFile(userId, item.Address!) is { } file
+            ? $"/game-images/{item.Address![(item.Address!.IndexOf("/game-images/", StringComparison.OrdinalIgnoreCase) + 13)..].Split('?', '#')[0]}?v={Version(file)}" : item.Address!, true)).ToList();
+
+    private static string FileUrl(int userId, string entityType, string folder, string path) =>
+        $"/game-images/{userId}/{Plural(entityType)}/{Uri.EscapeDataString(folder)}/{Path.GetFileName(path)}?v={Version(new FileInfo(path))}";
+    private static string Version(FileInfo file) => file.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>Points every address that opens a file of one folder at the identical file of another, or changes nothing.</summary>
+    private async Task<bool> MoveAddressesAsync(int userId, string entityType, string folder, string target, CancellationToken cancellationToken)
+    {
+        var from = Path.Combine(EntityRoot(userId, entityType), folder);
+        var to = Path.Combine(EntityRoot(userId, entityType), target);
+        if (!IsRepeated(from, to)) return false;
+        var kept = Files(to);
+        var pattern = new Regex($"(game-images/{userId}/{Plural(entityType)}/)([^/?#]+)/([^/?#]+).*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        var complete = true;
+        string? Move(string? address)
+        {
+            if (address is null || pattern.Match(address) is not { Success: true } match || Uri.UnescapeDataString(match.Groups[2].Value) != folder) return address;
+            var file = Files(from).FirstOrDefault(item => item.Name == Uri.UnescapeDataString(match.Groups[3].Value));
+            var same = file is null ? null : kept.Find(item => item.Extension == file.Extension && SameFile(item, file)) ?? kept.Find(item => SameFile(item, file));
+            if (same is null) { complete = false; return address; }
+            return $"{address[..match.Index]}{match.Groups[1].Value}{Uri.EscapeDataString(target)}/{Uri.EscapeDataString(same.Name)}";
+        }
+        var marker = $"game-images/{userId}/";
+        foreach (var game in await context.Games.Where(game => game.Cover!.Contains(marker) || game.Hero!.Contains(marker) || game.Logo!.Contains(marker)).ToListAsync(cancellationToken))
+            (game.Cover, game.Hero, game.Logo) = (Move(game.Cover), Move(game.Hero), Move(game.Logo));
+        foreach (var list in await context.Playlists.Where(list => list.CoverUrl!.Contains(marker) || list.HeroUrl!.Contains(marker) || list.LogoUrl!.Contains(marker)).ToListAsync(cancellationToken))
+            (list.CoverUrl, list.HeroUrl, list.LogoUrl) = (Move(list.CoverUrl), Move(list.HeroUrl), Move(list.LogoUrl));
+        foreach (var user in await context.Users.Where(user => user.AvatarUrl!.Contains(marker)).ToListAsync(cancellationToken)) user.AvatarUrl = Move(user.AvatarUrl);
+        // Another spelling of the folder may still be in use: what is left decides.
+        if (complete)
+        {
+            // The picture is the same: nobody edited the game.
+            context.PreserveStoredValues = true;
+            try { await context.SaveChangesAsync(cancellationToken); }
+            finally { context.PreserveStoredValues = false; }
+        }
+        context.ChangeTracker.Clear();
+        return complete && !(await UsageAsync(userId, entityType, FolderNames(userId, entityType), cancellationToken)).Shown.Contains(folder);
     }
 
     private async Task<(List<Owner> Owners, Dictionary<int, string> Saves, HashSet<string> Shown)> UsageAsync(int userId, string entityType, List<string> folders, CancellationToken cancellationToken)
@@ -166,17 +287,8 @@ public sealed class StorageReviewService(GamesDbContext context, IOptions<Networ
     private static Dictionary<int, string> ExportNames(string entityType, List<Owner> owners) =>
         FolderNameHelper.BuildExportFolderNames(owners.Select(owner => (owner.Id, owner.Name)), entityType == "Playlist" ? "Unknown_Playlist" : "Unknown_Game");
 
-    private ReviewedFolderDto Describe(int userId, string entityType, string folder, bool saves, bool shows, string? savedName)
-    {
-        var path = Path.Combine(EntityRoot(userId, entityType), folder);
-        var files = new DirectoryInfo(path).EnumerateFiles("*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint }).ToList();
-        var images = ImageTypes.Select(type => (Type: type, Path: FindImage(path, type))).Where(item => item.Path is not null).Select(item =>
-        {
-            var file = new FileInfo(item.Path!);
-            return new ReviewedImageDto(item.Type, $"/game-images/{userId}/{Plural(entityType)}/{Uri.EscapeDataString(folder)}/{file.Name}?v={file.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture)}", file.Length);
-        }).ToList();
-        return new ReviewedFolderDto(folder, saves, shows, images, files.Sum(file => file.Length), files.Count, files.Count == 0 ? null : files.Max(file => file.LastWriteTimeUtc), savedName);
-    }
+    private static List<FileInfo> Files(string folder) => !Directory.Exists(folder) ? [] : [.. new DirectoryInfo(folder)
+        .EnumerateFiles("*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint })];
 
     private static (int? Id, string? Name) ReadInfo(string folder, string entityType)
     {
