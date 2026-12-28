@@ -81,6 +81,29 @@ public sealed class FullBackupRoundTripTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_copy_without_a_usable_photo_keeps_the_stored_one()
+    {
+        var mine = Photo.Replace("iVBORw0KGgo=", "iVBORw0KGgoB");
+        var client = await ClientAsync(target, "Restored");
+        await WithUserAsync(target, "Restored", async (db, userId) =>
+        {
+            (await db.Users.SingleAsync(user => user.Id == userId)).AvatarUrl = mine;
+            return await db.SaveChangesAsync();
+        });
+        var owner = await ClientAsync(source, Source);
+        foreach (var unusable in new[] { null, "data:image/svg+xml;base64,PHN2Zz4=" })
+        {
+            await WithUserAsync(source, Source, async (db, userId) =>
+            {
+                (await db.Users.SingleAsync(user => user.Id == userId)).AvatarUrl = unusable;
+                return await db.SaveChangesAsync();
+            });
+            (await ImportAsync(client, await owner.GetByteArrayAsync("/api/DataExport/full"))).EnsureSuccessStatusCode();
+            Assert.Equal(mine, await WithUserAsync(target, "Restored", async (db, userId) => (await db.Users.AsNoTracking().SingleAsync(user => user.Id == userId)).AvatarUrl));
+        }
+    }
+
+    [Fact]
     public async Task A_running_wishlist_analysis_stays_on_its_server()
     {
         await WithUserAsync(source, Source, async (db, userId) =>

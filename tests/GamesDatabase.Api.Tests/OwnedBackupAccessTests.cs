@@ -249,6 +249,29 @@ public sealed class OwnedBackupAccessTests(GamesDatabaseApiFactory factory) : IC
     }
 
     [Fact]
+    public async Task Changing_the_image_address_never_replaces_a_picture_chosen_later_nor_the_version_in_use()
+    {
+        using var fixture = Host(); var owner = await Seed(fixture, "Chosen");
+        (await owner.Client.PostAsJsonAsync("/api/export/sync-to-network", new { fullExport = true })).EnsureSuccessStatusCode();
+        // An older file with another extension is left in the folder.
+        File.Copy(Path.Combine(GamePath(fixture, owner), "logo.png"), Path.Combine(GamePath(fixture, owner), "logo.jpg"));
+        const string chosen = "https://art.fixture.invalid/new-hero.jpg";
+        using (var scope = fixture.Host.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<GamesDbContext>(); var game = (await db.Games.FindAsync(owner.GameId))!;
+            game.Hero = chosen; game.Logo = $"https://old.example/game-images/{owner.Id}/Games/{owner.Name}/logo.png"; await db.SaveChangesAsync();
+        }
+        foreach (var address in new[] { "https://one.example", "https://two.example" })
+        {
+            (await owner.Client.PostAsync("/api/DataExport/update-image-urls?imageBaseUrl=" + Uri.EscapeDataString(address), null)).EnsureSuccessStatusCode();
+            var game = (await Game(owner))!;
+            Assert.Equal(chosen, game.Hero);
+            Assert.Equal($"{address}/game-images/{owner.Id}/Games/{owner.Name}/logo.png", game.Logo);
+            Assert.Equal($"{address}/game-images/{owner.Id}/Games/{owner.Name}/cover.png", game.Cover);
+        }
+    }
+
+    [Fact]
     public async Task Anonymous_requests_cannot_use_account_backup_tools()
     {
         using var fixture = Host(); using var client = fixture.Host.CreateClient();

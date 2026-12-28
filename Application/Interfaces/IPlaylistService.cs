@@ -12,6 +12,7 @@ public interface IPlaylistService
     Task<CatalogServiceResult> SetPinnedAsync(int id, bool pinned, int userId);
     Task<CatalogServiceResult> RecordOpenedAsync(int id, int userId);
     Task<IEnumerable<PlaylistSummaryDto>> GetPlaylistsAsync(int userId);
+    Task<PlaylistShelvesDto> GetShelvesAsync(int userId, int previewCount);
     /// <summary>The games of a playlist in its order, or null when the user has no such playlist.</summary>
     Task<IReadOnlyList<int>?> GetGameIdsAsync(int id, int userId, CancellationToken cancellationToken = default);
     Task<PlaylistDto?> GetPlaylistByIdAsync(int id, int userId);

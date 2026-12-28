@@ -94,7 +94,22 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
             ? CatalogServiceResult.Ok() : CatalogServiceResult.NotFoundResult("Playlist no encontrada.");
     }
 
-    public async Task<IEnumerable<PlaylistSummaryDto>> GetPlaylistsAsync(int userId)
+    public async Task<IEnumerable<PlaylistSummaryDto>> GetPlaylistsAsync(int userId) =>
+        (await LoadSummariesAsync(userId)).Select(playlist => playlist.ToSummaryDto()).ToList();
+
+    public async Task<PlaylistShelvesDto> GetShelvesAsync(int userId, int previewCount)
+    {
+        var shelves = (await LoadSummariesAsync(userId)).Select(playlist => new PlaylistShelfDto
+        {
+            Playlist = playlist.ToSummaryDto(),
+            GameIds = playlist.Items.OrderBy(item => item.Position).Take(previewCount).Select(item => item.GameId).ToList()
+        }).ToList();
+        var games = (await LoadGamesAsync(shelves.SelectMany(shelf => shelf.GameIds).Distinct(), userId)).Select(game => game.ToDto()).ToList();
+        await SteamAchievementProgress.FillGamesAsync(context, games, userId);
+        return new PlaylistShelvesDto { Shelves = shelves, Games = games };
+    }
+
+    private async Task<List<Playlist>> LoadSummariesAsync(int userId)
     {
         var playlists = await context.Playlists.AsNoTracking()
             .Where(playlist => playlist.UserId == userId)
@@ -105,20 +120,20 @@ public sealed class PlaylistService(GamesDbContext context, IGameService gameSer
         var manual = (await context.PlaylistItems.AsNoTracking()
             .Where(item => item.Playlist.UserId == userId && !item.Playlist.IsAutomatic)
             .OrderBy(item => item.PlaylistId).ThenBy(item => item.Id)
-            .Select(item => new { item.PlaylistId, item.Position, item.Game.Hero, item.Game.Cover, item.Game.Logo })
+            .Select(item => new { item.PlaylistId, item.GameId, item.Position, item.Game.Hero, item.Game.Cover, item.Game.Logo })
             .ToListAsync()).ToLookup(item => item.PlaylistId);
         foreach (var playlist in playlists)
         {
             playlist.Items = playlist.IsAutomatic
                 ? (await RankAutomaticAsync(playlist, userId))
-                    .Select((game, position) => SummaryItem(position, game.Hero, game.Cover, game.Logo)).ToList()
-                : manual[playlist.Id].Select(item => SummaryItem(item.Position, item.Hero, item.Cover, item.Logo)).ToList();
+                    .Select((game, position) => SummaryItem(game.Id, position, game.Hero, game.Cover, game.Logo)).ToList()
+                : manual[playlist.Id].Select(item => SummaryItem(item.GameId, item.Position, item.Hero, item.Cover, item.Logo)).ToList();
         }
-        return playlists.Select(playlist => playlist.ToSummaryDto()).ToList();
+        return playlists;
     }
 
-    private static PlaylistItem SummaryItem(int position, string? hero, string? cover, string? logo) =>
-        new() { Position = position, Game = new Game { Hero = hero, Cover = cover, Logo = logo } };
+    private static PlaylistItem SummaryItem(int gameId, int position, string? hero, string? cover, string? logo) =>
+        new() { GameId = gameId, Position = position, Game = new Game { Hero = hero, Cover = cover, Logo = logo } };
 
     public async Task<IReadOnlyList<int>?> GetGameIdsAsync(int id, int userId, CancellationToken cancellationToken = default)
     {

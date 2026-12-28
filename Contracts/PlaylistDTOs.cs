@@ -54,6 +54,19 @@ public sealed class PlaylistSummaryDto
     public DateTime UpdatedAt { get; set; }
 }
 
+/// <summary>Every playlist with its first games. A game in several lists travels once, in <see cref="Games"/>.</summary>
+public sealed class PlaylistShelvesDto
+{
+    public List<PlaylistShelfDto> Shelves { get; set; } = [];
+    public List<GameDto> Games { get; set; } = [];
+}
+
+public sealed class PlaylistShelfDto
+{
+    public PlaylistSummaryDto Playlist { get; set; } = null!;
+    public List<int> GameIds { get; set; } = [];
+}
+
 public sealed class PlaylistItemDto
 {
     public int Id { get; set; }

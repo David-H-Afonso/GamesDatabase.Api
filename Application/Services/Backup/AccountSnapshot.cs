@@ -37,7 +37,7 @@ internal static class AccountSnapshot
     ];
 
     // Only these travel for the account itself: never the name, password or role.
-    private static readonly string[] AccountPreferences = [nameof(User.UseScoreColors), nameof(User.ScoreProvider), nameof(User.ShowPriceComparisonIcon), nameof(User.TutorialEnabled), nameof(User.PreferredLanguage)];
+    private static readonly string[] AccountPreferences = [nameof(User.UseScoreColors), nameof(User.ScoreProvider), nameof(User.ShowPriceComparisonIcon), nameof(User.TutorialEnabled), nameof(User.PreferredLanguage), nameof(User.AvatarUrl)];
     private static readonly string[] AccountSteamLink = [nameof(User.SteamId), nameof(User.SteamNickname), nameof(User.SteamAvatarUrl), nameof(User.SteamLinkedAt)];
 
     // Manual wishlist decisions and analyses that are over. One still running stays on its server.
@@ -294,6 +294,8 @@ internal static class AccountSnapshot
     {
         // A Steam account already linked here wins over the one in the copy.
         var linked = steamTaken || !string.IsNullOrEmpty(account.SteamId);
+        // A copy without a photo keeps the one stored here, and one that is not a real image is left out.
+        if (values.GetValueOrDefault(nameof(User.AvatarUrl)) is not string photo || !UserAvatar.IsValid(photo)) values.Remove(nameof(User.AvatarUrl));
         foreach (var (name, value) in values)
             if (AccountPreferences.Contains(name) || !linked && AccountSteamLink.Contains(name))
                 typeof(User).GetProperty(name)!.SetValue(account, value);

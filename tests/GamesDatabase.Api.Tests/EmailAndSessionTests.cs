@@ -48,6 +48,31 @@ public sealed class EmailAndSessionTests
     }
 
     [Fact]
+    public async Task Profile_photo_is_a_real_image_and_belongs_to_the_owner_or_an_admin()
+    {
+        using var factory = new GamesDatabaseApiFactory(); using var _ = factory.CreateClient();
+        var owner = await AddUser(factory, "Photo-fixture"); await AddUser(factory, "Stranger-fixture"); await AddUser(factory, "Boss-fixture", role: UserRole.Admin);
+        var (client, _) = await Login(factory, "Photo-fixture"); var (stranger, _) = await Login(factory, "Stranger-fixture"); var (admin, _) = await Login(factory, "Boss-fixture");
+        async Task<HttpStatusCode> Set(HttpClient by, string? avatarUrl) => (await by.PutAsJsonAsync($"/api/users/{owner.Id}", new { avatarUrl })).StatusCode;
+        async Task<string?> Read() => (await client.GetFromJsonAsync<UserDto>($"/api/users/{owner.Id}"))!.AvatarUrl;
+        string Photo(string type, params byte[] file) => $"data:image/{type};base64,{Convert.ToBase64String(file)}";
+        var jpeg = Photo("jpeg", 0xFF, 0xD8, 0xFF, 0xE0);
+
+        foreach (var invalid in new[] { "https://fixture.test/a.jpg", Photo("svg+xml", 0x3C), Photo("png", 0xFF, 0xD8, 0xFF), "data:image/jpeg;base64,no", Photo("jpeg", [0xFF, 0xD8, 0xFF, .. new byte[UserAvatar.MaxLength]]) })
+            Assert.Equal(HttpStatusCode.BadRequest, await Set(client, invalid));
+        Assert.Equal(HttpStatusCode.NoContent, await Set(client, jpeg));
+        Assert.Equal(HttpStatusCode.Forbidden, await Set(stranger, ""));
+        Assert.Equal(HttpStatusCode.NoContent, await Set(client, null));
+        Assert.Equal(jpeg, await Read());
+        Assert.Equal(jpeg, (await Login(factory, "Photo-fixture")).Login.AvatarUrl);
+        Assert.Equal(HttpStatusCode.NoContent, await Set(admin, ""));
+        Assert.Null(await Read());
+        // A name is never left blank, and stray spaces do not make another account.
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.PutAsJsonAsync($"/api/users/{owner.Id}", new { username = "  " })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.PutAsJsonAsync($"/api/users/{owner.Id}", new { username = " stranger-FIXTURE " })).StatusCode);
+    }
+
+    [Fact]
     public async Task Email_is_optional_unique_and_can_never_collide_with_another_username()
     {
         using var factory = new GamesDatabaseApiFactory(); using var _ = factory.CreateClient();

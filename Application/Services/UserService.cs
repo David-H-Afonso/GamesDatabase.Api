@@ -36,6 +36,7 @@ public class UserService : IUserService
                 ShowPriceComparisonIcon = u.ShowPriceComparisonIcon,
                 TutorialEnabled = u.TutorialEnabled,
                 PreferredLanguage = u.PreferredLanguage,
+                AvatarUrl = u.AvatarUrl,
                 SteamId = u.SteamId,
                 SteamNickname = u.SteamNickname,
                 SteamAvatarUrl = u.SteamAvatarUrl,
@@ -74,6 +75,7 @@ public class UserService : IUserService
             ShowPriceComparisonIcon = user.ShowPriceComparisonIcon,
             TutorialEnabled = user.TutorialEnabled,
             PreferredLanguage = user.PreferredLanguage,
+            AvatarUrl = user.AvatarUrl,
             SteamId = user.SteamId,
             SteamNickname = user.SteamNickname,
             SteamAvatarUrl = user.SteamAvatarUrl,
@@ -92,7 +94,10 @@ public class UserService : IUserService
         if (request.PreferredLanguage is not (null or "en" or "es"))
             return CatalogServiceResult<UserDto>.BadRequest("invalidPreferredLanguage");
 
-        if (await IsIdentifierTakenAsync(request.Username, null))
+        var username = request.Username.Trim();
+        if (username.Length == 0)
+            return CatalogServiceResult<UserDto>.BadRequest("Username required");
+        if (await IsIdentifierTakenAsync(username, null))
             return CatalogServiceResult<UserDto>.BadRequest("Username already exists");
 
         var email = NormalizeEmail(request.Email);
@@ -106,7 +111,7 @@ public class UserService : IUserService
 
         var newUser = new User
         {
-            Username = request.Username,
+            Username = username,
             Email = email,
             Role = role,
             TutorialEnabled = request.TutorialEnabled,
@@ -166,14 +171,24 @@ public class UserService : IUserService
             user.Email = email;
         }
 
+        if (request.AvatarUrl != null)
+        {
+            if (request.AvatarUrl.Length > 0 && !UserAvatar.IsValid(request.AvatarUrl))
+                return CatalogServiceResult.BadRequest("Invalid avatar");
+            user.AvatarUrl = request.AvatarUrl.Length > 0 ? request.AvatarUrl : null;
+        }
+
         if (currentUser.Role == UserRole.Admin)
         {
             if (request.Username != null)
             {
-                if (await IsIdentifierTakenAsync(request.Username, id))
+                var username = request.Username.Trim();
+                if (username.Length == 0)
+                    return CatalogServiceResult.BadRequest("Username required");
+                if (await IsIdentifierTakenAsync(username, id))
                     return CatalogServiceResult.BadRequest("Username already exists");
 
-                user.Username = request.Username;
+                user.Username = username;
             }
 
             if (request.Role != null)

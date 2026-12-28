@@ -149,6 +149,16 @@ public sealed class PlaylistIntegrationTests : IClassFixture<GamesDatabaseApiFac
         Assert.Equal(detail.CoverUrl, summary.CoverUrl);
         Assert.Equal(3, row.TotalMatches);
         Assert.Equal(detail.Items.Take(2).Select(item => item.GameId), row.Items.Select(game => game.Id));
+
+        // The shelves bring every list with its first games in the same order, each game only once.
+        await CreatePlaylistAsync(client, "Empty shelf");
+        var shelves = (await client.GetFromJsonAsync<PlaylistShelvesDto>("/api/playlists/shelves?preview=2"))!;
+        var shelf = shelves.Shelves.Single(item => item.Playlist.Id == id);
+        Assert.Equal(detail.Items.Take(2).Select(item => item.GameId), shelf.GameIds);
+        Assert.Equal(3, shelf.Playlist.GameCount);
+        Assert.Empty(shelves.Shelves.Single(item => item.Playlist.Name == "Empty shelf").GameIds);
+        Assert.Equal(shelves.Shelves.SelectMany(item => item.GameIds).Distinct().Order(), shelves.Games.Select(game => game.Id).Order());
+        Assert.Empty((await (await CreateClientAsync("HouseholdUserB")).GetFromJsonAsync<PlaylistShelvesDto>("/api/playlists/shelves"))!.Shelves);
     }
 
     [Fact]

@@ -54,6 +54,7 @@ public class AuthService : IAuthService
             Token = accessToken,
             RefreshToken = refreshToken,
             PreferredLanguage = user.PreferredLanguage,
+            AvatarUrl = user.AvatarUrl,
             SteamId = user.SteamId,
             SteamNickname = user.SteamNickname,
             SteamAvatarUrl = user.SteamAvatarUrl

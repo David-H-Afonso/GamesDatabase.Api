@@ -37,6 +37,9 @@ public class User
     public bool TutorialEnabled { get; set; }
     public string? PreferredLanguage { get; set; }
 
+    /// <summary>Small profile photo as a data URL; without one the Steam avatar or the initial is shown.</summary>
+    public string? AvatarUrl { get; set; }
+
     // Steam integration
     public string? SteamId { get; set; }
     public string? SteamNickname { get; set; }

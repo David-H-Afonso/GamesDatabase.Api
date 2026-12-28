@@ -70,6 +70,10 @@ public sealed class PlaylistsController(IPlaylistService playlistService) : Base
     [HttpGet]
     public async Task<ActionResult<IEnumerable<PlaylistSummaryDto>>> GetPlaylists() => Ok(await playlistService.GetPlaylistsAsync(GetCurrentUserIdOrDefault(1)));
 
+    [HttpGet("shelves")]
+    public async Task<ActionResult<PlaylistShelvesDto>> GetShelves([FromQuery] int preview = 18) =>
+        Ok(await playlistService.GetShelvesAsync(GetCurrentUserIdOrDefault(1), Math.Clamp(preview, 1, 40)));
+
     [HttpPost("preview")]
     public async Task<IActionResult> Preview(PlaylistPreviewRequest request)
     {

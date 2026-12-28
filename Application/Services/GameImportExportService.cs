@@ -73,6 +73,12 @@ public class GameImportExportService : IGameImportExportService
             ?? owned.FirstOrDefault(row => string.Equals(nameOf(row), name, StringComparison.OrdinalIgnoreCase));
     }
 
+    private static readonly string[] ImageExtensions = [".jpg", ".jpeg", ".png", ".webp", ".gif", ".ico"];
+
+    private static bool IsStoredImageUrl(string? url, int userId) =>
+        url?.Contains($"game-images/{userId}/", StringComparison.OrdinalIgnoreCase) == true;
+
+    /// <summary>Points the images already stored here to another address. The pictures themselves never change.</summary>
     public async Task<UpdateImageUrlsResult> UpdateImageUrlsAsync(int userId, string? imageBaseUrl, string? networkSyncPath, string? configImageBaseUrl, string? networkUsername, string? networkPassword)
     {
         var result = new UpdateImageUrlsResult();
@@ -113,6 +119,10 @@ public class GameImportExportService : IGameImportExportService
         var gameFolders = FolderNameHelper.BuildExportFolderNames(games.Select(game => (game.Id, game.Name)), "Unknown_Game");
         var playlistFolders = FolderNameHelper.BuildExportFolderNames(playlists.Select(playlist => (playlist.Id, playlist.Name)), "Unknown_Playlist");
 
+        var copies = await _context.GameExportCaches.AsNoTracking()
+            .Where(cache => cache.Game.UserId == userId)
+            .ToDictionaryAsync(cache => cache.GameId);
+
         result.TotalGames = games.Count;
 
         foreach (var game in games)
@@ -125,110 +135,41 @@ public class GameImportExportService : IGameImportExportService
 
                 if (nasAccessible && !Directory.Exists(gamePath))
                 {
-                    _logger.LogWarning("Folder not found for game '{GameName}'. Expected path: {ExpectedPath}", game.Name, gamePath);
+                    _logger.LogDebug("No stored images for game '{GameName}'", game.Name);
                     result.SkippedGames++;
                     continue;
                 }
 
-                bool updated = false;
-                bool alreadyCorrect = true;
-                var extensions = new[] { ".jpg", ".jpeg", ".png", ".webp", ".gif", ".ico" };
+                var cached = copies.GetValueOrDefault(game.Id);
+                var folderUrl = $"{effectiveImageBaseUrl}/game-images/{userId}/Games/{folderName}";
+                var logo = await StoredImageUrlAsync(game.Logo, cached?.LogoDownloaded == true ? cached.LogoUrl : null, "logo");
+                var hero = await StoredImageUrlAsync(game.Hero, cached?.HeroDownloaded == true ? cached.HeroUrl : null, "hero");
+                var cover = await StoredImageUrlAsync(game.Cover, cached?.CoverDownloaded == true ? cached.CoverUrl : null, "cover");
+                var updated = logo != game.Logo || hero != game.Hero || cover != game.Cover;
+                (game.Logo, game.Hero, game.Cover) = (logo, hero, cover);
 
-                string? logoUrl = null;
-                if (nasAccessible)
+                // An image picked from another site stays unless the stored file is a copy of that same one.
+                async Task<string?> StoredImageUrlAsync(string? current, string? copiedFrom, string type)
                 {
-                    foreach (var ext in extensions)
-                    {
-                        var logoPath = Path.Combine(gamePath, $"logo{ext}");
-                        if (File.Exists(logoPath))
-                        {
-                            logoUrl = $"{effectiveImageBaseUrl}/game-images/{userId}/Games/{folderName}/logo{ext}";
-                            break;
-                        }
-                    }
-                }
-                else
-                {
-                    logoUrl = await DetectImageUrlViaHttpAsync(
-                        effectiveImageBaseUrl,
-                        $"game-images/{userId}/Games/{folderName}/logo",
-                        extensions);
-                }
-                if (logoUrl != null && game.Logo != logoUrl)
-                {
-                    game.Logo = logoUrl;
-                    updated = true;
-                    alreadyCorrect = false;
-                }
+                    var own = IsStoredImageUrl(current, userId);
+                    if (!string.IsNullOrWhiteSpace(current) && !own && current != copiedFrom) return current;
 
-                string? heroUrl = null;
-                if (nasAccessible)
-                {
-                    foreach (var ext in extensions)
-                    {
-                        var heroPath = Path.Combine(gamePath, $"hero{ext}");
-                        if (File.Exists(heroPath))
-                        {
-                            heroUrl = $"{effectiveImageBaseUrl}/game-images/{userId}/Games/{folderName}/hero{ext}";
-                            break;
-                        }
-                    }
-
-                }
-                else
-                {
-                    heroUrl = await DetectImageUrlViaHttpAsync(
-                        effectiveImageBaseUrl,
-                        $"game-images/{userId}/Games/{folderName}/hero",
-                        extensions);
-                }
-
-                if (heroUrl != null && game.Hero != heroUrl)
-                {
-                    game.Hero = heroUrl;
-                    updated = true;
-                    alreadyCorrect = false;
-                }
-
-                string? coverUrl = null;
-                if (nasAccessible)
-                {
-                    foreach (var ext in extensions)
-                    {
-                        var coverPath = Path.Combine(gamePath, $"cover{ext}");
-                        if (File.Exists(coverPath))
-                        {
-                            coverUrl = $"{effectiveImageBaseUrl}/game-images/{userId}/Games/{folderName}/cover{ext}";
-                            break;
-                        }
-                    }
-                }
-                else
-                {
-                    coverUrl = await DetectImageUrlViaHttpAsync(
-                        effectiveImageBaseUrl,
-                        $"game-images/{userId}/Games/{folderName}/cover",
-                        extensions);
-                }
-
-                if (coverUrl != null && game.Cover != coverUrl)
-                {
-                    game.Cover = coverUrl;
-                    updated = true;
-                    alreadyCorrect = false;
+                    // Several versions can live in one folder: keep the one in use.
+                    var inUse = Path.GetExtension((current ?? string.Empty).Split('?', '#')[0]).ToLowerInvariant();
+                    var ordered = ImageExtensions.OrderByDescending(extension => extension == inUse).ToArray();
+                    if (!nasAccessible)
+                        return await DetectImageUrlViaHttpAsync(effectiveImageBaseUrl, $"game-images/{userId}/Games/{folderName}/{type}", ordered) ?? current;
+                    var found = ordered.FirstOrDefault(extension => File.Exists(Path.Combine(gamePath, type + extension)));
+                    return found is null ? current : $"{folderUrl}/{type}{found}";
                 }
 
                 if (updated)
                 {
                     result.UpdatedGames++;
                 }
-                else if (alreadyCorrect)
-                {
-                    result.AlreadyCorrect++;
-                }
                 else
                 {
-                    result.NoImagesFound++;
+                    result.AlreadyCorrect++;
                 }
             }
             catch (Exception ex)
@@ -245,17 +186,18 @@ public class GameImportExportService : IGameImportExportService
             var playlistPath = Path.Combine(playlistsPath, folderName);
             if (!Directory.Exists(playlistPath)) continue;
 
-            foreach (var type in new[] { "logo", "hero", "cover" })
+            string? Relink(string? current, string type)
             {
-                var extension = new[] { ".jpg", ".jpeg", ".png", ".webp", ".gif", ".ico" }
-                    .FirstOrDefault(candidate => File.Exists(Path.Combine(playlistPath, $"{type}{candidate}")));
-                if (extension is null) continue;
-
-                var internalUrl = $"{effectiveImageBaseUrl}/game-images/{userId}/Playlists/{folderName}/{type}{extension}";
-                if (type == "logo" && !string.IsNullOrWhiteSpace(playlist.LogoUrl) && !IsGeneratedPlaylistUrl(playlist.LogoUrl)) { playlist.LogoUrl = internalUrl; playlistImagesUpdated = true; }
-                if (type == "hero" && !string.IsNullOrWhiteSpace(playlist.HeroUrl) && !IsGeneratedPlaylistUrl(playlist.HeroUrl)) { playlist.HeroUrl = internalUrl; playlistImagesUpdated = true; }
-                if (type == "cover" && !string.IsNullOrWhiteSpace(playlist.CoverUrl) && !IsGeneratedPlaylistUrl(playlist.CoverUrl)) { playlist.CoverUrl = internalUrl; playlistImagesUpdated = true; }
+                if (!IsStoredImageUrl(current, userId) || IsGeneratedPlaylistUrl(current)) return current;
+                var inUse = Path.GetExtension(current!.Split('?', '#')[0]).ToLowerInvariant();
+                var found = ImageExtensions.OrderByDescending(extension => extension == inUse)
+                    .FirstOrDefault(extension => File.Exists(Path.Combine(playlistPath, type + extension)));
+                return found is null ? current : $"{effectiveImageBaseUrl}/game-images/{userId}/Playlists/{folderName}/{type}{found}";
             }
+
+            var (logo, hero, cover) = (Relink(playlist.LogoUrl, "logo"), Relink(playlist.HeroUrl, "hero"), Relink(playlist.CoverUrl, "cover"));
+            playlistImagesUpdated |= logo != playlist.LogoUrl || hero != playlist.HeroUrl || cover != playlist.CoverUrl;
+            (playlist.LogoUrl, playlist.HeroUrl, playlist.CoverUrl) = (logo, hero, cover);
         }
 
         if (result.UpdatedGames > 0 || playlistImagesUpdated)

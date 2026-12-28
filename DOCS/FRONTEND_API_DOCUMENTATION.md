@@ -506,7 +506,8 @@ Create a new user (Admin only)
 
 #### PUT `/api/users/{id}`
 
-Update a user (Admin only)
+Update a user. An admin can change any account; everyone else only their own, and
+their `username` and `role` are ignored. Omitted fields keep their value.
 
 **Headers**: `Authorization: Bearer {token}`
 
@@ -515,15 +516,22 @@ Update a user (Admin only)
 ```json
 {
   "username": "JohnDoeUpdated",
-  "role": "Admin"
+  "email": "john@example.com",
+  "role": "Admin",
+  "avatarUrl": "data:image/webp;base64,..."
 }
 ```
+
+`avatarUrl` is the profile photo: JPEG, PNG or WebP as a data URL of up to 200,000
+characters. An empty value removes it, as with `email`. The sign-in response, the
+list and the detail return it. It travels in the full library copy; restoring a copy
+without a photo keeps the stored one.
 
 **Response** (204 No Content)
 
 **Errors**:
 
-- `400 Bad Request`: Attempting to demote the last admin
+- `400 Bad Request`: Attempting to demote the last admin, blank username, invalid email or `Invalid avatar`
 - `409 Conflict`: Username already exists
 
 ---
@@ -1593,6 +1601,13 @@ call changes `updatedAt`.
 On start, each saved view that has not been converted becomes an automatic playlist
 with the same games. The view is kept and is converted only once; a Home row that
 showed it now shows the playlist. `/api/gameviews` still works.
+
+### Shelves
+
+`GET /api/playlists/shelves?preview=18` returns every playlist with its first games
+in one request (`preview` from 1 to 40): `{ shelves: [{ playlist, gameIds }], games }`.
+`playlist` is the usual summary and each game appears once in `games`, even when
+several playlists show it.
 
 ### Several games at once
 

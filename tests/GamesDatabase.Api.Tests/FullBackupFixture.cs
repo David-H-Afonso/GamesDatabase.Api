@@ -49,6 +49,7 @@ internal static class FullBackupFixture
     private static readonly string[] Bookkeeping = ["Id", "UserId", "ModifiedSinceExport", "CreationRequestId", "CreationRequestHash"];
     // Account identity never travels; these JSON columns hold IDs and are compared by name below.
     private static readonly string[] Identity = ["Username", "Email", "PasswordHash", "Role", "IsDefault", "CreatedAt", "UpdatedAt"];
+    public const string Photo = "data:image/png;base64,iVBORw0KGgo=";
     private static readonly string[] IdJson = ["RulesJson", "FiltersJson", "HomeConfigJson", "GotySelectionsJson"];
 
     public static async Task<HttpClient> ClientAsync(GamesDatabaseApiFactory factory, string username)
@@ -168,6 +169,7 @@ internal static class FullBackupFixture
         New<SteamGridDbArtworkDismissal>(x => { x.SteamGridDbId = 7; x.Role = "hero"; x.AssetId = 9; });
         var account = await db.Users.SingleAsync(user => user.Id == userId);
         Fill(db.Model.FindEntityType(typeof(User))!, account, ++seed, Identity);
+        account.AvatarUrl = Photo;
         await db.SaveChangesAsync();
         // The context stamps new rows with "now"; give them old, distinct dates like real data.
         foreach (var entry in db.ChangeTracker.Entries().ToList())

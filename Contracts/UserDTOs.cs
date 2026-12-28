@@ -34,6 +34,7 @@ public class LoginResponse
     public string RefreshToken { get; set; } = string.Empty;
     [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public string? PreferredLanguage { get; set; }
+    public string? AvatarUrl { get; set; }
     public string? SteamId { get; set; }
     public string? SteamNickname { get; set; }
     public string? SteamAvatarUrl { get; set; }
@@ -94,6 +95,9 @@ public class UpdateUserRequest
     [MaxLength(254)]
     public string? Email { get; set; }
 
+    /// <summary>JPEG, PNG or WebP as a data URL. Omitted keeps the current photo; an empty value removes it.</summary>
+    public string? AvatarUrl { get; set; }
+
     public string? Role { get; set; }
 
     public bool? UseScoreColors { get; set; }
@@ -126,6 +130,7 @@ public class UserDto
     public bool TutorialEnabled { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public string? PreferredLanguage { get; set; }
+    public string? AvatarUrl { get; set; }
     public string? SteamId { get; set; }
     public string? SteamNickname { get; set; }
     public string? SteamAvatarUrl { get; set; }

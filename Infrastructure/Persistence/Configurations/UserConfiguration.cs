@@ -24,6 +24,7 @@ public class UserConfiguration : IEntityTypeConfiguration<User>
         entity.Property(e => e.PreferredLanguage).HasColumnName("preferred_language").HasMaxLength(2);
         entity.Property(e => e.SteamId).HasColumnName("steam_id");
         entity.Property(e => e.SteamNickname).HasColumnName("steam_nickname");
+        entity.Property(e => e.AvatarUrl).HasColumnName("avatar_url").HasMaxLength(UserAvatar.MaxLength);
         entity.Property(e => e.SteamAvatarUrl).HasColumnName("steam_avatar_url");
         entity.Property(e => e.SteamLinkedAt).HasColumnName("steam_linked_at");
         entity.Property(e => e.CreatedAt).HasColumnName("created_at");
