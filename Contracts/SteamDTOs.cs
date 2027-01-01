@@ -371,7 +371,7 @@ public sealed class SteamWishlistImportItem
 {
     public SteamWishlistPriceDto? Steam { get; set; }
     public SteamWishlistBrowserObservation? Akp { get; set; }
-    public SteamWishlistBrowserObservation? ArchivedCatalog { get; set; }
+    public Dictionary<string, SteamWishlistBrowserObservation>? Sources { get; set; }
     public bool? IsDlc { get; set; }
     public bool? OnlineHeavy { get; set; }
     public int AppId { get; set; }
@@ -381,7 +381,7 @@ public sealed class SteamWishlistImportItem
     public string? HeaderImageUrl { get; set; }
 }
 
-/// <summary>A recommendation chosen by hand. It lasts until one of these prices drops or the archive changes.</summary>
+/// <summary>A recommendation chosen by hand.</summary>
 public sealed class SteamWishlistDecision
 {
     public static readonly string[] Actions = ["superDeal", "steamOpportunity", "smallBuy", "keyDeal", "keyshop", "available", "offer", "wait"];
@@ -393,7 +393,9 @@ public sealed class SteamWishlistDecision
     public int? KeyMinor { get; set; }
     public string? Currency { get; set; }
     /// <summary>"available", "missing" or "unknown" when it was chosen.</summary>
-    public string Archive { get; set; } = "unknown";
+    public string Alternative { get; set; } = "unknown";
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public Dictionary<string, JsonElement>? Extra { get; set; }
     public DateTime DecidedAt { get; set; }
 }
 
@@ -482,22 +484,30 @@ public sealed class SteamWishlistBrowserObservation
     public string? Edition { get; set; }
     public string? Region { get; set; }
     public string? Merchant { get; set; }
-    public string? Variant { get; set; }
+    public string? BadgeId { get; set; }
+    public string? Size { get; set; }
+    public string? CoverUrl { get; set; }
+    public string[]? Tags { get; set; }
+    public SteamWishlistSourceLink[]? Links { get; set; }
+    public bool AlreadyAvailable { get; set; }
     public DateTime? CheckedAt { get; set; }
-    public string? CatalogSource { get; set; }
-    public string? CatalogCoverage { get; set; }
     public int? ReleaseYear { get; set; }
     public SteamWishlistUnverifiedGift? UnverifiedGift { get; set; }
-    public SteamWishlistArchiveDetails? ArchiveDetails { get; set; }
     public string? CorrectionSource { get; set; }
-    public JsonElement? CatalogOriginal { get; set; }
     public SteamWishlistBrowserObservation? Previous { get; set; }
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public Dictionary<string, JsonElement>? Extra { get; set; }
+}
+
+public sealed class SteamWishlistSourceLink
+{
+    public string Id { get; set; } = string.Empty;
+    public string LabelEs { get; set; } = string.Empty;
+    public string LabelEn { get; set; } = string.Empty;
+    public string Href { get; set; } = string.Empty;
 }
 
 public sealed record SteamWishlistUnverifiedGift(long FinalMinor, string Currency, string Merchant);
-public sealed record SteamWishlistArchiveDetails(string? Size, string? ArchiveLink,
-    string? CoverUrl = null, string[]? Tags = null, string[]? ArchiveLinks = null);
-
 public sealed record SteamWishlistBrowserTask(Guid Lease, string Provider, int AppId, string Name, string Country, bool Probe, string? PreviousUrl = null, bool? IsDlc = null, IReadOnlyList<string>? Upcoming = null);
 
 public sealed record SteamWishlistBrowserReport(Guid Lease, SteamWishlistBrowserObservation Result);

@@ -14,6 +14,7 @@ public sealed partial class SteamWishlistAnalysisJobService
 
     public async Task<SteamWishlistBrowserTask?> ClaimBrowserAsync(int userId, Guid jobId, CancellationToken token, string? lane = null)
     {
+        if (lane is not (null or "akp")) return null;
         await using var transaction = await db.Database.BeginTransactionAsync(token);
         var job = await db.SteamWishlistAnalysisJobs.SingleOrDefaultAsync(value =>
             value.Id == jobId && value.ActiveUserId == userId && (lane != null || value.State == "waitingBrowser") && !value.CancelRequested, token);
@@ -26,16 +27,15 @@ public sealed partial class SteamWishlistAnalysisJobService
         var batch = items[0];
         batch.Probed ??= [];
         foreach (var item in items) item.BrowserLease = null;
-        var providers = lane is null ? new[] { "akp", "archivedcatalog" }.OrderBy(batch.Probed.Contains).ToArray() : [lane];
+        var providers = new[] { "akp" };
         foreach (var provider in providers)
         {
-            var item = items.FirstOrDefault(entry => !(provider == "archivedcatalog" && entry.WaitForArchivedCatalogCatalog && Pending(entry)) &&
-                entry.Sources?.TryGetValue(provider, out var source) == true &&
+            var item = items.FirstOrDefault(entry => entry.Sources?.TryGetValue(provider, out var source) == true &&
                 BrowserPending(source));
             if (item is null) continue;
             if (item.Sources![provider].CheckedAt?.AddSeconds(10) > Now ||
                 items.Any(entry => entry.Sources?.TryGetValue(provider, out var source) == true &&
-                    source is { Reason: not "dlc", CatalogSource: null } &&
+                    source is { Reason: not "dlc" } &&
                     source.CheckedAt?.AddSeconds(1) > Now)) continue;
             var lease = new BrowserLease(Guid.NewGuid(), provider, lane is null && !batch.Probed.Contains(provider), Now.AddMinutes(2));
             if (lane is null) item.BrowserLease = lease;
@@ -44,7 +44,7 @@ public sealed partial class SteamWishlistAnalysisJobService
             await db.SaveChangesAsync(token);
             await transaction.CommitAsync(token);
             return new(lease.Id, provider, item.AppId, item.Name, job.Country, lease.Probe,
-                provider == "archivedcatalog" && !lease.Probe ? item.Sources[provider].Previous?.SourceUrl : null, item.IsDlc,
+                null, item.IsDlc,
                 provider == "akp" && !lease.Probe
                     ? items.Where(entry => entry != item && entry.Sources?.TryGetValue(provider, out var source) == true && BrowserPending(source))
                         .Select(entry => entry.Name).Take(UpcomingTitles).ToList()
@@ -70,14 +70,14 @@ public sealed partial class SteamWishlistAnalysisJobService
         if (legacy) item.BrowserLease = null;
         else item.BrowserLeases!.Remove(lease.Provider);
         result.CheckedAt = Now;
+        // Only modules fill these in, and unknown fields from a browser are never stored.
+        result.Extra = null;
+        result.BadgeId = result.Size = result.CoverUrl = null;
+        result.Tags = null;
+        result.Links = null;
+        result.AlreadyAvailable = false;
         var provider = lease.Provider;
-        if (provider == "archivedcatalog" && item.IsDlc == true)
-        {
-            Store(job, items, releaseLease: false);
-            await db.SaveChangesAsync(token);
-            await transaction.CommitAsync(token);
-            return true;
-        }
+        if (provider != "akp") return false;
         if (lease.Probe)
         {
             items[0].Probed!.Add(provider);
@@ -91,9 +91,7 @@ public sealed partial class SteamWishlistAnalysisJobService
         }
         if (lease.Probe && result.Status is ("blocked" or "unavailable") || failures >= MaxBrowserFailures)
         {
-            if (provider == "archivedcatalog") items[0].ArchivedCatalogBrowserBlockedReason = result.Reason ?? result.Status;
-            foreach (var entry in items.Where(entry => BrowserPending(entry.Sources![provider]) &&
-                !(provider == "archivedcatalog" && entry.WaitForArchivedCatalogCatalog && Pending(entry))))
+            foreach (var entry in items.Where(entry => entry.Sources?.TryGetValue(provider, out var pending) == true && BrowserPending(pending)))
             {
                 var skipped = entry.Sources![provider];
                 skipped.Status = "skipped";
@@ -107,7 +105,6 @@ public sealed partial class SteamWishlistAnalysisJobService
             result.Attempts = item.Sources![provider].Attempts + 1;
             if (result.Status is ("unavailable" or "blocked") && result.Attempts < 2) result.Status = "pending";
             result.Previous = result.Status == "ok" ? null : item.Sources[provider].Previous;
-            if (result.Status != "ok") result.CatalogCoverage = item.Sources[provider].CatalogCoverage;
             item.Sources[provider] = result;
         }
         Store(job, items, releaseLease: false);
@@ -119,18 +116,11 @@ public sealed partial class SteamWishlistAnalysisJobService
         return true;
     }
 
-    private void SkipBlockedArchivedCatalog(List<Entry> items, SteamWishlistBrowserObservation source)
-    {
-        if (items[0].ArchivedCatalogBrowserBlockedReason is not { } reason) return;
-        source.Status = "skipped";
-        source.Reason = reason;
-        source.CheckedAt = Now;
-    }
-
     private static bool ValidBrowserResult(BrowserLease lease, SteamWishlistBrowserObservation value)
     {
-        if (value.Previous is not null || value.CatalogSource is not null || value.CatalogCoverage is not null ||
-            value.CorrectionSource is not null || value.CatalogOriginal is not null || value.ArchiveDetails is not null) return false;
+        if (lease.Provider != "akp" || value.Previous is not null || value.CorrectionSource is not null ||
+            value.Extra is { Count: > 0 } || value.BadgeId is not null || value.Size is not null ||
+            value.CoverUrl is not null || value.Tags is not null || value.AlreadyAvailable) return false;
         if (value.ReleaseYear is < 1900 or > 2099 || value.ReleaseYear is not null && lease.Provider != "akp") return false;
         if (value.UnverifiedGift is { } gift && (lease.Probe || lease.Provider != "akp" || value.SourceUrl is null ||
             value.Status is not ("ok" or "unknown") || value.Status == "unknown" && value.Reason != "ambiguousOffer" ||
@@ -143,14 +133,12 @@ public sealed partial class SteamWishlistAnalysisJobService
             (lease.Probe && value.Status == "unknown")) return false;
         if (value.SourceUrl is { } url && (url.Length > 500 || !Uri.TryCreate(url, UriKind.Absolute, out var uri)
             || uri.Scheme != "https" || !uri.IsDefaultPort || uri.UserInfo.Length != 0
-            || uri.Host != (lease.Provider == "akp" ? "www.allkeyshop.com" : "archived-source.invalid"))) return false;
+            || uri.Host != "www.allkeyshop.com")) return false;
         if (new[] { value.Edition, value.Region, value.Merchant }.Any(text => text?.Length > 120)) return false;
         if (lease.Probe || value.Status != "ok")
-            return value.FinalMinor is null && value.Currency is null && value.Variant is null;
+            return value.FinalMinor is null && value.Currency is null;
         if (value.SourceUrl is null) return false;
-        return lease.Provider == "akp"
-            ? value.FinalMinor is > 0 and <= 10000000 && value.Currency is "EUR" or "USD" or "GBP" && value.Variant is null
-            : value.FinalMinor is null && value.Currency is null && value.Variant is "with" or "without" or "standard" or "unknown";
+        return value.FinalMinor is > 0 and <= 10000000 && value.Currency is "EUR" or "USD" or "GBP";
     }
 
     private static bool DifferentRelease(Entry item, SteamWishlistBrowserObservation offer) =>

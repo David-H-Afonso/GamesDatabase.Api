@@ -6,6 +6,7 @@ using GamesDatabase.Api.Contracts.Steam;
 using GamesDatabase.Api.Domain.Entities;
 using GamesDatabase.Api.Infrastructure.Persistence;
 using GamesDatabase.Api.Application.Services.Steam;
+using GamesDatabase.Sources;
 using Microsoft.EntityFrameworkCore;
 
 namespace GamesDatabase.Api.Application.Services;
@@ -16,7 +17,8 @@ public sealed partial class SteamWishlistAnalysisJobService(
     ISteamStoreService store,
     TimeProvider clock,
     SteamWishlistAnalysisSignal signal,
-    ArchivedCatalogWishlistCatalog archivedCatalogCatalog,
+    WishlistSourceRegistry sourceRegistry,
+    WishlistLinkPolicy linkPolicy,
     GgDealsKeyPrices keyPrices,
     ILogger<SteamWishlistAnalysisJobService> logger) : ISteamWishlistAnalysisJobService
 {
@@ -29,10 +31,6 @@ public sealed partial class SteamWishlistAnalysisJobService(
         public BrowserLease? BrowserLease { get; set; }
         public Dictionary<string, BrowserLease>? BrowserLeases { get; set; }
         public HashSet<string>? Probed { get; set; }
-        public bool WaitForArchivedCatalogCatalog { get; set; }
-        public string? ArchivedCatalogBrowserBlockedReason { get; set; }
-        /// <summary>One game checked on request: its archive is looked up in the browser even when the daily catalog lacks it.</summary>
-        public bool RecheckInBrowser { get; set; }
         public bool KeyPricesAsked { get; set; }
         /// <summary>Failures in a row per provider, kept on the first entry of the job.</summary>
         public Dictionary<string, int>? Failures { get; set; }
@@ -67,26 +65,13 @@ public sealed partial class SteamWishlistAnalysisJobService(
                 }
             }
         }
-        await Task.WhenAll(results.Values.Where(item => item.IsDlc != true && item.Sources?.ContainsKey("archivedcatalog") == true)
-            .Select(async item =>
-            {
-                var source = item.Sources!["archivedcatalog"];
-                var verified = source.Status == "ok" ? source : source.Previous;
-                if (verified?.SourceUrl is null) return;
-                var (catalog, _) = await archivedCatalogCatalog.FindAsync(item.Name, token, releaseYear: item.SteamReleaseYear);
-                if (catalog?.SourceUrl == verified.SourceUrl &&
-                    EquivalentVariant(verified.Variant, catalog.Variant))
-                {
-                    verified.ArchiveDetails = catalog.ArchiveDetails;
-                    verified.CatalogSource ??= catalog.CatalogSource;
-                }
-            }));
         foreach (var item in await ReadManualObservationsAsync(userId, country, token))
         {
             if (!results.TryGetValue(item.AppId, out var output))
                 results[item.AppId] = output = new() { AppId = item.AppId, Name = item.Name, Sources = new() };
             foreach (var (provider, source) in item.Sources ?? []) output.Sources![provider] = source;
         }
+        foreach (var item in results.Values) item.Sources = PublicSources(item.Sources);
         return results.Values.ToList();
     }
 
@@ -104,7 +89,7 @@ public sealed partial class SteamWishlistAnalysisJobService(
     }
     private static DateTime Utc(DateTime date) => DateTime.SpecifyKind(date, DateTimeKind.Utc);
 
-    private static SteamWishlistAnalysisJobDto Snapshot(SteamWishlistAnalysisJob job)
+    private SteamWishlistAnalysisJobDto Snapshot(SteamWishlistAnalysisJob job)
     {
         var items = Entries(job);
         return new()
@@ -131,7 +116,7 @@ public sealed partial class SteamWishlistAnalysisJobService(
                 ErrorCode = item.ErrorCode,
                 IsDlc = item.IsDlc,
                 OnlineHeavy = item.OnlineHeavy,
-                Sources = item.Sources,
+                Sources = PublicSources(item.Sources),
                 KeyPrices = item.KeyPrices
             }).ToList()
         };
@@ -144,13 +129,14 @@ public sealed partial class SteamWishlistAnalysisJobService(
             // With every game read, only the browser checks are given up: the analysis did finish.
             var unread = items.Any(Pending);
             foreach (var item in items.Where(Pending)) item.Status = "cancelled";
-            foreach (var source in items.SelectMany(item => item.Sources?.Values.AsEnumerable() ?? []).Where(BrowserPending))
+            foreach (var source in items.SelectMany(item => item.Sources ?? []).Where(pair => pair.Key == "akp" || sourceRegistry.Contains(pair.Key))
+                .Select(pair => pair.Value).Where(BrowserPending))
                 source.Status = "cancelled";
             job.State = unread ? "cancelled" : "completedPartial";
         }
         else if (!items.Any(Pending))
         {
-            job.State = items.Any(item => item.Sources?.Values.Any(BrowserPending) == true)
+            job.State = items.Any(item => item.Sources?.TryGetValue("akp", out var source) == true && BrowserPending(source))
                 ? "waitingBrowser"
                 : items.Any(item => item.Sources is not null &&
                     (item.Status != "ok" || item.Sources.Values.Any(source => source.Status != "ok")))
@@ -231,13 +217,13 @@ public sealed partial class SteamWishlistAnalysisJobService(
             AppId = item.SteamAppId,
             Name = item.Name,
             Status = "pending",
-            // The existing one-game refresh is an explicit DealForge recheck.
-            WaitForArchivedCatalogCatalog = request.BrowserSources && archivedCatalogCatalog.Enabled,
-            RecheckInBrowser = request.AppId.HasValue,
-            Sources = request.BrowserSources ? new() { ["akp"] = new(), ["archivedcatalog"] = new() } : null
+            Sources = request.BrowserSources
+                ? sourceRegistry.Sources.ToDictionary(source => source.Id, _ => new SteamWishlistBrowserObservation())
+                : null
         }).ToList();
         if (request.BrowserSources)
         {
+            foreach (var item in items) item.Sources!["akp"] = new();
             var previous = (await GetObservationsAsync(userId, country, token)).ToDictionary(item => item.AppId);
             foreach (var item in items)
             {
@@ -250,7 +236,6 @@ public sealed partial class SteamWishlistAnalysisJobService(
                     if (source.Status == "ok") source.Previous = null;
                     pending.Previous = source.Status == "ok" ? source : source.Previous;
                 }
-                if (!item.WaitForArchivedCatalogCatalog) SkipDlcArchivedCatalog(item);
             }
         }
         var job = new SteamWishlistAnalysisJob
@@ -409,14 +394,9 @@ public sealed partial class SteamWishlistAnalysisJobService(
 
             var price = app.PriceOverview;
             var isKnownPrice = app.IsFree || price?.Final is >= 0 && !string.IsNullOrWhiteSpace(price.Currency);
-            var localArchivedCatalog = item.WaitForArchivedCatalogCatalog &&
-                string.Equals(app.Type, "game", StringComparison.OrdinalIgnoreCase) &&
-                app.ReleaseDate is not null && !string.IsNullOrWhiteSpace(app.Name)
-                ? await archivedCatalogCatalog.FindAsync(app.Name, token, releaseYear: ReleaseYear(app.ReleaseDate.Date))
-                : (Observation: (SteamWishlistBrowserObservation?)null, Coverage: (string?)null);
-            // A match for a game that is not out yet is an older one with the same name; only its absence counts.
-            if (localArchivedCatalog.Observation is not null && app.ReleaseDate?.ComingSoon != false)
-                localArchivedCatalog = (null, null);
+            var moduleResults = item.Sources is null ? [] : await ReadModulesAsync(
+                item.AppId, app.Name ?? item.Name, ReleaseYear(app.ReleaseDate?.Date),
+                string.Equals(app.Type, "dlc", StringComparison.OrdinalIgnoreCase), false, token);
             var snapshot = new SteamWishlistPriceSnapshot
             {
                 UserId = job.UserId,
@@ -455,32 +435,11 @@ public sealed partial class SteamWishlistAnalysisJobService(
             }
             if (item.Sources?.TryGetValue("akp", out var key) == true && DifferentRelease(item, key))
                 item.Sources["akp"] = RejectDifferentRelease(key);
-            SkipDlcArchivedCatalog(item);
-            if (item.WaitForArchivedCatalogCatalog && item.Sources?["archivedcatalog"] is { Status: "pending" } archivedCatalog)
+            foreach (var (id, result) in moduleResults)
             {
-                var previous = archivedCatalog.Previous;
-                var local = localArchivedCatalog.Observation;
-                // A verified browser result or explicit correction wins if the daily data disagrees.
-                if (local is not null && (previous is null || previous.CorrectionSource is null &&
-                    (previous.CatalogSource == local.CatalogSource ||
-                     previous.SourceUrl == local.SourceUrl && EquivalentVariant(previous.Variant, local.Variant))))
-                    item.Sources["archivedcatalog"] = local;
-                // The daily catalog lists every archive, so opening the site for a missing one only adds minutes.
-                else if (localArchivedCatalog.Coverage is not null && previous is null && !item.RecheckInBrowser)
-                    item.Sources["archivedcatalog"] = new()
-                    {
-                        Status = "unknown",
-                        // A possible match is left for the user: it must never read as "no archive".
-                        Reason = localArchivedCatalog.Coverage == "catalogNoCandidate" ? "noExactMatch" : null,
-                        CheckedAt = Now,
-                        CatalogSource = "archivedcatalogDaily",
-                        CatalogCoverage = localArchivedCatalog.Coverage
-                    };
-                else
-                {
-                    archivedCatalog.CatalogCoverage = local is not null ? "catalogNeedsReview" : localArchivedCatalog.Coverage;
-                    SkipBlockedArchivedCatalog(items, archivedCatalog);
-                }
+                if (item.Sources?.TryGetValue(id, out var pending) != true || pending is null) continue;
+                result.Previous = result.Status == "ok" ? null : pending.Previous;
+                item.Sources[id] = result;
             }
             item.Status = isKnownPrice ? "ok" : "unknown";
             item.ErrorCode = isKnownPrice ? null : "steamPriceUnknown";
@@ -490,11 +449,6 @@ public sealed partial class SteamWishlistAnalysisJobService(
             logger.LogInformation(
                 "Wishlist analysis {JobId} AppID {AppId} market {Country}: Steam {Status}, reason {Reason}",
                 job.Id, item.AppId, job.Country, item.Status, item.ErrorCode);
-            if (item.WaitForArchivedCatalogCatalog && item.Sources?.TryGetValue("archivedcatalog", out var catalogResult) == true)
-                logger.LogInformation(
-                    "Wishlist analysis {JobId} AppID {AppId} market {Country}: ArchivedCatalog catalog {Status}, coverage {Coverage}, reason {Reason}",
-                    job.Id, item.AppId, job.Country, catalogResult.Status, catalogResult.CatalogCoverage,
-                    catalogResult.Reason ?? (catalogResult.Status == "pending" && catalogResult.CatalogCoverage is null ? "catalogUnavailable" : null));
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
         catch (Exception error)
@@ -510,15 +464,6 @@ public sealed partial class SteamWishlistAnalysisJobService(
 
     private static int? ReleaseYear(string? date) =>
         Regex.Match(date ?? "", @"\b(?:19|20)\d{2}\b") is { Success: true } year ? int.Parse(year.Value) : null;
-
-    private void SkipDlcArchivedCatalog(Entry item)
-    {
-        if (item.IsDlc == true && item.Sources?.TryGetValue("archivedcatalog", out var source) == true)
-            item.Sources["archivedcatalog"] = new() { Status = "skipped", Reason = "dlc", CheckedAt = Now, Previous = source.Previous };
-    }
-
-    private static bool EquivalentVariant(string? left, string? right) =>
-        left is null or "unknown" || left == right || left == "standard" && right == "without";
 
     private async Task RecordFailure(Guid jobId, int appId, string workerId, string errorCode, bool retry, CancellationToken token, int? retryAfterSeconds = null)
     {
@@ -543,9 +488,9 @@ public sealed partial class SteamWishlistAnalysisJobService(
         {
             item.Status = "unknown";
             item.ErrorCode = "steamPriceUnknown";
-            SkipDlcArchivedCatalog(item);
-            if (item.WaitForArchivedCatalogCatalog && item.Sources?["archivedcatalog"] is { Status: "pending" } archivedCatalog)
-                SkipBlockedArchivedCatalog(items, archivedCatalog);
+            foreach (var source in sourceRegistry.Sources)
+                if (item.Sources?.TryGetValue(source.Id, out var pending) == true && pending.Status == "pending")
+                    item.Sources[source.Id] = new() { Status = "unavailable", Reason = "unreachable", CheckedAt = Now, Previous = pending.Previous };
             if (!job.CancelRequested)
             {
                 db.SteamWishlistPriceSnapshots.Add(new SteamWishlistPriceSnapshot

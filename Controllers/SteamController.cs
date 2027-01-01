@@ -1,4 +1,5 @@
 using GamesDatabase.Api.Application.Interfaces;
+using GamesDatabase.Api.Application.Services;
 using GamesDatabase.Api.Contracts.Steam;
 using GamesDatabase.Api.Domain.Entities;
 using GamesDatabase.Api.Infrastructure.Persistence;
@@ -20,6 +21,8 @@ public class SteamController : BaseApiController
     private readonly ISteamArtworkService _artwork;
     private readonly ISteamWishlistAnalysisJobService _wishlistJobs;
     private readonly ISteamWishlistReader _wishlistReader;
+    private readonly WishlistSourceRegistry _sources;
+    private readonly WishlistLinkPolicy _links;
     private readonly GamesDbContext _db;
 
     public SteamController(
@@ -30,6 +33,8 @@ public class SteamController : BaseApiController
         ISteamArtworkService artwork,
         ISteamWishlistAnalysisJobService wishlistJobs,
         ISteamWishlistReader wishlistReader,
+        WishlistSourceRegistry sources,
+        WishlistLinkPolicy links,
         GamesDbContext db)
     {
         _profile = profile;
@@ -39,6 +44,8 @@ public class SteamController : BaseApiController
         _artwork = artwork;
         _wishlistJobs = wishlistJobs;
         _wishlistReader = wishlistReader;
+        _sources = sources;
+        _links = links;
         _db = db;
     }
 
@@ -157,6 +164,21 @@ public class SteamController : BaseApiController
         return AcceptedAtAction(nameof(GetSyncJob), new { jobId = result.Job!.Id }, result.Job);
     }
 
+    [HttpGet("wishlist/sources")]
+    public IActionResult GetWishlistSources([FromServices] WishlistSourceRegistry sources)
+    {
+        if (!CurrentUserId.HasValue) return Unauthorized();
+        return Ok(sources.Sources);
+    }
+
+    /// <summary>Link schemes the web may show. Always includes https; other schemes are enabled by the server administrator.</summary>
+    [HttpGet("wishlist/link-schemes")]
+    public IActionResult GetWishlistLinkSchemes()
+    {
+        if (!CurrentUserId.HasValue) return Unauthorized();
+        return Ok(_links.AllowedSchemes);
+    }
+
     /// <summary>Returns the current user's separately stored Steam wishlist.</summary>
     [HttpGet("wishlist")]
     public async Task<IActionResult> GetWishlist(CancellationToken cancellationToken)
@@ -178,7 +200,11 @@ public class SteamController : BaseApiController
                 OwnedAt = item.OwnedAt,
                 DecisionJson = item.DecisionJson
             }).ToListAsync(cancellationToken);
-        foreach (var item in items) item.Decision = ReadDecision(item.DecisionJson);
+        foreach (var item in items)
+        {
+            item.Decision = ReadDecision(item.DecisionJson);
+            if (item.Decision is not null) item.Decision.Extra = null;
+        }
         return Ok(items);
     }
 
@@ -230,13 +256,15 @@ public class SteamController : BaseApiController
             request.Country is not { Length: 2 } || !request.Country.All(char.IsAsciiLetterUpper) ||
             request.SteamMinor is < 0 or > 10000000 || request.KeyMinor is < 0 or > 10000000 ||
             request.Currency is { } currency && (currency.Length != 3 || !currency.All(char.IsAsciiLetterUpper)) ||
-            request.Archive is not ("available" or "missing" or "unknown")))
+            request.Alternative is not ("available" or "missing" or "unknown")))
             return BadRequest(new { code = "invalidWishlistDecision" });
         var item = await _db.SteamWishlistItems.SingleOrDefaultAsync(value =>
             value.UserId == owner && value.SteamAppId == appId && value.RemovedAt == null, cancellationToken);
         if (item is null) return NotFound();
+        request.Extra = ReadDecision(item.DecisionJson)?.Extra;
         request.DecidedAt = DateTime.UtcNow;
         item.DecisionJson = request.Action is null ? null : System.Text.Json.JsonSerializer.Serialize(request, DecisionJson);
+        request.Extra = null;
         item.UpdatedAt = DateTime.UtcNow;
         await _db.SaveChangesAsync(cancellationToken);
         return Ok(new { decision = request.Action is null ? null : request });
@@ -431,18 +459,24 @@ public class SteamController : BaseApiController
                 OnlineHeavy = old?.OnlineHeavy ?? item.OnlineHeavy,
                 Sources = new()
             };
-            foreach (var (provider, source, host) in new[] {
-                ("akp", item.Akp, "www.allkeyshop.com"), ("archivedcatalog", item.ArchivedCatalog, "archived-source.invalid") })
+            var incomingSources = (item.Sources ?? new()).Where(pair => _sources.Contains(pair.Key)).ToDictionary();
+            if (item.Akp is not null) incomingSources["akp"] = item.Akp;
+            foreach (var (provider, source) in incomingSources)
             {
                 if (source?.CheckedAt is not { } checkedAt || !ValidImportDate(checkedAt, now) ||
                     old?.Sources?.GetValueOrDefault(provider)?.CheckedAt is { } prior && checkedAt <= prior ||
                     source.Status is not ("ok" or "unknown" or "blocked" or "unavailable" or "skipped") ||
                     source.SourceUrl is { } address && (address.Length > 500 || !Uri.TryCreate(address, UriKind.Absolute, out var url) ||
-                        url.Scheme != "https" || url.Host != host || !url.IsDefaultPort || url.UserInfo.Length != 0)) continue;
-                if (source.Status == "ok" && (source.SourceUrl is null || (provider == "akp"
-                    ? source.FinalMinor is not (> 0 and <= 10000000) || source.Currency is not ("EUR" or "USD" or "GBP")
-                    : source.Variant is not ("with" or "without" or "standard" or "unknown")))) continue;
-                if (new[] { source.Edition, source.Region, source.Merchant, source.Reason, source.CatalogCoverage }
+                        url.Scheme != "https" || provider == "akp" && url.Host != "www.allkeyshop.com" || !url.IsDefaultPort || url.UserInfo.Length != 0)) continue;
+                if (source.Status == "ok" && provider == "akp" && (source.SourceUrl is null ||
+                    source.FinalMinor is not (> 0 and <= 10000000) || source.Currency is not ("EUR" or "USD" or "GBP"))) continue;
+                if (provider != "akp" &&
+                    (source.BadgeId is { } badge && !_sources.Sources.Single(info => info.Id == provider).Badges.Any(value => value.Id == badge) ||
+                     source.Size?.Length > 120 || source.Tags is { Length: > 20 } ||
+                     source.Tags?.Any(tag => tag is null || tag.Length > 120) == true ||
+                     source.CoverUrl is { } cover && (cover.Length > 500 || !Uri.TryCreate(cover, UriKind.Absolute, out var coverUri) ||
+                         coverUri.Scheme != "https" || coverUri.UserInfo.Length != 0))) continue;
+                if (new[] { source.Edition, source.Region, source.Merchant, source.Reason }
                     .Any(text => text?.Length > 120)) continue;
                 restored.Sources[provider] = new()
                 {
@@ -455,8 +489,12 @@ public class SteamController : BaseApiController
                     Edition = source.Edition,
                     Region = source.Region,
                     Merchant = source.Merchant,
-                    Variant = provider == "archivedcatalog" ? source.Variant : null,
-                    CatalogCoverage = provider == "archivedcatalog" ? source.CatalogCoverage : null,
+                    BadgeId = provider != "akp" ? source.BadgeId : null,
+                    Size = provider != "akp" ? source.Size : null,
+                    CoverUrl = provider != "akp" ? source.CoverUrl : null,
+                    Tags = provider != "akp" ? source.Tags : null,
+                    Links = provider != "akp" ? _links.SanitizeImported(source.Links) : null,
+                    AlreadyAvailable = provider != "akp" && source.AlreadyAvailable,
                     UnverifiedGift = provider == "akp" && source.UnverifiedGift is { } gift &&
                         gift.FinalMinor is > 0 and <= 10000000 && gift.Currency is "EUR" or "USD" or "GBP" &&
                         gift.Merchant is { Length: > 0 and <= 120 } &&
@@ -598,12 +636,12 @@ public class SteamController : BaseApiController
     {
         if (CurrentUserId is not int owner) return Unauthorized();
         if (request.Country is not ("ES" or "DE" or "FR" or "GB" or "US") ||
-            request.Provider is not ("akp" or "archivedcatalog") || request.Decision is not ("found" or "missing" or "auto"))
+            request.Provider != "akp" && !_sources.Contains(request.Provider) || request.Decision is not ("found" or "missing" or "auto"))
             return BadRequest(new { code = "invalidWishlistOverride" });
-        var host = request.Provider == "akp" ? "www.allkeyshop.com" : "archived-source.invalid";
         if (request.Decision == "found" && (request.SourceUrl is not { Length: > 0 and <= 500 } address ||
             !Uri.TryCreate(address, UriKind.Absolute, out var url) || url.Scheme != "https" ||
-            url.Host != host || !url.IsDefaultPort || url.UserInfo.Length != 0 || url.AbsolutePath == "/"))
+            request.Provider == "akp" && (url.Host != "www.allkeyshop.com" || url.AbsolutePath == "/") ||
+            !url.IsDefaultPort || url.UserInfo.Length != 0))
             return BadRequest(new { code = "invalidWishlistOverride" });
         await using var transaction = await _db.Database.BeginTransactionAsync(token);
         var game = await _db.SteamWishlistItems.SingleOrDefaultAsync(item =>

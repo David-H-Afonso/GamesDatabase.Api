@@ -19,5 +19,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\GamesDatabase.Api.csproj" />
+    <ProjectReference Include="..\..\examples\OtherLibraries\OtherLibraries.csproj" />
+    <ProjectReference Include="..\TestSources\TestSources.csproj" />
   </ItemGroup>
 </Project>

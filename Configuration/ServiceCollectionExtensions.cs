@@ -296,7 +296,8 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IMetadataAutofillJobService, MetadataAutofillJobService>();
         if (!environment.IsEnvironment("Testing")) services.AddHostedService<MetadataAutofillWorker>();
         services.AddSingleton<SteamWishlistAnalysisSignal>();
-        services.AddSingleton<ArchivedCatalogWishlistCatalog>();
+        services.AddSingleton<WishlistLinkPolicy>();
+        services.AddSingleton<WishlistSourceRegistry>();
         services.AddSingleton<GgDealsKeyPrices>();
         // The key travels in the address: no request logging and no redirects.
         services.AddHttpClient(GgDealsKeyPrices.ClientName, client =>

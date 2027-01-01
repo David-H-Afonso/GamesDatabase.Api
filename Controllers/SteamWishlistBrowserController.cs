@@ -81,7 +81,7 @@ public sealed class SteamWishlistBrowserController(
     public async Task<IActionResult> Claim(Guid jobId, [FromQuery] string? provider, CancellationToken token)
     {
         if (ReadOwner(jobId) is not int owner) return Unauthorized();
-        if (provider is not (null or "akp" or "archivedcatalog")) return BadRequest();
+        if (provider is not (null or "akp")) return NoContent();
         var job = jobId == Guid.Empty ? await jobs.GetCurrentAsync(owner, token) : await jobs.GetAsync(owner, jobId, token);
         if (job is null || job.FinishedAt is not null || job.CancelRequested)
             return jobId == Guid.Empty ? NoContent() : StatusCode(410);

@@ -155,14 +155,18 @@ internal static class FullBackupFixture
         New<SteamAchievementSet>(x => { x.GameId = second.Id; x.SteamAppId = 3195580; x.GroupId = 1; x.IsPublic = false; x.IsActive = false; });
         New<SteamAchievement>(x => { x.GameId = second.Id; x.SteamAppId = 3195580; x.ApiName = "ACH_1"; x.IsActive = false; });
         New<SteamAchievement>(x => { x.GameId = null; x.SteamAppId = 10; x.ApiName = "ACH_2"; });
-        New<SteamWishlistItem>(x => x.SteamAppId = 400);
+        New<SteamWishlistItem>(x =>
+        {
+            x.SteamAppId = 400;
+            x.DecisionJson = """{"action":"wait","country":"ES","futureDecision":{"value":42}}""";
+        });
         New<SteamReplay>(x => { x.Year = 2026; x.DataJson = "{\"seconds\":3600}"; });
         New<SteamWishlistPriceSnapshot>(x => { x.SteamAppId = 400; x.Status = "ok"; x.DiscountPercent = 25; });
         foreach (var (state, key) in new[] { ("manual", "manual:400:akp"), ("completed", "import") })
             New<SteamWishlistAnalysisJob>(x =>
             {
                 x.State = state; x.RequestHash = key; x.Country = "ES"; x.ClientRequestId = Guid.NewGuid();
-                x.ItemsJson = "[{\"appId\":400,\"name\":\"Wished\"}]";
+                x.ItemsJson = """[{"appId":400,"name":"Wished","sources":{"old-source":{"status":"ok","futureObservation":{"value":42}}}}]""";
                 x.ActiveUserId = null; x.LeaseOwner = null; x.LeaseUntil = null; x.NextAttemptAt = null; x.CancelRequested = false;
             });
         New<DuplicateGameDismissal>(x => { x.GameIdA = first.Id; x.GameIdB = second.Id; });

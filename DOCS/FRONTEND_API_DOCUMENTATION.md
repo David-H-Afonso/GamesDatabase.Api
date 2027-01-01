@@ -93,7 +93,7 @@ normal authenticated bearer session and are scoped to the current user:
 - `PUT /api/steam/wishlist/{appId}/decision` saves the recommendation chosen by hand
   together with the prices it was chosen at; `{ "action": null }` goes back to the
   automatic one. The web keeps it until Steam's price drops, the key drops 5 % or more,
-  or the ArchivedCatalog archive appears or disappears; a failed read never ends it.
+  or the alternative becomes available or unavailable; a failed read never ends it.
 - `POST /api/steam/wishlist/import` accepts `{ "complete": false, "source":
   "steam-browser", "items": [{ "appId": 620, "name": "Portal 2", "position": 0 }] }`.
 
@@ -121,7 +121,11 @@ a fabricated negative. The worker resumes persisted requested work after restart
 No recurring refresh is scheduled.
 
 Set `browserSources: true` when starting an analysis to include AllKeyShop and
-ArchivedCatalog. After Steam work the job enters `waitingBrowser`; `DELETE` then gives up
+configured server-side modules. `GET /api/steam/wishlist/sources` lists module metadata and
+`GET /api/steam/wishlist/link-schemes` lists the allowed link schemes (always includes `https`;
+other schemes come from `Wishlist:Links:AllowedSchemes`). Module `Links` outside that list are
+omitted, and imports only restore `https` links.
+After Steam work the job enters `waitingBrowser` for AllKeyShop; `DELETE` then gives up
 only the remaining browser checks and ends it `completedPartial`. The owner can call
 `POST /api/steam/wishlist/analysis-jobs/{id}/browser/pair` for a seven-day,
 job-bound credential. The browser sends that credential in `X-DealForge-Token`

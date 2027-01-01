@@ -46,6 +46,24 @@ public sealed class FullBackupRoundTripTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Unknown_wishlist_source_and_decision_data_survive_a_full_copy()
+    {
+        var client = await ClientAsync(target, "Restored");
+        (await ImportAsync(client, copy)).EnsureSuccessStatusCode();
+        await WithUserAsync(target, "Restored", async (db, userId) =>
+        {
+            var item = await db.SteamWishlistItems.SingleAsync(x => x.UserId == userId && x.SteamAppId == 400);
+            Assert.Contains("futureDecision", item.DecisionJson);
+            var jobs = await db.SteamWishlistAnalysisJobs.Where(x => x.UserId == userId).ToListAsync();
+            Assert.All(jobs, job => Assert.Contains("futureObservation", job.ItemsJson));
+            return 0;
+        });
+        var response = await client.GetStringAsync("/api/steam/wishlist/observations?country=ES");
+        Assert.DoesNotContain("old-source", response);
+        Assert.DoesNotContain("futureObservation", response);
+    }
+
+    [Fact]
     public async Task The_same_copy_twice_changes_nothing_the_second_time()
     {
         var client = await ClientAsync(target, "Restored");

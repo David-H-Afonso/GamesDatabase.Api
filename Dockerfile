@@ -13,6 +13,7 @@ RUN case "$TARGETARCH" in \
 
 # Copy csproj and restore dependencies
 COPY GamesDatabase.Api.csproj .
+COPY GamesDatabase.Sources/GamesDatabase.Sources.csproj GamesDatabase.Sources/
 RUN dotnet restore GamesDatabase.Api.csproj --arch "$(cat /tmp/dotnet-arch)"
 
 # Copy everything else and build
