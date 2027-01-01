@@ -35,7 +35,7 @@ public sealed class SteamArtworkTests
         public Task<SteamAppDetailsDto?> GetAppDetailsAsync(int appId, CancellationToken cancellationToken = default) { DetailCalls++; return Task.FromResult(Details); }
         public Task<SteamStoreAppData?> GetAppDetailsForCountryAsync(int appId, string country, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<string?> GetCommunityIconUrlAsync(int appId, CancellationToken cancellationToken = default) { IconCalls++; return Task.FromResult(Icon); }
-        public Task<SteamReviewSummaryDto?> GetReviewSummaryAsync(int appId) => Task.FromResult<SteamReviewSummaryDto?>(null);
+        public Task<SteamReviewSummaryDto?> GetReviewSummaryAsync(int appId, CancellationToken cancellationToken = default) => Task.FromResult<SteamReviewSummaryDto?>(null);
         public Task<List<SteamStoreSearchItemDto>> SearchStoreAsync(string query) => Task.FromResult(new List<SteamStoreSearchItemDto>());
         public Task<string?> GetLibraryCoverUrlAsync(int appId) => Task.FromResult(Assets?.CoverUrl);
     }

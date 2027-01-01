@@ -183,6 +183,25 @@ public sealed partial class PublicGameMetadataProvider(IHttpClientFactory client
         };
     }
 
+    public async Task<PublicGameMetadata?> SteamDbRatingAsync(int appId, CancellationToken cancellationToken, bool forceRefresh = false)
+    {
+        var key = $"metadata-steamdb-rating:{appId}";
+        if (forceRefresh || !cache.TryGetValue<SteamReviewSummaryDto>(key, out var reviews))
+        {
+            reviews = await steam.GetReviewSummaryAsync(appId, cancellationToken);
+            cache.Set(key, reviews, TimeSpan.FromHours(6));
+        }
+        if (reviews?.SteamDbRating is not { } rating) return null;
+        return new()
+        {
+            Identity = new() { Source = "steamreviews", Name = "Steam", SteamAppId = appId, Url = $"https://store.steampowered.com/app/{appId}/" },
+            Fields = new() { ["critic"] = rating },
+            CriticProvider = "SteamDB",
+            CriticUrl = $"https://steamdb.info/app/{appId}/",
+            CriticScope = "steam-edition"
+        };
+    }
+
     private async Task<CriticArticle> CriticArticleAsync(int? appId, string? wikidataId, CancellationToken token)
     {
         var none = new CriticArticle(null, []);

@@ -28,4 +28,6 @@ public interface IPublicGameMetadataProvider
     Task<List<PublicGameMetadata>> WikidataAsync(string name, int? appId, CancellationToken cancellationToken, string? selectedId = null, bool forceRefresh = false);
     /// <summary>The Metacritic score of one platform, or null when no public article states it for that platform.</summary>
     Task<PublicGameMetadata?> PlatformCriticAsync(int? appId, string? wikidataId, string platform, CancellationToken cancellationToken, bool forceRefresh = false) => Task.FromResult<PublicGameMetadata?>(null);
+    /// <summary>SteamDB's rating, calculated from Steam's own review figures: SteamDB itself is never read.</summary>
+    Task<PublicGameMetadata?> SteamDbRatingAsync(int appId, CancellationToken cancellationToken, bool forceRefresh = false) => Task.FromResult<PublicGameMetadata?>(null);
 }

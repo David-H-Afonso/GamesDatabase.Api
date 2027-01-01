@@ -26,6 +26,13 @@ public sealed class GameMetadataTests(GamesDatabaseApiFactory factory) : IClassF
         public bool NoWiki { get; set; }
         public int? OwnPlatformCritic { get; set; }
         public List<string> CriticPlatforms { get; } = [];
+        public int? SteamDbRating { get; set; }
+        public int RatingReads { get; private set; }
+        public Task<PublicGameMetadata?> SteamDbRatingAsync(int appId, CancellationToken token, bool forceRefresh = false)
+        {
+            RatingReads++;
+            return Task.FromResult<PublicGameMetadata?>(SteamDbRating is not { } rating ? null : new() { Identity = new() { Source = "steamreviews", Name = "Steam", SteamAppId = appId, Url = $"https://store.steampowered.com/app/{appId}/" }, Fields = new() { ["critic"] = rating }, CriticProvider = "SteamDB", CriticUrl = $"https://steamdb.info/app/{appId}/", CriticScope = "steam-edition" });
+        }
         public Task<PublicGameMetadata?> PlatformCriticAsync(int? appId, string? wikidataId, string platform, CancellationToken token, bool forceRefresh = false)
         {
             CriticPlatforms.Add(platform);
@@ -197,6 +204,37 @@ public sealed class GameMetadataTests(GamesDatabaseApiFactory factory) : IClassF
     }
 
     [Theory]
+    [InlineData(null, 74, 74, "SteamDB")]
+    [InlineData("Metacritic", 74, 94, "Metacritic")]
+    [InlineData("OpenCritic", 74, 94, "OpenCritic")]
+    [InlineData(null, null, null, null)]
+    public async Task SteamDb_rating_is_proposed_and_saved_only_when_no_critic_has_scored_the_game(string? listed, int? rating, int? expected, string? provider)
+    {
+        var sources = new PublicSources { SteamDbRating = rating }; sources.SteamFields.Remove("critic"); var supplemental = new DurationSource { RatingProvider = listed };
+        using var host = factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services => { services.RemoveAll<IPublicGameMetadataProvider>(); services.AddSingleton<IPublicGameMetadataProvider>(sources); services.RemoveAll<IGameDurationProvider>(); services.AddSingleton<IGameDurationProvider>(supplemental); }));
+        var owner = await Owner(host.Services, host.CreateClient()); var preview = await Preview2(owner.Client, owner.GameId);
+        Assert.Equal(listed is null ? 1 : 0, sources.RatingReads);
+        Assert.Equal(expected is null, preview.Notices.Contains("criticUnavailable"));
+        if (expected is null) { Assert.DoesNotContain(preview.Fields, field => field.Field == "critic"); return; }
+        var critic = Assert.Single(preview.Fields, field => field.Field == "critic"); Assert.Equal(expected, critic.Value.GetInt32()); Assert.Equal(provider, critic.CriticProvider);
+        var response = await Apply(owner.Client, owner.GameId, preview, "critic"); response.EnsureSuccessStatusCode(); var saved = (await response.Content.ReadFromJsonAsync<GameMetadataApplyDto>())!.Game;
+        Assert.Equal(expected, saved.Critic); Assert.Equal(provider, saved.CriticProvider);
+    }
+
+    [Theory]
+    [InlineData("Metacritic", 0)]
+    [InlineData("SteamDB", 1)]
+    public async Task SteamDb_rating_never_replaces_a_saved_critic_score_by_itself(string current, int reads)
+    {
+        var sources = new PublicSources { SteamDbRating = 74 }; sources.SteamFields.Remove("critic");
+        using var host = factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services => { services.RemoveAll<IPublicGameMetadataProvider>(); services.AddSingleton<IPublicGameMetadataProvider>(sources); services.RemoveAll<IGameDurationProvider>(); services.AddSingleton<IGameDurationProvider>(new DurationSource()); }));
+        var owner = await Owner(host.Services, host.CreateClient());
+        (await owner.Client.PutAsJsonAsync($"/api/games/{owner.GameId}", new { critic = 88, criticProvider = current })).EnsureSuccessStatusCode();
+        var preview = await Preview2(owner.Client, owner.GameId, overwrite: true);
+        Assert.Equal(reads, sources.RatingReads); Assert.Equal(reads, preview.Fields.Count(field => field.Field == "critic" && field.CriticProvider == "SteamDB"));
+    }
+
+    [Theory]
     [InlineData("Metacritic", 93)]
     [InlineData("OpenCritic", 94)]
     public async Task Critic_fallback_does_not_depend_on_requesting_durations_and_apply_binds_the_actual_provider(string provider, int score)
@@ -205,7 +243,7 @@ public sealed class GameMetadataTests(GamesDatabaseApiFactory factory) : IClassF
         using var host = factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services => { services.RemoveAll<IPublicGameMetadataProvider>(); services.AddSingleton<IPublicGameMetadataProvider>(sources); services.RemoveAll<IGameDurationProvider>(); services.AddSingleton<IGameDurationProvider>(supplemental); }));
         var owner = await Owner(host.Services, host.CreateClient()); var preview = await Preview2(owner.Client, owner.GameId);
         var critic = Assert.Single(preview.Fields, field => field.Field == "critic"); Assert.Equal(score, critic.Value.GetInt32()); Assert.Equal(provider, critic.CriticProvider); Assert.Equal("dekudeals", critic.Source); Assert.Equal("listed-platform", critic.CriticScope); Assert.NotNull(critic.CriticUrl); Assert.Equal(1, supplemental.Reads);
-        Assert.DoesNotContain(preview.Fields, field => field.Field is "story" or "completion"); Assert.Equal(provider == "OpenCritic", preview.Notices.Contains("steamDbNotAutomated"));
+        Assert.DoesNotContain(preview.Fields, field => field.Field is "story" or "completion");
         var response = await Apply(owner.Client, owner.GameId, preview, "critic"); response.EnsureSuccessStatusCode(); var saved = (await response.Content.ReadFromJsonAsync<GameMetadataApplyDto>())!.Game;
         Assert.Equal(score, saved.Critic); Assert.Equal(provider, saved.CriticProvider); Assert.Equal(12, saved.Grade); Assert.Equal(0, saved.ManualPlaytimeMinutes); Assert.Equal("My personal note", saved.Comment); Assert.Null(saved.SteamAppId); Assert.Null(saved.Story); Assert.Null(saved.Completion);
     }

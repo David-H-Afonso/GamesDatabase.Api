@@ -182,30 +182,26 @@ public class SteamStoreService : ISteamStoreService
         Price = cache.Price
     };
 
-    public async Task<SteamReviewSummaryDto?> GetReviewSummaryAsync(int appId)
+    /// <summary>The store's old "appreviews" address redirects to its home page. Null when the game has no reviews.</summary>
+    public async Task<SteamReviewSummaryDto?> GetReviewSummaryAsync(int appId, CancellationToken cancellationToken = default)
     {
-        var url = $"https://store.steampowered.com/appreviews/{appId}?json=1&language=all&review_type=all&purchase_type=all";
-        try
+        var requestJson = JsonSerializer.Serialize(new
         {
-            var response = await _httpClient.GetAsync(url);
-            if (!response.IsSuccessStatusCode) return null;
-
-            var json = await response.Content.ReadAsStringAsync();
-            using var doc = JsonDocument.Parse(json);
-
-            if (!doc.RootElement.TryGetProperty("query_summary", out var summary)) return null;
-
-            return new SteamReviewSummaryDto
-            {
-                TotalPositive = summary.TryGetProperty("total_positive", out var pos) ? pos.GetInt32() : 0,
-                TotalNegative = summary.TryGetProperty("total_negative", out var neg) ? neg.GetInt32() : 0
-            };
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error fetching review summary for AppID {AppId}", appId);
-            return null;
-        }
+            ids = new[] { new { appid = appId } },
+            context = new { language = "english", country_code = "ES" },
+            data_request = new { include_reviews = true }
+        });
+        using var response = await _httpClient.GetAsync($"https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json={Uri.EscapeDataString(requestJson)}", cancellationToken);
+        response.EnsureSuccessStatusCode();
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+        if (!document.RootElement.TryGetProperty("response", out var body)
+            || !body.TryGetProperty("store_items", out var items) || items.ValueKind != JsonValueKind.Array || items.GetArrayLength() == 0
+            || !items[0].TryGetProperty("reviews", out var reviews)
+            || !reviews.TryGetProperty("summary_filtered", out var summary)
+            || !summary.TryGetProperty("review_count", out var count) || !count.TryGetInt32(out var total)
+            || !summary.TryGetProperty("percent_positive", out var share) || !share.TryGetInt32(out var percent)
+            || total < 0 || percent is < 0 or > 100) return null;
+        return new() { ReviewCount = total, PercentPositive = percent };
     }
 
     public async Task<List<SteamStoreSearchItemDto>> SearchStoreAsync(string query)

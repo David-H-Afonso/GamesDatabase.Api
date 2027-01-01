@@ -20,10 +20,10 @@ public sealed class MetadataSteamFixture : ISteamApiService, ISteamStoreService
     public Task<SteamAppDetailsDto?> GetOrCacheAppDetailsAsync(int appId) => GetAppDetailsAsync(appId);
     public Task<SteamAppDetailsDto?> GetAppDetailsAsync(int appId, CancellationToken cancellationToken = default) => Task.FromResult<SteamAppDetailsDto?>(StoreDown ? null : new() { AppId = appId, Name = GameName, MetacriticScore = MetacriticScore });
     public Task<SteamStoreAppData?> GetAppDetailsForCountryAsync(int appId, string country, CancellationToken cancellationToken = default) => Task.FromResult<SteamStoreAppData?>(null);
-    public Task<SteamReviewSummaryDto?> GetReviewSummaryAsync(int appId)
+    public Task<SteamReviewSummaryDto?> GetReviewSummaryAsync(int appId, CancellationToken cancellationToken = default)
     {
         ReviewSummaryCalls++;
-        return Task.FromResult<SteamReviewSummaryDto?>(new() { TotalPositive = 95, TotalNegative = 5 });
+        return Task.FromResult<SteamReviewSummaryDto?>(new() { ReviewCount = 100, PercentPositive = 95 });
     }
     public Task<List<SteamStoreSearchItemDto>> SearchStoreAsync(string query) => Task.FromResult(new List<SteamStoreSearchItemDto> { new() { AppId = AppId, Name = GameName, HeroUrl = Assets().HeroUrl, CoverUrl = Assets().CoverUrl } });
     public Task<string?> GetCommunityIconUrlAsync(int appId, CancellationToken cancellationToken = default) => Task.FromResult(Assets().LogoUrl);

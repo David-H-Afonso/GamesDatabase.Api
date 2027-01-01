@@ -119,8 +119,11 @@ is repeated without its edition wording only to offer candidates.
   scope-specific cache revision does not reuse older filtered misses or parsed
   items, and does not change `reviewVersion` or bypass the shared cooldown.
   Missing Completionist remains missing rather than reusing Main + Extra.
-- SteamDB automation is omitted under its [FAQ](https://steamdb.info/faq/); no bypass
-  or calculated Steam user-review percentage is presented as a fetched critic score.
+- SteamDB automation is omitted under its [FAQ](https://steamdb.info/faq/); no bypass.
+  Without a Metacritic or OpenCritic score, `steamreviews` proposes the rating calculated
+  from Steam's review figures (ten or more) with SteamDB's published formula, never over a
+  saved Metacritic/OpenCritic score. `GET /api/steam/app/{appId}/steamdb-rating` returns
+  the same calculation on demand and saves nothing.
   New Steam store/library import and missing-critic sync retain only valid actual
   Steam Metacritic scores. Existing curated/legacy ratings are not rewritten.
 - The durable batch below freezes up to 1,000 owned targets and uses these same

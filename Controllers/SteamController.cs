@@ -730,6 +730,24 @@ public class SteamController : BaseApiController
         return result is null ? NotFound(new { code = "steamArtworkUnavailable" }) : Ok(result);
     }
 
+    /// <summary>SteamDB's rating calculated from Steam's review figures. Nothing is saved.</summary>
+    [HttpGet("app/{appId:int}/steamdb-rating")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> GetSteamDbRating(int appId, CancellationToken cancellationToken)
+    {
+        if (!CurrentUserId.HasValue) return Unauthorized();
+        if (appId <= 0) return BadRequest(new { code = "invalidSteamAppId" });
+        try
+        {
+            var reviews = await _steamStore.GetReviewSummaryAsync(appId, cancellationToken);
+            return Ok(new { rating = reviews?.SteamDbRating, reviewCount = reviews?.ReviewCount ?? 0 });
+        }
+        catch (Exception error) when (error is HttpRequestException or System.Text.Json.JsonException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
+        {
+            return StatusCode(StatusCodes.Status502BadGateway, new { code = "steamReviewsUnavailable" });
+        }
+    }
+
     /// <summary>Suggests GDB games that might match unlinked Steam library games by name similarity.</summary>
     [HttpGet("match-suggestions")]
     public async Task<IActionResult> GetMatchSuggestions()

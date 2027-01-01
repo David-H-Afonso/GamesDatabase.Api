@@ -119,8 +119,11 @@ búsqueda en la tienda sin resultados se repite sin la edición solo para ofrece
   caché propia del ámbito no reutiliza búsquedas vacías ni páginas del filtro
   anterior, no cambia `reviewVersion` y no elude la pausa compartida. Completista
   ausente no se rellena con Historia + Extras.
-- Se omite automatizar SteamDB por su [FAQ](https://steamdb.info/faq/), sin evasión
-  ni porcentajes calculados de usuarios presentados como crítica consultada. Las
+- Se omite automatizar SteamDB por su [FAQ](https://steamdb.info/faq/), sin evasión.
+  Sin nota de Metacritic ni OpenCritic, `steamreviews` propone la calculada con las
+  reseñas de Steam (diez o más) y la fórmula publicada por SteamDB, nunca sobre una nota
+  guardada de Metacritic/OpenCritic. `GET /api/steam/app/{appId}/steamdb-rating` devuelve
+  el mismo cálculo a petición y no guarda nada. Las
   nuevas altas Steam y sincronizaciones con crítica vacía solo conservan Metacritic
   real y válido de Steam. No se reescriben notas existentes o históricas.
 - El lote persistente de abajo fija hasta 1.000 destinos propios y usa estas mismas

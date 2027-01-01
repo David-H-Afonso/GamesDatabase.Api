@@ -313,7 +313,6 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
                     if (duration.Metadata is not null)
                     {
                         if (needsDurations && !duration.Metadata.SourceHours.Keys.Any(field => field is "story" or "completion")) result.Notices.Add("durationUnavailable");
-                        if (needsCritic && (!HasCritic(duration.Metadata) || duration.Metadata.CriticProvider == "OpenCritic")) result.Notices.Add("steamDbNotAutomated");
                         if (needsCritic && !HasCritic(duration.Metadata)) result.Notices.Add("criticUnavailable");
                     }
                 }
@@ -342,6 +341,19 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
             var port = settledBySteam || steam?.Identity.SteamAppId is { } confirmedId && deku.SteamAppIds.Contains(confirmedId) || steam is not null && MetadataEditionMatching.SameGameReleasedLaterOnSteam(deku.Identity, steam.Identity, duration!.Matches);
             if (!chosenByUser && !port && (disagreement || !(chosenWiki is not null ? SameMetadataTitle(chosenWiki, deku) : MetadataEditionMatching.SameTitle(deku.Identity.Name, anchor.Name)) || MetadataEditionMatching.Conflicts(deku.Identity, anchor))) result.Notices.Add("editionMismatch");
             else facts.Add(deku);
+        }
+        // No critic has scored it: the rating of Steam's own players, last of all. It never replaces a critic's score already saved.
+        if (needsCritic && (game.Critic is null || game.CriticProvider == "SteamDB") && steam?.Identity.SteamAppId is { } ratedAppId && !facts.Any(HasCritic))
+        {
+            try
+            {
+                if (await sources.SteamDbRatingAsync(ratedAppId, token, refresh) is { } rating)
+                {
+                    facts.Add(rating);
+                    result.Notices.RemoveAll(notice => notice == "criticUnavailable");
+                }
+            }
+            catch (Exception error) when (error is HttpRequestException or JsonException or OperationCanceledException && !cancellationToken.IsCancellationRequested) { Unavailable("criticSourceUnavailable", error); }
         }
         bool CanUseArtworkFrom(PublicGameMetadata source) => request.ArtworkProvider switch
         {
@@ -456,7 +468,7 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
                 if (field is "logo" or "hero" or "cover" && !CanUseArtworkFrom(source)) continue;
                 if (field == "critic" && !request.IncludeCritic || field is "logo" or "hero" or "cover" && (!request.IncludeArtwork || !artworkRoles.Contains(field))) continue;
                 if (field is "story" or "completion" && (!request.IncludeDurations || source.Identity.Source != "dekudeals" || !source.SourceHours.ContainsKey(field))) continue;
-                var criticProvider = field == "critic" ? source.Identity.Source is "steam" or "wikipedia" ? "Metacritic" : request.ReviewVersion == 2 && source.Identity.Source == "dekudeals" && source.CriticProvider is "Metacritic" or "OpenCritic" && DekuDealsDurationProvider.ValidCriticUrl(source.CriticProvider, source.CriticUrl) ? source.CriticProvider : null : null;
+                var criticProvider = field == "critic" ? source.Identity.Source is "steam" or "wikipedia" ? "Metacritic" : request.ReviewVersion == 2 && source.Identity.Source == "steamreviews" ? "SteamDB" : request.ReviewVersion == 2 && source.Identity.Source == "dekudeals" && source.CriticProvider is "Metacritic" or "OpenCritic" && DekuDealsDurationProvider.ValidCriticUrl(source.CriticProvider, source.CriticUrl) ? source.CriticProvider : null : null;
                 if (field == "critic" && criticProvider is null) continue;
                 var candidate = JsonSerializer.SerializeToElement(value, Json);
                 if (!ValidValue(field, candidate)) continue;
@@ -476,7 +488,7 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
                     CriticProvider = criticProvider,
                     CurrentCriticProvider = field == "critic" && KnownCritic(game.CriticProvider) ? game.CriticProvider : null,
                     CriticUrl = field == "critic" ? source.CriticUrl : null,
-                    CriticScope = field == "critic" ? source.Identity.Source switch { "steam" => "steam-edition", "wikipedia" => "own-platform", _ => "listed-platform" } : null,
+                    CriticScope = field == "critic" ? source.Identity.Source switch { "steam" or "steamreviews" => "steam-edition", "wikipedia" => "own-platform", _ => "listed-platform" } : null,
                     Unchanged = unchanged
                 };
                 if (!ArtworkRoles.Contains(field)) continue;
@@ -628,7 +640,7 @@ public sealed class GameMetadataService(GamesDbContext context, IGameService gam
             if (value is null || !ValidValue(field, value.Value) || !plan.Overwrite && !Empty(Current(game, field))) return CatalogServiceResult<GameMetadataApplyDto>.ConflictResult("Metadata selection changed. Review again.");
             var sameValue = SameValue(Current(game, field), value.Value);
             var criticProvider = field == "critic" ? reviewVersion == 1 ? "Metacritic" : value.CriticProvider : null;
-            if (field == "critic" && (criticProvider is not ("Metacritic" or "OpenCritic") || value.Source == "dekudeals" && !DekuDealsDurationProvider.ValidCriticUrl(criticProvider, value.CriticUrl))) return CatalogServiceResult<GameMetadataApplyDto>.BadRequest("Invalid critic provenance.");
+            if (field == "critic" && (criticProvider is not ("Metacritic" or "OpenCritic" or "SteamDB") || (criticProvider == "SteamDB") != (value.Source == "steamreviews") || value.Source == "dekudeals" && !DekuDealsDurationProvider.ValidCriticUrl(criticProvider, value.CriticUrl))) return CatalogServiceResult<GameMetadataApplyDto>.BadRequest("Invalid critic provenance.");
             if (!sameValue) patch[field] = value.Value.ValueKind == JsonValueKind.Number ? value.Value.GetInt32() : value.Value.GetString()!;
             if (field == "critic" && game.CriticProvider != criticProvider) patch["criticProvider"] = criticProvider!;
             else if (sameValue) unchangedFields.Add(field);

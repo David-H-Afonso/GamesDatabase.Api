@@ -632,10 +632,19 @@ public class SteamMatchSuggestionDto
 
 public class SteamReviewSummaryDto
 {
-    public int TotalPositive { get; set; }
-    public int TotalNegative { get; set; }
-    public int TotalReviews => TotalPositive + TotalNegative;
-    public int ScorePercent => TotalReviews > 0 ? (int)Math.Round(100.0 * TotalPositive / TotalReviews) : 0;
+    public const int MinimumReviews = 10;
+    public int ReviewCount { get; set; }
+    public int PercentPositive { get; set; }
+    /// <summary>SteamDB's published formula: the fewer the reviews, the closer the rating stays to 50. Null with too few of them.</summary>
+    public int? SteamDbRating
+    {
+        get
+        {
+            if (ReviewCount < MinimumReviews) return null;
+            var share = PercentPositive / 100.0;
+            return (int)Math.Round(100 * (share - (share - 0.5) * Math.Pow(2, -Math.Log10(ReviewCount + 1))), MidpointRounding.AwayFromZero);
+        }
+    }
 }
 
 

@@ -1059,7 +1059,7 @@ public sealed class SteamWishlistTests(GamesDatabaseApiFactory factory) : IClass
         }
         public Task<SteamAppDetailsDto?> GetOrCacheAppDetailsAsync(int appId) => throw new NotSupportedException();
         public Task<SteamAppDetailsDto?> GetAppDetailsAsync(int appId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task<SteamReviewSummaryDto?> GetReviewSummaryAsync(int appId) => throw new NotSupportedException();
+        public Task<SteamReviewSummaryDto?> GetReviewSummaryAsync(int appId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<List<SteamStoreSearchItemDto>> SearchStoreAsync(string query) => throw new NotSupportedException();
         public Task<string?> GetCommunityIconUrlAsync(int appId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<SteamAssetUrlsDto?> GetAssetUrlsAsync(int appId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
