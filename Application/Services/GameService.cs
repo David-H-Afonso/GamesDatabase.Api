@@ -410,33 +410,7 @@ public class GameService : IGameService
         }
 
         // Snapshot inmutable para el historial (antes de mutar game)
-        var snapshot = new Game
-        {
-            Id = game.Id,
-            Name = game.Name,
-            Developer = game.Developer,
-            StatusId = game.StatusId,
-            Grade = game.Grade,
-            Critic = game.Critic,
-            CriticProvider = game.CriticProvider,
-            Story = game.Story,
-            Completion = game.Completion,
-            PlatformId = game.PlatformId,
-            Released = game.Released,
-            Started = game.Started,
-            Finished = game.Finished,
-            Comment = game.Comment,
-            PlayedStatusId = game.PlayedStatusId,
-            Logo = game.Logo,
-            Hero = game.Hero,
-            Cover = game.Cover,
-            IsCheaperByKey = game.IsCheaperByKey,
-            KeyStoreUrl = game.KeyStoreUrl,
-            Favorite = game.Favorite,
-            ManualPlaytimeMinutes = game.ManualPlaytimeMinutes,
-            ManualPlaytimeIsAdditive = game.ManualPlaytimeIsAdditive,
-            IsManuallyCompleted = game.IsManuallyCompleted
-        };
+        var snapshot = HistorySnapshot(game);
 
         // Actualizar solo los campos que están presentes en el JSON
         if (gameDto.TryGetProperty("statusId", out var statusIdElement) && statusIdElement.ValueKind != JsonValueKind.Null)
@@ -681,12 +655,81 @@ public class GameService : IGameService
         return true;
     }
 
+    /// <summary>The values as they were, for the history written after the game changes.</summary>
+    private static Game HistorySnapshot(Game game) => new()
+    {
+        Id = game.Id,
+        Name = game.Name,
+        Developer = game.Developer,
+        StatusId = game.StatusId,
+        Grade = game.Grade,
+        Critic = game.Critic,
+        CriticProvider = game.CriticProvider,
+        Story = game.Story,
+        Completion = game.Completion,
+        PlatformId = game.PlatformId,
+        Released = game.Released,
+        Started = game.Started,
+        Finished = game.Finished,
+        Comment = game.Comment,
+        PlayedStatusId = game.PlayedStatusId,
+        Logo = game.Logo,
+        Hero = game.Hero,
+        Cover = game.Cover,
+        IsCheaperByKey = game.IsCheaperByKey,
+        KeyStoreUrl = game.KeyStoreUrl,
+        Favorite = game.Favorite,
+        ManualPlaytimeMinutes = game.ManualPlaytimeMinutes,
+        ManualPlaytimeIsAdditive = game.ManualPlaytimeIsAdditive,
+        IsManuallyCompleted = game.IsManuallyCompleted
+    };
+
+    private static readonly string[] BulkClearable =
+        ["platformId", "playedStatusId", "playWithIds", "isCheaperByKey", "grade", "started", "finished", "released", "developer"];
+
+    /// <summary>The requested values by JSON name; a null value empties the field.</summary>
+    private static (Dictionary<string, object?> Values, string? Error) ReadBulkValues(BulkUpdateGameDto bulk)
+    {
+        var values = new Dictionary<string, object?>();
+        void Set(string field, object? value) { if (value is not null) values[field] = value; }
+
+        Set("statusId", bulk.StatusId);
+        Set("platformId", bulk.PlatformId);
+        Set("playedStatusId", bulk.PlayedStatusId);
+        Set("playWithIds", bulk.PlayWithIds?.Distinct().ToArray());
+        Set("isCheaperByKey", bulk.IsCheaperByKey);
+        Set("favorite", bulk.Favorite);
+        Set("grade", bulk.Grade);
+        Set("started", bulk.Started);
+        Set("finished", bulk.Finished);
+        Set("released", bulk.Released);
+        Set("developer", bulk.Developer?.Trim());
+        Set("manualCompletion", bulk.ManualCompletion);
+
+        if (bulk.Grade is < 0 or > 100) return (values, "Grade must be between 0 and 100.");
+        foreach (var (field, date) in new[] { ("started", bulk.Started), ("finished", bulk.Finished), ("released", bulk.Released) })
+            if (date is not null && !SteamDateEvidence.TryDay(date, out _)) return (values, $"{field} must be a yyyy-MM-dd date.");
+        if (bulk.Developer is not null && bulk.Developer.Trim().Length is 0 or > 150) return (values, "Developer must contain 1 to 150 characters.");
+        if (bulk.ManualCompletion is not null && !ManualGameCompletion.IsValid(bulk.ManualCompletion))
+            return (values, "manualCompletion must be none, completed or full.");
+        if (bulk.PlayWithMode is not (null or "replace" or "add" or "remove")) return (values, "playWithMode must be replace, add or remove.");
+
+        foreach (var field in (bulk.Clear ?? []).Distinct())
+        {
+            if (!BulkClearable.Contains(field)) return (values, $"{field} cannot be cleared.");
+            if (!values.TryAdd(field, null)) return (values, $"{field} cannot be set and cleared at once.");
+        }
+        return (values, null);
+    }
+
     public async Task<GameServiceResult<BulkUpdateResult>> BulkUpdateGamesAsync(BulkUpdateGameDto bulkUpdate, int userId)
     {
         if (bulkUpdate.GameIds == null || bulkUpdate.GameIds.Length == 0)
         {
             return GameServiceResult<BulkUpdateResult>.BadRequest("No game IDs provided");
         }
+        var (values, error) = ReadBulkValues(bulkUpdate);
+        if (error is not null) return GameServiceResult<BulkUpdateResult>.BadRequest(error);
 
         // SQLite's immediate transaction reserves the short write before reading
         // settings. A competing Steam-cache writer must finish first, rather than
@@ -699,8 +742,9 @@ public class GameService : IGameService
             return GameServiceResult<BulkUpdateResult>.BadRequest("Invalid PlatformId for current user");
         if (bulkUpdate.PlayedStatusId is { } playedStatusId && !await _context.GamePlayedStatuses.AnyAsync(value => value.Id == playedStatusId && value.UserId == userId))
             return GameServiceResult<BulkUpdateResult>.BadRequest("Invalid PlayedStatusId for current user");
-        var playWithIds = bulkUpdate.PlayWithIds?.Distinct().ToArray();
-        if (playWithIds is not null && await _context.GamePlayWiths.CountAsync(value => value.UserId == userId && playWithIds.Contains(value.Id)) != playWithIds.Length)
+        var changesPlayWith = values.ContainsKey("playWithIds");
+        var playWithIds = values.GetValueOrDefault("playWithIds") as int[] ?? [];
+        if (playWithIds.Length > 0 && await _context.GamePlayWiths.CountAsync(value => value.UserId == userId && playWithIds.Contains(value.Id)) != playWithIds.Length)
             return GameServiceResult<BulkUpdateResult>.BadRequest("Invalid PlayWithIds for current user");
 
         var games = await _context.Games
@@ -712,64 +756,64 @@ public class GameService : IGameService
             return GameServiceResult<BulkUpdateResult>.NotFoundResult("No games found with provided IDs");
         }
 
+        var foundIds = games.Select(game => game.Id).ToList();
+        var mappings = changesPlayWith
+            ? (await _context.GamePlayWithMappings.Where(mapping => foundIds.Contains(mapping.GameId)).ToListAsync()).ToLookup(mapping => mapping.GameId)
+            : null;
+        var before = games.Select(HistorySnapshot).ToList();
+
         foreach (var game in games)
         {
-            if (bulkUpdate.StatusId.HasValue)
+            if (bulkUpdate.StatusId is { } status) game.StatusId = status;
+            if (values.ContainsKey("platformId")) game.PlatformId = bulkUpdate.PlatformId;
+            if (values.ContainsKey("playedStatusId")) game.PlayedStatusId = bulkUpdate.PlayedStatusId;
+            if (values.ContainsKey("isCheaperByKey")) game.IsCheaperByKey = bulkUpdate.IsCheaperByKey;
+            if (bulkUpdate.Favorite is { } favorite) game.Favorite = favorite;
+            if (values.ContainsKey("grade")) game.Grade = bulkUpdate.Grade;
+            if (values.ContainsKey("started")) game.Started = bulkUpdate.Started;
+            if (values.ContainsKey("released")) game.Released = bulkUpdate.Released;
+            if (values.TryGetValue("developer", out var developer)) game.Developer = (string?)developer;
+            if (values.ContainsKey("finished") && game.Finished != bulkUpdate.Finished)
             {
-                game.StatusId = bulkUpdate.StatusId.Value;
+                // A date chosen here belongs to the person, as in the single editor.
+                game.SteamFinishedSource = bulkUpdate.Finished is null ? null : "manual";
+                game.Finished = bulkUpdate.Finished;
             }
-
-            if (bulkUpdate.PlatformId.HasValue)
-            {
-                game.PlatformId = bulkUpdate.PlatformId.Value;
-            }
-
-            if (bulkUpdate.PlayedStatusId.HasValue)
-            {
-                game.PlayedStatusId = bulkUpdate.PlayedStatusId.Value;
-            }
-
-            if (bulkUpdate.IsCheaperByKey.HasValue)
-            {
-                game.IsCheaperByKey = bulkUpdate.IsCheaperByKey.Value;
-            }
-
-            if (bulkUpdate.Favorite.HasValue)
-            {
-                game.Favorite = bulkUpdate.Favorite.Value;
-            }
-
-            if (playWithIds != null)
-            {
-                var existingMappings = await _context.GamePlayWithMappings
-                    .Where(gpw => gpw.GameId == game.Id)
-                    .ToListAsync();
-                if (!existingMappings.Select(mapping => mapping.PlayWithId).ToHashSet().SetEquals(playWithIds))
-                {
-                    _context.GamePlayWithMappings.RemoveRange(existingMappings);
-                    foreach (var playWithId in playWithIds)
-                    {
-                        _context.GamePlayWithMappings.Add(new GamePlayWithMapping { GameId = game.Id, PlayWithId = playWithId });
-                    }
-                    // Relationship-only changes are still real game edits.
-                    game.UpdatedAt = DateTime.UtcNow;
-                    game.ModifiedSinceExport = true;
-                }
-            }
+            ManualGameCompletion.Apply(game, bulkUpdate.ManualCompletion, null);
+            if (mappings is not null) ApplyBulkPlayWith(game, mappings[game.Id].ToList(), playWithIds, bulkUpdate.PlayWithMode);
         }
 
         if (_context.ChangeTracker.HasChanges()) await _context.SaveChangesAsync();
+        await _historyService.RecordBulkUpdatedAsync(before, JsonSerializer.SerializeToElement(values), userId);
         await transaction.CommitAsync();
 
         return GameServiceResult<BulkUpdateResult>.Ok(new BulkUpdateResult
         {
             // A no-op settings replay is still acknowledged for its row receipt,
             // but must not emit a fake edit timestamp or another database write.
-            UpdatedCount = bulkUpdate.StatusId.HasValue || bulkUpdate.PlatformId.HasValue || bulkUpdate.PlayedStatusId.HasValue || bulkUpdate.IsCheaperByKey.HasValue || bulkUpdate.Favorite.HasValue || playWithIds != null ? games.Count : 0,
+            UpdatedCount = values.Count > 0 ? games.Count : 0,
             TotalRequested = bulkUpdate.GameIds.Length
         });
     }
 
+    private void ApplyBulkPlayWith(Game game, List<GamePlayWithMapping> current, int[] chosen, string? mode)
+    {
+        var currentIds = current.Select(mapping => mapping.PlayWithId).ToHashSet();
+        var removed = current.Where(mapping => mode switch
+        {
+            "add" => false,
+            "remove" => chosen.Contains(mapping.PlayWithId),
+            _ => !chosen.Contains(mapping.PlayWithId)
+        }).ToList();
+        var added = mode == "remove" ? [] : chosen.Where(id => !currentIds.Contains(id)).ToList();
+        if (removed.Count == 0 && added.Count == 0) return;
+
+        _context.GamePlayWithMappings.RemoveRange(removed);
+        _context.GamePlayWithMappings.AddRange(added.Select(id => new GamePlayWithMapping { GameId = game.Id, PlayWithId = id }));
+        // Relationship-only changes are still real game edits.
+        game.UpdatedAt = DateTime.UtcNow;
+        game.ModifiedSinceExport = true;
+    }
 
     private IQueryable<Game> ApplyTraditionalFilters(IQueryable<Game> query, GameQueryParameters parameters, int userId)
     {

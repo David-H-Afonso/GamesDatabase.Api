@@ -42,6 +42,25 @@ public class GameHistoryService : IGameHistoryService
         await PersistEntriesAsync(entries);
     }
 
+    public async Task RecordBulkUpdatedAsync(IReadOnlyCollection<Game> before, System.Text.Json.JsonElement patch, int userId)
+    {
+        // Names only: loading the platforms would bring every logo.
+        var statuses = patch.TryGetProperty("statusId", out var status)
+            ? await _context.GameStatuses.Where(x => x.UserId == userId).ToDictionaryAsync(x => x.Id, x => x.Name) : [];
+        var platforms = patch.TryGetProperty("platformId", out var platform)
+            ? await _context.GamePlatforms.Where(x => x.UserId == userId).Select(x => new { x.Id, x.Name }).ToDictionaryAsync(x => x.Id, x => x.Name) : [];
+        var played = patch.TryGetProperty("playedStatusId", out var playedStatus)
+            ? await _context.GamePlayedStatuses.Where(x => x.UserId == userId).ToDictionaryAsync(x => x.Id, x => x.Name) : [];
+        static string? Name(Dictionary<int, string> names, int? id) => id is { } value ? names.GetValueOrDefault(value) : null;
+        static int? Id(System.Text.Json.JsonElement value) => value.ValueKind == System.Text.Json.JsonValueKind.Number ? value.GetInt32() : null;
+
+        await PersistEntriesAsync([.. before.SelectMany(game => BuildUpdatedEntries(
+            game, patch, userId,
+            Name(statuses, game.StatusId), Name(statuses, Id(status)),
+            Name(platforms, game.PlatformId), Name(platforms, Id(platform)),
+            Name(played, game.PlayedStatusId), Name(played, Id(playedStatus))))]);
+    }
+
     public async Task RecordDeletedAsync(Game game, int userId)
     {
         var entry = new GameHistoryEntry

@@ -47,7 +47,7 @@ public sealed class BulkUpdateConcurrencyTests(GamesDatabaseApiFactory factory) 
     {
         var owner = await Owner(); await using var scope = factory.Services.CreateAsyncScope(); var existing = scope.ServiceProvider.GetRequiredService<GamesDbContext>();
         var probe = new TransactionProbe(); var options = new DbContextOptionsBuilder<GamesDbContext>().UseSqlite(existing.Database.GetConnectionString()).AddInterceptors(probe).Options;
-        await using var db = new GamesDbContext(options); var service = new GameService(db, null!);
+        await using var db = new GamesDbContext(options); var service = new GameService(db, new GameHistoryService(db));
         var result = await service.BulkUpdateGamesAsync(new BulkUpdateGameDto { GameIds = [owner.GameId], Favorite = true }, owner.UserId);
         Assert.True(result.Success); Assert.True(probe.SawRead); Assert.True(probe.AllReadsTransactional); Assert.Null(db.Database.CurrentTransaction);
     }

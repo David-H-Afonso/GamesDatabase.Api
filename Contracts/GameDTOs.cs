@@ -149,9 +149,19 @@ public class BulkUpdateGameDto
     public int? StatusId { get; set; }
     public int? PlatformId { get; set; }
     public int[]? PlayWithIds { get; set; }
+    /// <summary>What to do with PlayWithIds: replace (default), add or remove.</summary>
+    public string? PlayWithMode { get; set; }
     public int? PlayedStatusId { get; set; }
     public bool? IsCheaperByKey { get; set; }
     public bool? Favorite { get; set; }
+    public int? Grade { get; set; }
+    public string? Started { get; set; }
+    public string? Finished { get; set; }
+    public string? Released { get; set; }
+    public string? Developer { get; set; }
+    public string? ManualCompletion { get; set; }
+    /// <summary>Fields to empty, by JSON name. A null or missing value above means "leave as it is".</summary>
+    public string[]? Clear { get; set; }
 }
 
 public class GameSummaryDto
