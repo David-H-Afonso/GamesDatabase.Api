@@ -60,6 +60,10 @@ public sealed class PlaySessionReadTests
         Assert.Equal("2026-03", body.GetProperty("firstMonth").GetString());
         Assert.Equal(31, body.GetProperty("days").GetArrayLength());
         Assert.Equal(7200, body.GetProperty("days")[30].GetProperty("seconds").GetInt64());
+        var dayGame = Assert.Single(body.GetProperty("days")[30].GetProperty("games").EnumerateArray());
+        Assert.Equal(gameId, dayGame.GetProperty("gameId").GetInt32());
+        Assert.Equal(7200, dayGame.GetProperty("seconds").GetInt64());
+        Assert.Empty(body.GetProperty("days")[19].GetProperty("games").EnumerateArray());
         Assert.Equal("https://fixture.invalid/cover", body.GetProperty("games")[0].GetProperty("game").GetProperty("cover").GetString());
         var statistics = await client.GetFromJsonAsync<JsonElement>("/api/collection/statistics?year=2026&month=3");
         Assert.True(JsonNode.DeepEquals(JsonNode.Parse(body.GetProperty("games")[0].GetProperty("game").GetRawText()),

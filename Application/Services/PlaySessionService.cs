@@ -45,9 +45,12 @@ public sealed class PlaySessionService(GamesDbContext db)
         await SteamAchievementProgress.FillGamesAsync(db, games, userId);
         var byId = games.ToDictionary(g => g.Id);
         var longest = selected.OrderByDescending(x => x.Session.Seconds).ThenBy(x => x.Session.Start).FirstOrDefault();
+        var byDay = selected.ToLookup(x => x.Date.Day, x => x.Session);
         var days = Enumerable.Range(1, DateTime.DaysInMonth(year, month)).Select(day =>
             new PlaySessionDayDto(new DateOnly(year, month, day).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-                selected.Where(x => x.Date.Day == day).Sum(x => x.Session.Seconds))).ToList();
+                byDay[day].Sum(s => s.Seconds),
+                byDay[day].GroupBy(s => s.GameId).Select(game => new PlaySessionDayGameDto(game.Key, game.Sum(s => s.Seconds)))
+                    .OrderByDescending(game => game.Seconds).ThenBy(game => byId[game.GameId].Name, StringComparer.OrdinalIgnoreCase).ToList())).ToList();
         return new(selected.Sum(x => x.Session.Seconds), selected.Select(x => x.Date.Day).Distinct().Count(), selected.Count,
             longest is null ? null : new(longest.Session.GameId, byId[longest.Session.GameId].Name, Utc(longest.Session.Start), longest.Session.Seconds),
             all.Count == 0 ? null : Local(all.Min(s => s.Start)).ToString("yyyy-MM", CultureInfo.InvariantCulture),
