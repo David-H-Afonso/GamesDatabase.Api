@@ -140,6 +140,68 @@ public sealed class MetadataAutofillJobTests(GamesDatabaseApiFactory factory) : 
     private static async Task<MetadataAutofillJobDto> Read(Owner owner, Guid id) => (await owner.Client.GetFromJsonAsync<MetadataAutofillJobDto>($"{Route}/{id}"))!;
 
     [Fact]
+    public async Task Quiet_jobs_are_hidden_owned_and_do_not_block_normal_work()
+    {
+        using var host = Host(new()); var owner = await Seed(host.Services, host.CreateClient(), 2);
+        var old = await Start(owner, accept: false); await Step(host.Services); await Step(host.Services);
+        Assert.Equal(2, (await Read(owner, old.Id)).ReviewGames);
+        Guid quietId;
+        await using (var scope = host.Services.CreateAsyncScope())
+        {
+            var service = scope.ServiceProvider.GetRequiredService<IMetadataAutofillJobService>();
+            await service.QueueQuietAsync(owner.UserId + 100000, owner.Ids[0]);
+            await service.QueueQuietAsync(owner.UserId, owner.Ids[0]);
+            var db = scope.ServiceProvider.GetRequiredService<GamesDbContext>();
+            var quiet = await db.MetadataAutofillJobs.SingleAsync(job => job.RequestHash == "quiet");
+            quietId = quiet.Id;
+            Assert.True(quiet.Dismissed); Assert.Null(quiet.ActiveUserId);
+            Assert.False(quiet.Overwrite); Assert.False(quiet.AcceptListedPlatformCritic);
+            Assert.NotEqual(Guid.Empty, quiet.ClientRequestId);
+            quiet.NextAttemptAt = DateTime.UtcNow.AddHours(1);
+            await db.SaveChangesAsync();
+            Assert.Null(await service.GetAsync(owner.UserId, quiet.Id));
+            Assert.False((await service.DismissAsync(owner.UserId, quiet.Id)).Success);
+        }
+        Assert.Equal(old.Id, (await owner.Client.GetFromJsonAsync<MetadataAutofillJobDto>(Route + "/current"))!.Id);
+        Assert.Single((await owner.Client.GetFromJsonAsync<List<MetadataAutofillJobDto>>(Route))!);
+        var normal = await Start(owner, overwrite: false);
+        Assert.True(await Step(host.Services));
+        Assert.True(await Step(host.Services));
+        Assert.False((await Read(owner, normal.Id)).Active);
+        Assert.False(await Step(host.Services));
+        await using (var scope = host.Services.CreateAsyncScope())
+            Assert.Null((await scope.ServiceProvider.GetRequiredService<GamesDbContext>().MetadataAutofillJobs.SingleAsync(job => job.Id == quietId)).FinishedAt);
+        Assert.Equal(normal.Id, (await owner.Client.GetFromJsonAsync<MetadataAutofillJobDto>(Route + "/current"))!.Id);
+        Assert.DoesNotContain((await owner.Client.GetFromJsonAsync<List<MetadataAutofillJobDto>>(Route))!, job => job.Id == quietId);
+    }
+
+    [Fact]
+    public async Task Quiet_job_survives_host_restart_and_fills_only_empty_fields()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"gdb-metadata-job-restart-{Guid.NewGuid():N}.db");
+        Owner owner;
+        using (var first = Host(new(), existingPath: path))
+        {
+            owner = await Seed(first.Services, first.CreateClient(), 1);
+            await using var scope = first.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<GamesDbContext>();
+            var game = await db.Games.SingleAsync(value => value.Id == owner.Ids[0]);
+            game.Developer = "Existing studio"; await db.SaveChangesAsync();
+            await scope.ServiceProvider.GetRequiredService<IMetadataAutofillJobService>().QueueQuietAsync(owner.UserId, game.Id);
+            Assert.Null(await owner.Client.GetFromJsonAsync<MetadataAutofillJobDto>(Route + "/current"));
+            Assert.Empty((await owner.Client.GetFromJsonAsync<List<MetadataAutofillJobDto>>(Route))!);
+        }
+        using var restarted = Host(new(), existingPath: path);
+        Assert.True(await Step(restarted.Services, "replacement-worker"));
+        Assert.False(await Step(restarted.Services, "replacement-worker"));
+        await using var check = restarted.Services.CreateAsyncScope();
+        var stored = await check.ServiceProvider.GetRequiredService<GamesDbContext>().Games.SingleAsync(game => game.Id == owner.Ids[0]);
+        Assert.Equal("Verified fixture", stored.Name); Assert.Equal("Existing studio", stored.Developer);
+        Assert.Equal("2025-01-01", stored.Released); Assert.Equal(24, stored.Story);
+        Assert.Null(stored.Critic); Assert.Equal("Retain personal fixture note", stored.Comment);
+    }
+
+    [Fact]
     public async Task Durable_job_survives_disconnected_client_and_processes_frozen_145_ID_scope_without_personal_writes()
     {
         var source = new Durations(); using var host = Host(source);

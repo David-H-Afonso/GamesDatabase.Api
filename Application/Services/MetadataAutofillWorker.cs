@@ -12,7 +12,7 @@ public sealed class MetadataAutofillSignal : IDisposable
 }
 
 /// <summary>
-/// Resumes only persisted user-requested work; never discovers/schedules library work.
+/// Resumes persisted metadata work; never discovers library work.
 /// Games are still saved one at a time and in order. While one waits its turn, the public sources of
 /// the next ones are read into the shared caches, so the queue is not a chain of network waits.
 /// </summary>

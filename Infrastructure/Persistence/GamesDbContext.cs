@@ -169,6 +169,9 @@ public class GamesDbContext : DbContext
     public DbSet<HouseholdAuthorizationCode> HouseholdAuthorizationCodes { get; set; }
     public DbSet<HouseholdAccessToken> HouseholdAccessTokens { get; set; }
     public DbSet<HouseholdRefreshToken> HouseholdRefreshTokens { get; set; }
+    public DbSet<CompanionAccount> CompanionAccounts { get; set; }
+    public DbSet<CompanionGrant> CompanionGrants { get; set; }
+    public DbSet<CompanionSession> CompanionSessions { get; set; }
     public DbSet<CollectionPreferences> CollectionPreferences { get; set; }
     public DbSet<DailyGamePick> DailyGamePicks { get; set; }
     public DbSet<OnboardingState> OnboardingStates { get; set; }

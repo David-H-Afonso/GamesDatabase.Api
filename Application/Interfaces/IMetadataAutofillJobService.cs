@@ -7,6 +7,7 @@ public sealed record MetadataAutofillUpcoming(Guid JobId, int UserId, int GameId
 
 public interface IMetadataAutofillJobService
 {
+    Task QueueQuietAsync(int userId, int gameId, CancellationToken token = default);
     Task<CatalogServiceResult<MetadataAutofillJobDto>> StartAsync(int userId, MetadataAutofillStartRequest request, CancellationToken token = default);
     Task<MetadataAutofillJobDto?> CurrentAsync(int userId, bool includeItems = true, CancellationToken token = default);
     Task<List<MetadataAutofillJobDto>> HistoryAsync(int userId, int skip = 0, int take = 10, CancellationToken token = default);

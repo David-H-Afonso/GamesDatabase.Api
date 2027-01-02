@@ -933,6 +933,7 @@ public class GameImportExportService : IGameImportExportService
         replays = restored.Of<GameReplay>(),
         playlists = restored.Of<Playlist>(),
         history = restored.Of<GameHistoryEntry>(),
+        companionSessions = restored.Of<CompanionSession>(),
         achievements = restored.Of<SteamAchievement>(),
         wishlist = restored.Of<SteamWishlistItem>(),
         collectionPreferences = new { restored = restored.PreferencesRestored },

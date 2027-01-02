@@ -26,6 +26,8 @@ internal static class FullBackupFixture
         [typeof(HouseholdAuthorizationCode)] = "household connection",
         [typeof(HouseholdAccessToken)] = "household connection",
         [typeof(HouseholdRefreshToken)] = "household connection",
+        [typeof(CompanionAccount)] = "names the account for its connected PCs",
+        [typeof(CompanionGrant)] = "device authorization and credential hashes",
         [typeof(GameExportCache)] = "cache",
         [typeof(GameViewExportCache)] = "cache",
         [typeof(SteamAppCache)] = "cache",
@@ -40,7 +42,7 @@ internal static class FullBackupFixture
     public static readonly Type[] Included =
     [
         typeof(GamePlatform), typeof(GameStatus), typeof(GamePlayWith), typeof(GamePlayedStatus), typeof(GameReplayType),
-        typeof(Game), typeof(GamePlayWithMapping), typeof(GameReplay), typeof(GameHistoryEntry),
+        typeof(Game), typeof(GamePlayWithMapping), typeof(GameReplay), typeof(GameHistoryEntry), typeof(CompanionSession),
         typeof(PlaylistGroup), typeof(Playlist), typeof(PlaylistItem), typeof(GameView), typeof(CollectionPreferences),
         typeof(SteamAchievementSet), typeof(SteamAchievement), typeof(SteamWishlistItem), typeof(SteamWishlistPriceSnapshot), typeof(SteamWishlistAnalysisJob), typeof(SteamReplay),
         typeof(DuplicateGameDismissal), typeof(SteamMatchDismissal), typeof(SteamGridDbArtworkDismissal), typeof(User),
@@ -122,6 +124,9 @@ internal static class FullBackupFixture
             New<GameHistoryEntry>(x => { x.GameId = game.Id; x.GameName = game.Name; });
         }
         New<GameHistoryEntry>(x => { x.GameId = null; x.GameName = "Deleted long ago"; });
+        New<CompanionSession>(x => { x.SessionId = Guid.Parse("00000000-0000-4000-8000-000000000001"); x.GameId = first.Id; x.Source = "steam"; x.SourceGameId = "1"; x.Name = "Linked"; x.StartUnixSeconds = 1000; x.EndUnixSeconds = 1100; x.DurationSeconds = 100; });
+        New<CompanionSession>(x => { x.SessionId = Guid.Parse("00000000-0000-4000-8000-000000000002"); x.GameId = null; x.Source = "steam"; x.SourceGameId = "2"; x.Name = null; x.StartUnixSeconds = 1200; x.EndUnixSeconds = 1300; x.DurationSeconds = 100; });
+        New<CompanionSession>(x => { x.SessionId = Guid.Parse("00000000-0000-4000-8000-000000000003"); x.GameId = null; x.Source = "steam"; x.SourceGameId = "3"; x.Name = "Open"; x.StartUnixSeconds = 1400; x.EndUnixSeconds = null; x.DurationSeconds = 0; });
         var folder = New<PlaylistGroup>(x => x.Name = "Folder");
         await db.SaveChangesAsync();
 

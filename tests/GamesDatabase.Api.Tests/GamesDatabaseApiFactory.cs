@@ -11,7 +11,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace GamesDatabase.Api.Tests;
 
-public sealed class GamesDatabaseApiFactory : WebApplicationFactory<Program>
+public class GamesDatabaseApiFactory : WebApplicationFactory<Program>
 {
     public const string RedirectUri = "https://household.test/callback";
     private readonly string _databasePath = Path.Combine(Path.GetTempPath(), $"gamesdatabase-household-tests-{Guid.NewGuid():N}.db");

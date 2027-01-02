@@ -20,6 +20,33 @@ public sealed class GuardedImportTests : IDisposable
     public void Dispose() => factory.Dispose();
 
     [Fact]
+    public async Task Undo_restores_overwritten_sessions_and_removes_added_sessions()
+    {
+        var source = await ClientAsync(factory, Source);
+        await FillAsync(factory, Source);
+        var copy = await source.GetByteArrayAsync(Route);
+        var client = await ClientAsync(factory, Owner);
+        await ChangeAsync(Owner, async (db, userId) =>
+        {
+            db.CompanionSessions.Add(new CompanionSession
+            {
+                UserId = userId, SessionId = Guid.Parse("00000000-0000-4000-8000-000000000001"),
+                Source = "steam", SourceGameId = "1", Name = "Before", StartUnixSeconds = 1000,
+                EndUnixSeconds = null, DurationSeconds = 0
+            });
+            await db.SaveChangesAsync();
+        });
+        var before = await DescribeAsync(factory, Owner);
+        var preview = await PreviewAsync(client, copy);
+        var counts = preview.GetProperty("tables").EnumerateArray().Single(x => x.GetProperty("table").GetString() == "CompanionSession");
+        Assert.Equal(2, counts.GetProperty("added").GetInt32());
+        Assert.Equal(1, counts.GetProperty("overwritten").GetInt32());
+        Assert.Equal(HttpStatusCode.OK, (await ConfirmAsync(client, copy, preview)).StatusCode);
+        await UndoAsync(client, Assert.Single(await ListAsync(client)).GetProperty("id").GetString()!);
+        Assert.Equal(before, await DescribeAsync(factory, Owner));
+    }
+
+    [Fact]
     public async Task An_old_copy_is_announced_and_can_be_undone_after_importing_it()
     {
         var client = await ClientAsync(factory, Owner);

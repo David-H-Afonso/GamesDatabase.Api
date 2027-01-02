@@ -303,7 +303,7 @@ public class SteamSyncService : ISteamSyncService
         }
     }
 
-    public async Task<SteamImportedGameDto> AddStoreGameAsync(int userId, int appId, string? logoUrl = null, string? heroUrl = null, string? coverUrl = null, int? wishlistStatusId = null)
+    public async Task<SteamImportedGameDto> AddStoreGameAsync(int userId, int appId, string? logoUrl = null, string? heroUrl = null, string? coverUrl = null, int? wishlistStatusId = null, string? fallbackName = null)
     {
         using var syncGate = await AcquireSyncGateAsync(userId);
         // Check if already exists in GDB
@@ -315,10 +315,7 @@ public class SteamSyncService : ISteamSyncService
         // Get default status (prefer NotFulfilled)
         var defaultStatus = wishlistStatusId.HasValue
             ? await _context.GameStatuses.FirstOrDefaultAsync(s => s.UserId == userId && s.Id == wishlistStatusId)
-            : await _context.GameStatuses
-            .FirstOrDefaultAsync(s => s.UserId == userId && s.StatusType == SpecialStatusType.NotFulfilled && s.IsDefault);
-        if (!wishlistStatusId.HasValue)
-            defaultStatus ??= await _context.GameStatuses.FirstOrDefaultAsync(s => s.UserId == userId);
+            : await DefaultGameStatus.FindAsync(_context, userId);
         if (defaultStatus == null)
             return new SteamImportedGameDto { AppId = appId, Name = $"App {appId}", Action = "error" };
 
@@ -331,7 +328,7 @@ public class SteamSyncService : ISteamSyncService
             ?? (await _context.SteamReplays.AsNoTracking().Where(replay => replay.UserId == userId)
                 .OrderByDescending(replay => replay.Year).Select(replay => replay.DataJson).ToListAsync())
                 .Select(json => SteamReplayService.GameName(json, appId)).FirstOrDefault(name => name is not null)
-            ?? $"Steam App {appId}";
+            ?? fallbackName ?? $"Steam App {appId}";
         var assets = await _steamStore.GetAssetUrlsAsync(appId);
         var resolvedHeroUrl = IsLegacySteamAssetUrl(heroUrl) ? assets?.HeroUrl : heroUrl;
         resolvedHeroUrl ??= assets?.HeroUrl ?? appDetails?.HeaderImageUrl ?? $"https://cdn.cloudflare.steamstatic.com/steam/apps/{appId}/header.jpg";

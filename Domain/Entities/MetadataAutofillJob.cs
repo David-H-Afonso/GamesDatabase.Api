@@ -2,7 +2,7 @@ using System.Text.Json.Serialization;
 
 namespace GamesDatabase.Api.Domain.Entities;
 
-/// <summary>Durable, explicitly requested metadata work. No tokens or provider credentials.</summary>
+/// <summary>Durable metadata work. No tokens or provider credentials.</summary>
 public sealed class MetadataAutofillJob
 {
     public Guid Id { get; set; } = Guid.NewGuid();

@@ -38,6 +38,7 @@ internal sealed class LibraryState
     {
         nameof(GamePlayWithMapping) => $"{value(nameof(GamePlayWithMapping.GameId))}:{value(nameof(GamePlayWithMapping.PlayWithId))}",
         nameof(PlaylistItem) => $"{value(nameof(PlaylistItem.PlaylistId))}:{value(nameof(PlaylistItem.GameId))}",
+        nameof(CompanionSession) => value(nameof(CompanionSession.SessionId)),
         // One per account, stored under its owner.
         nameof(CollectionPreferences) => "1",
         nameof(SteamGridDbArtworkDismissal) => $"{value(nameof(SteamGridDbArtworkDismissal.SteamGridDbId))}:{value(nameof(SteamGridDbArtworkDismissal.Role))}:{value(nameof(SteamGridDbArtworkDismissal.AssetId))}",

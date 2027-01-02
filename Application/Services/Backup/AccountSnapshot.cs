@@ -21,7 +21,7 @@ internal static class AccountSnapshot
     [
         typeof(User),
         typeof(GamePlatform), typeof(GameStatus), typeof(GamePlayWith), typeof(GamePlayedStatus), typeof(GameReplayType),
-        typeof(Game), typeof(GamePlayWithMapping), typeof(GameReplay), typeof(GameHistoryEntry),
+        typeof(Game), typeof(GamePlayWithMapping), typeof(GameReplay), typeof(GameHistoryEntry), typeof(CompanionSession),
         typeof(PlaylistGroup), typeof(Playlist), typeof(PlaylistItem), typeof(GameView), typeof(CollectionPreferences),
         typeof(SteamAchievementSet), typeof(SteamAchievement), typeof(SteamWishlistItem), typeof(SteamWishlistPriceSnapshot), typeof(SteamWishlistAnalysisJob), typeof(SteamReplay),
         typeof(DuplicateGameDismissal), typeof(SteamMatchDismissal), typeof(SteamGridDbArtworkDismissal),
@@ -33,7 +33,7 @@ internal static class AccountSnapshot
         typeof(RefreshToken), typeof(HouseholdConnection), typeof(HouseholdAuthorizationCode), typeof(HouseholdAccessToken),
         typeof(HouseholdRefreshToken), typeof(GameExportCache), typeof(GameViewExportCache), typeof(SteamAppCache),
         typeof(DailyGamePick), typeof(MetadataAutofillJob), typeof(NetworkSyncJob), typeof(SteamWishlistAnalysisGate),
-        typeof(OnboardingState), typeof(BackupSchedule),
+        typeof(OnboardingState), typeof(BackupSchedule), typeof(CompanionAccount), typeof(CompanionGrant),
     ];
 
     // Only these travel for the account itself: never the name, password or role.
@@ -99,6 +99,7 @@ internal static class AccountSnapshot
         if (table == typeof(User)) return ListAsync(db.Users.Where(user => user.Id == userId), tracked, token);
         if (table == typeof(GamePlayWithMapping)) return ListAsync(db.GamePlayWithMappings.Where(row => row.Game.UserId == userId).OrderBy(row => row.GameId).ThenBy(row => row.PlayWithId), tracked, token);
         if (table == typeof(PlaylistItem)) return ListAsync(db.PlaylistItems.Where(row => row.Playlist.UserId == userId).OrderBy(row => row.PlaylistId).ThenBy(row => row.Position).ThenBy(row => row.Id), tracked, token);
+        if (table == typeof(CompanionSession)) return ListAsync(db.CompanionSessions.Where(row => row.UserId == userId).OrderBy(row => row.StartUnixSeconds).ThenBy(row => row.SessionId), tracked, token);
         if (table == typeof(SteamWishlistAnalysisJob)) return ListAsync(db.SteamWishlistAnalysisJobs.Where(job => job.UserId == userId && SettledAnalyses.Contains(job.State)).OrderBy(job => job.CreatedAt).ThenBy(job => job.Id), tracked, token);
         var method = typeof(AccountSnapshot).GetMethod(nameof(ByOwnerAsync), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.MakeGenericMethod(table);
         return (Task<List<object>>)method.Invoke(null, [db, userId, tracked, token])!;
@@ -171,6 +172,7 @@ internal static class AccountSnapshot
                     var values = incoming[index];
                     var item = targets[index];
                     var added = item is null;
+                    if (item is CompanionSession session && !MergeSession(session, values)) continue;
                     item ??= Activator.CreateInstance(table)!;
                     if (item is CollectionPreferences preferences)
                     {
@@ -204,6 +206,22 @@ internal static class AccountSnapshot
             db.ChangeTracker.Clear();
         }
         return result;
+    }
+
+    private static bool MergeSession(CompanionSession stored, Dictionary<string, object?> values)
+    {
+        if (!Equals(values.GetValueOrDefault(nameof(CompanionSession.Source)), stored.Source)
+            || !Equals(values.GetValueOrDefault(nameof(CompanionSession.SourceGameId)), stored.SourceGameId)
+            || !Equals(values.GetValueOrDefault(nameof(CompanionSession.StartUnixSeconds)), stored.StartUnixSeconds)) return false;
+        var end = values.GetValueOrDefault(nameof(CompanionSession.EndUnixSeconds)) as long?;
+        if (end is null || stored.EndUnixSeconds is not null && end <= stored.EndUnixSeconds)
+        {
+            values[nameof(CompanionSession.EndUnixSeconds)] = stored.EndUnixSeconds;
+            values[nameof(CompanionSession.DurationSeconds)] = stored.DurationSeconds;
+        }
+        if (values.GetValueOrDefault(nameof(CompanionSession.Name)) is null) values[nameof(CompanionSession.Name)] = stored.Name;
+        if (values.GetValueOrDefault(nameof(CompanionSession.GameId)) is null) values[nameof(CompanionSession.GameId)] = stored.GameId;
+        return true;
     }
 
     /// <summary>
@@ -359,6 +377,7 @@ internal static class AccountSnapshot
         if (table == typeof(GameReplayType)) return [Special(nameof(GameReplayType.ReplayType)), Of("Name"), Folded("Name")];
         if (table == typeof(GameReplay)) return [Of("GameId", "ReplayTypeId", "CreatedAt"), Of("GameId", "ReplayTypeId", "Started", "Finished", "Grade", "Notes", "Released")];
         if (table == typeof(GameHistoryEntry)) return [Of("GameId", "GameName", "ActionType", "Field", "OldValue", "NewValue", "ChangedAt"), Of("GameName", "ActionType", "Field", "OldValue", "NewValue", "ChangedAt")];
+        if (table == typeof(CompanionSession)) return [Of(nameof(CompanionSession.SessionId))];
         if (table == typeof(SteamAchievementSet)) return [Of("SteamAppId", "GroupId")];
         if (table == typeof(SteamAchievement)) return [Of("SteamAppId", "ApiName")];
         if (table == typeof(SteamReplay)) return [Of("Year")];

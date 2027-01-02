@@ -64,6 +64,110 @@ public sealed class FullBackupRoundTripTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Same_server_other_account_can_have_the_same_session_ids()
+    {
+        var client = await ClientAsync(source, "Other");
+        (await ImportAsync(client, copy)).EnsureSuccessStatusCode();
+        Assert.Equal(original.Where(x => x.StartsWith("CompanionSession:", StringComparison.Ordinal)),
+            (await DescribeAsync(source, "Other")).Where(x => x.StartsWith("CompanionSession:", StringComparison.Ordinal)));
+        Assert.Equal(original, await DescribeAsync(source, Source));
+    }
+
+    [Fact]
+    public async Task Older_copy_merges_sessions_without_shortening_or_overwriting_conflicting_identity()
+    {
+        var client = await ClientAsync(target, "Restored");
+        (await ImportAsync(client, copy)).EnsureSuccessStatusCode();
+        await WithUserAsync(target, "Restored", async (db, userId) =>
+        {
+            var sessions = await db.CompanionSessions.Where(x => x.UserId == userId).OrderBy(x => x.SessionId).ToListAsync();
+            sessions[0].EndUnixSeconds = 1500; sessions[0].DurationSeconds = 333;
+            sessions[1].Name = "Kept";
+            sessions[1].GameId = sessions[0].GameId;
+            sessions[1].DurationSeconds = 77;
+            sessions[2].SourceGameId = "different"; sessions[2].Name = "Conflict";
+            return await db.SaveChangesAsync();
+        });
+        (await ImportAsync(client, copy)).EnsureSuccessStatusCode();
+        await WithUserAsync(target, "Restored", async (db, userId) =>
+        {
+            var sessions = await db.CompanionSessions.AsNoTracking().Where(x => x.UserId == userId).OrderBy(x => x.SessionId).ToListAsync();
+            Assert.Equal(1500, sessions[0].EndUnixSeconds);
+            Assert.Equal(333, sessions[0].DurationSeconds);
+            Assert.Equal("Kept", sessions[1].Name);
+            Assert.Equal(77, sessions[1].DurationSeconds);
+            Assert.Equal(sessions[0].GameId, sessions[1].GameId);
+            Assert.Equal("different", sessions[2].SourceGameId);
+            Assert.Equal("Conflict", sessions[2].Name);
+            return 0;
+        });
+    }
+
+    [Fact]
+    public async Task A_newer_copied_end_and_game_extend_the_stored_session()
+    {
+        var client = await ClientAsync(target, "Restored");
+        await WithUserAsync(target, "Restored", async (db, userId) =>
+        {
+            db.CompanionSessions.Add(new CompanionSession
+            {
+                UserId = userId, SessionId = Guid.Parse("00000000-0000-4000-8000-000000000001"),
+                Source = "steam", SourceGameId = "1", Name = "Old", StartUnixSeconds = 1000,
+                EndUnixSeconds = null, DurationSeconds = 0
+            });
+            return await db.SaveChangesAsync();
+        });
+        (await ImportAsync(client, copy)).EnsureSuccessStatusCode();
+        await WithUserAsync(target, "Restored", async (db, userId) =>
+        {
+            var session = await db.CompanionSessions.SingleAsync(x => x.UserId == userId && x.SourceGameId == "1");
+            Assert.Equal(1100, session.EndUnixSeconds);
+            Assert.Equal(100, session.DurationSeconds);
+            Assert.Equal("Linked", session.Name);
+            Assert.NotNull(session.GameId);
+            Assert.Equal("Twin", (await db.Games.SingleAsync(x => x.Id == session.GameId && x.UserId == userId)).Name);
+            return 0;
+        });
+    }
+
+    [Fact]
+    public async Task A_copy_without_sessions_keeps_existing_sessions()
+    {
+        var empty = await ClientAsync(source, "OldCopy");
+        var oldCopy = await empty.GetByteArrayAsync("/api/DataExport/full");
+        var client = await ClientAsync(target, "Restored");
+        (await ImportAsync(client, copy)).EnsureSuccessStatusCode();
+        var before = await WithUserAsync(target, "Restored", async (db, userId) =>
+            await db.CompanionSessions.AsNoTracking().Where(x => x.UserId == userId).OrderBy(x => x.SessionId).Select(x => x.SessionId).ToListAsync());
+        (await ImportAsync(client, oldCopy)).EnsureSuccessStatusCode();
+        var after = await WithUserAsync(target, "Restored", async (db, userId) =>
+            await db.CompanionSessions.AsNoTracking().Where(x => x.UserId == userId).OrderBy(x => x.SessionId).Select(x => x.SessionId).ToListAsync());
+        Assert.Equal(before, after);
+    }
+
+    [Fact]
+    public async Task Copy_contains_sessions_but_no_device_credentials()
+    {
+        await WithUserAsync(source, Source, async (db, userId) =>
+        {
+            db.CompanionGrants.Add(new CompanionGrant
+            {
+                Id = Guid.NewGuid(), UserId = userId, DeviceName = "Synthetic device", Scopes = "sessions.write",
+                RedirectUri = "http://127.0.0.1:1234/oauth/callback", CodeChallenge = "challenge-marker",
+                CodeHash = "code-hash-marker", AccessTokenHash = "access-hash-marker", RefreshTokenHash = "refresh-hash-marker",
+                PreviousRefreshTokenHash = "previous-hash-marker", RenewalKey = Encoding.UTF8.GetBytes("renewal-key-marker"),
+                CodeExpiresAt = DateTime.UtcNow.AddMinutes(5), CreatedAt = DateTime.UtcNow
+            });
+            return await db.SaveChangesAsync();
+        });
+        var text = await (await ClientAsync(source, Source)).GetStringAsync("/api/DataExport/full");
+        Assert.Contains("CompanionSession", text);
+        Assert.DoesNotContain("hash-marker", text);
+        Assert.DoesNotContain(Convert.ToBase64String(Encoding.UTF8.GetBytes("renewal-key-marker")), text);
+        Assert.DoesNotContain("CompanionGrant", text);
+    }
+
+    [Fact]
     public async Task The_same_copy_twice_changes_nothing_the_second_time()
     {
         var client = await ClientAsync(target, "Restored");

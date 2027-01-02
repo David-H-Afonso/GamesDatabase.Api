@@ -13,6 +13,8 @@ namespace GamesDatabase.Api.Application.Services;
 public sealed class MetadataAutofillJobService(GamesDbContext db, IGameMetadataService metadata, TimeProvider clock,
     MetadataAutofillSignal signal, ILogger<MetadataAutofillJobService> logger) : IMetadataAutofillJobService
 {
+    // Quiet jobs are not requested in the web, so there is no request to compare.
+    private const string Quiet = "quiet";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly HashSet<string> SourceFailures = ["steamUnavailable", "wikidataUnavailable", "durationSourceUnavailable", "criticSourceUnavailable", "platformCriticSourceUnavailable", "catalogSourceUnavailable", "artworkSourceUnavailable"];
     private static readonly HashSet<string> AllowedFields = ["name", "released", "developer", "critic", "logo", "hero", "cover", "story", "completion"];
@@ -25,6 +27,8 @@ public sealed class MetadataAutofillJobService(GamesDbContext db, IGameMetadataS
     }
     private static List<Entry> Entries(MetadataAutofillJob job) => JsonSerializer.Deserialize<List<Entry>>(job.ItemsJson, Json) ?? [];
     private static bool Pending(Entry item) => item.Status is "pending" or "looking" or "waiting";
+    private static Entry BuildEntry(int id, string name, DateTime updatedAt) =>
+        new() { GameId = id, Name = name.Length <= 500 ? name : name[..499] + "…", ExpectedUpdatedAt = updatedAt };
     private static DateTime Utc(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Utc);
     private static MetadataAutofillJobDto Snapshot(MetadataAutofillJob job, bool includeItems = true)
     {
@@ -87,7 +91,7 @@ public sealed class MetadataAutofillJobService(GamesDbContext db, IGameMetadataS
         job.UpdatedAt = Now; job.Revision++;
         if (releaseLease) { job.LeaseOwner = null; job.LeaseUntil = null; job.CurrentPhase = null; job.CurrentGameId = null; }
     }
-    private Task<MetadataAutofillJob?> Owned(int userId, Guid id, CancellationToken token) => db.MetadataAutofillJobs.SingleOrDefaultAsync(job => job.Id == id && job.UserId == userId, token);
+    private Task<MetadataAutofillJob?> Owned(int userId, Guid id, CancellationToken token) => db.MetadataAutofillJobs.SingleOrDefaultAsync(job => job.Id == id && job.UserId == userId && job.RequestHash != Quiet, token);
     private static CatalogServiceResult<T> Missing<T>() => CatalogServiceResult<T>.NotFoundResult("metadataJobUnavailable");
     private static CatalogServiceResult<T> Conflict<T>(string code) => CatalogServiceResult<T>.ConflictResult(code);
 
@@ -104,7 +108,7 @@ public sealed class MetadataAutofillJobService(GamesDbContext db, IGameMetadataS
         var games = await db.Games.AsNoTracking().Where(game => game.UserId == userId && request.GameIds.Contains(game.Id)).Select(game => new { game.Id, game.Name, game.UpdatedAt }).ToListAsync(token);
         if (games.Count != request.GameIds.Count) return CatalogServiceResult<MetadataAutofillJobDto>.BadRequest("invalidMetadataJobScope");
         var owned = games.ToDictionary(game => game.Id);
-        var items = request.GameIds.Select(id => new Entry { GameId = id, Name = owned[id].Name.Length <= 500 ? owned[id].Name : owned[id].Name[..499] + "…", ExpectedUpdatedAt = owned[id].UpdatedAt }).ToList();
+        var items = request.GameIds.Select(id => BuildEntry(id, owned[id].Name, owned[id].UpdatedAt)).ToList();
         var job = new MetadataAutofillJob
         {
             UserId = userId,
@@ -125,19 +129,43 @@ public sealed class MetadataAutofillJobService(GamesDbContext db, IGameMetadataS
         return CatalogServiceResult<MetadataAutofillJobDto>.Ok(Snapshot(job));
     }
 
+    public async Task QueueQuietAsync(int userId, int gameId, CancellationToken token = default)
+    {
+        var game = await db.Games.AsNoTracking().Where(game => game.UserId == userId && game.Id == gameId)
+            .Select(game => new { game.Id, game.Name, game.UpdatedAt }).SingleOrDefaultAsync(token);
+        if (game is null) return;
+        var job = new MetadataAutofillJob
+        {
+            UserId = userId,
+            ClientRequestId = Guid.NewGuid(),
+            RequestHash = Quiet,
+            Overwrite = false,
+            AcceptListedPlatformCritic = false,
+            Dismissed = true,
+            ActiveUserId = null,
+            ItemsJson = JsonSerializer.Serialize(new[] { BuildEntry(game.Id, game.Name, game.UpdatedAt) }, Json),
+            CreatedAt = Now,
+            UpdatedAt = Now
+        };
+        db.MetadataAutofillJobs.Add(job);
+        try { await db.SaveChangesAsync(token); }
+        catch { db.Entry(job).State = EntityState.Detached; throw; }
+        signal.Wake();
+    }
+
     public async Task<MetadataAutofillJobDto?> CurrentAsync(int userId, bool includeItems = true, CancellationToken token = default)
     {
-        var job = await db.MetadataAutofillJobs.AsNoTracking().Where(job => job.UserId == userId).OrderByDescending(job => job.ActiveUserId != null).ThenByDescending(job => job.CreatedAt).FirstOrDefaultAsync(token);
+        var job = await db.MetadataAutofillJobs.AsNoTracking().Where(job => job.UserId == userId && job.RequestHash != Quiet).OrderByDescending(job => job.ActiveUserId != null).ThenByDescending(job => job.CreatedAt).FirstOrDefaultAsync(token);
         return job is null || job.Dismissed && job.ActiveUserId is null ? null : Snapshot(job, includeItems);
     }
     public async Task<MetadataAutofillJobDto?> GetAsync(int userId, Guid jobId, bool includeItems = true, CancellationToken token = default)
     {
-        var job = await db.MetadataAutofillJobs.AsNoTracking().SingleOrDefaultAsync(job => job.Id == jobId && job.UserId == userId, token);
+        var job = await db.MetadataAutofillJobs.AsNoTracking().SingleOrDefaultAsync(job => job.Id == jobId && job.UserId == userId && job.RequestHash != Quiet, token);
         return job is null ? null : Snapshot(job, includeItems);
     }
     public async Task<List<MetadataAutofillJobDto>> HistoryAsync(int userId, int skip = 0, int take = 10, CancellationToken token = default)
     {
-        var jobs = await db.MetadataAutofillJobs.AsNoTracking().Where(job => job.UserId == userId).OrderByDescending(job => job.CreatedAt).ThenByDescending(job => job.Id).Skip(Math.Clamp(skip, 0, 100000)).Take(Math.Clamp(take, 1, 20)).ToListAsync(token);
+        var jobs = await db.MetadataAutofillJobs.AsNoTracking().Where(job => job.UserId == userId && job.RequestHash != Quiet).OrderByDescending(job => job.CreatedAt).ThenByDescending(job => job.Id).Skip(Math.Clamp(skip, 0, 100000)).Take(Math.Clamp(take, 1, 20)).ToListAsync(token);
         return jobs.Select(job => Snapshot(job, false)).ToList();
     }
     public async Task<CatalogServiceResult<MetadataAutofillJobDto>> CancelAsync(int userId, Guid jobId, CancellationToken token = default)
@@ -244,7 +272,7 @@ public sealed class MetadataAutofillJobService(GamesDbContext db, IGameMetadataS
 
     private static GameMetadataLookupRequest LookupRequest(MetadataAutofillJob job) => new() { ReviewVersion = 2, Overwrite = job.Overwrite, BestMatch = true };
     private IQueryable<MetadataAutofillJob> Available(DateTime now) => db.MetadataAutofillJobs
-        .Where(job => job.ActiveUserId != null && (job.NextAttemptAt == null || job.NextAttemptAt <= now || job.CancelRequested) && (job.LeaseOwner == null || job.LeaseUntil <= now))
+        .Where(job => (job.ActiveUserId != null || job.RequestHash == Quiet && job.FinishedAt == null) && (job.NextAttemptAt == null || job.NextAttemptAt <= now || job.CancelRequested) && (job.LeaseOwner == null || job.LeaseUntil <= now))
         .OrderBy(job => job.UpdatedAt).ThenBy(job => job.CreatedAt);
 
     public async Task<bool> ProcessNextAsync(string workerId, CancellationToken token = default)
@@ -366,7 +394,7 @@ public sealed class MetadataAutofillJobService(GamesDbContext db, IGameMetadataS
                     await db.SaveChangesAsync(token);
                     await transaction.CommitAsync(token);
                     logger.LogDebug("Metadata job {JobId} checkpoint {Status}: {AppliedCount} fields changed; notices={NoticeCodes}", id, item.Status, item.AppliedFields.Count, string.Join(',', item.Notices));
-                    if (!job.ActiveUserId.HasValue)
+                    if (job.FinishedAt.HasValue)
                         logger.LogInformation("Metadata job {JobId} completed: {TotalCount} games, {UpdatedCount} updated, {ReviewCount} need review, {IncompleteCount} partial or failed",
                             id, items.Count, items.Count(value => value.Status == "updated"), items.Count(value => value.Status == "review"),
                             items.Count(value => value.Status is "partial" or "failed"));

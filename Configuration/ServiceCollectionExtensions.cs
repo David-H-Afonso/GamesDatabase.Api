@@ -189,7 +189,9 @@ public static class ServiceCollectionExtensions
             })
             .AddScheme<AuthenticationSchemeOptions, HouseholdAccessTokenHandler>(
                 HouseholdAccessTokenDefaults.AuthenticationScheme,
-                _ => { });
+                _ => { })
+            .AddScheme<AuthenticationSchemeOptions, CompanionAccessTokenHandler>(
+                CompanionAccessTokenHandler.SchemeName, _ => { });
 
         services.AddAuthorization();
 
@@ -358,6 +360,8 @@ public static class ServiceCollectionExtensions
         services.AddScoped<GamesDatabase.Api.Application.Services.Backup.GuardedImport>();
         services.AddScoped<IUserService, UserService>();
         services.AddScoped<IHouseholdIntegrationService, HouseholdIntegrationService>();
+        services.AddScoped<CompanionSessionService>();
+        services.AddScoped<CompanionGameService>();
         services.AddHttpClient();
         services.AddScoped<IZipExportService, ZipExportService>();
         services.AddExportMediaDownloads(configuration);
@@ -468,6 +472,9 @@ public static class ServiceCollectionExtensions
             options.AddPolicy("dealforge-browser", context => RateLimitPartition.GetFixedWindowLimiter(
                 context.Connection.RemoteIpAddress?.MapToIPv6().ToString() ?? "unknown-connection",
                 _ => new FixedWindowRateLimiterOptions { PermitLimit = 120, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+            options.AddPolicy("companion", context => RateLimitPartition.GetFixedWindowLimiter(
+                context.Connection.RemoteIpAddress?.MapToIPv6().ToString() ?? "unknown-connection",
+                _ => new FixedWindowRateLimiterOptions { PermitLimit = 60, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
         });
 
         return services;

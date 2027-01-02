@@ -105,10 +105,26 @@ else
     app.UseCors("AllowSpecificOrigins");
 }
 
+// Keep the unfinished Companion surface unavailable before authentication or model binding.
+app.Use(async (context, next) =>
+{
+    if (context.Request.Path.StartsWithSegments("/api/integrations/companion") &&
+        !CompanionFeature.IsEnabled(context.RequestServices.GetRequiredService<IConfiguration>()))
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        context.Response.StatusCode = StatusCodes.Status404NotFound;
+        return;
+    }
+    await next();
+});
+
+app.UseWhen(context => context.Request.Path.StartsWithSegments("/api/integrations/companion"),
+    branch => branch.UseRateLimiter());
 app.UseAuthentication();
 app.UseUserContext();
 app.UseAuthorization();
-app.UseRateLimiter();
+app.UseWhen(context => !context.Request.Path.StartsWithSegments("/api/integrations/companion"),
+    branch => branch.UseRateLimiter());
 
 // Health check endpoint
 app.MapGet("/health", () => Results.Ok(new
