@@ -76,15 +76,19 @@ export function prepareIndex(plan) {
   }
 }
 
-function checkRange(settings, from, to = 'HEAD') {
+/** allowRewrittenBase: after an intended force-push the old base is gone, so everything since the baseline is checked. */
+export function checkRange(settings, from, to = 'HEAD', { allowRewrittenBase = false } = {}) {
   const end = git(['rev-parse', '--verify', '--end-of-options', `${to}^{commit}`]);
   git(['merge-base', '--is-ancestor', settings.baselineCommit, end]);
   let start = settings.baselineCommit;
   if (from && !/^0+$/.test(from)) {
-    const possible = git(['rev-parse', '--verify', '--end-of-options', `${from}^{commit}`]);
-    try { git(['merge-base', '--is-ancestor', possible, end]); }
-    catch { throw new Error('The proposed range rewrites published history. Version validation requires a fast-forward range.'); }
-    try { git(['merge-base', '--is-ancestor', settings.baselineCommit, possible]); start = possible; } catch { /* Older public history is an explicit legacy baseline. */ }
+    let possible = null;
+    try { const base = git(['rev-parse', '--verify', '--end-of-options', `${from}^{commit}`]); git(['merge-base', '--is-ancestor', base, end]); possible = base; }
+    catch {
+      if (!allowRewrittenBase) throw new Error(`The base ${from} is missing or is not an ancestor of ${to}: the proposed range rewrites published history. Version validation requires a fast-forward range.`);
+      console.error(`${process.env.GITHUB_ACTIONS ? '::warning::' : ''}The previous commit ${from} is no longer in this history. Validating every commit since the baseline instead.`);
+    }
+    if (possible) try { git(['merge-base', '--is-ancestor', settings.baselineCommit, possible]); start = possible; } catch { /* Older public history is an explicit legacy baseline. */ }
   }
   const commits = git(['rev-list', '--first-parent', '--reverse', `${start}..${end}`]).split(/\r?\n/).filter(Boolean);
   const versions = new Set(), results = [];
@@ -155,7 +159,7 @@ export function main(args = process.argv.slice(2)) {
     console.log(JSON.stringify({ from: plan.from, version: plan.version, bump: plan.bump, files: plan.files, staged: false, committed: false }, null, 2));
     return;
   }
-  if (command === 'check' || command === 'check-range') { console.log(JSON.stringify({ checked: checkRange(config(false), option('--from'), option('--to')) }, null, 2)); return; }
+  if (command === 'check' || command === 'check-range') { console.log(JSON.stringify({ checked: checkRange(config(false), option('--from'), option('--to'), { allowRewrittenBase: args.includes('--allow-rewritten-base') }) }, null, 2)); return; }
   if (command === 'pre-push') {
     const settings = config(false), lines = readFileSync(0, 'utf8').trim().split(/\r?\n/).filter(Boolean);
     for (const line of lines) {

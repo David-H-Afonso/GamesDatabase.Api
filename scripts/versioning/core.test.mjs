@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { assertImmutableTagUpdate, assertPublicationContext, canonicalVersion, classifyMessage, locateJson, nextVersion, plannedVersion, parseVersion, rewriteTarget, validateConfig, verifyCommit } from './core.mjs';
+import { checkRange, git } from './cli.mjs';
 
 const json = { path: 'package.json', format: 'json', pointers: [['version']] };
 const lock = { path: 'package-lock.json', format: 'json', pointers: [['version'], ['packages', '', 'version']] };
@@ -104,6 +105,19 @@ test('CLI does not create commits, tags, pushes, rebases, resets, or broad git-a
   assert.doesNotMatch(code, /git\(\[\s*['"](?:commit|tag|push|rebase|reset|checkout|add)['"]/);
   assert.match(code, /update-index/);
   assert.match(code, /Refusing to amend/);
+});
+test('a base lost in a rewrite fails clearly, and with the explicit option validates everything since the baseline', t => {
+  const warning = t.mock.method(console, 'error', () => {});
+  const actual = JSON.parse(readFileSync(new URL('../../.versioning.json', import.meta.url), 'utf8'));
+  // A recent baseline keeps this quick; the rules are the same as with the real one.
+  const recent = { ...actual, baselineCommit: git(['rev-parse', 'HEAD~3']) };
+  // One base does not exist in the clone; the other exists but is not an ancestor of the target.
+  for (const [from, to, commits] of [['f'.repeat(40), 'HEAD', 3], ['HEAD', 'HEAD~1', 2]]) {
+    assert.throws(() => checkRange(recent, from, to), /rewrites published history/);
+    assert.equal(checkRange(recent, from, to, { allowRewrittenBase: true }).length, commits);
+  }
+  assert.equal(warning.mock.callCount(), 2);
+  assert.equal(checkRange(recent, 'HEAD~1', 'HEAD', { allowRewrittenBase: true }).length, 1);
 });
 test('planning is read-only against the actual repository and writes no version fields', () => {
   const root = fileURLToPath(new URL('../..', import.meta.url));

@@ -52,6 +52,10 @@ same explicit version is verified locally and by CI; old tags remain immutable.
 
 The pre-push hook checks every new first-parent commit after the baseline and verifies its increment and synchronized files. CI repeats the check so `--no-verify` cannot bypass the remote gate. It never amends, rebases, force-pushes, tags or publishes. A failed check blocks with diagnostics.
 
+If an intended force-push removed the previous commit, the push workflow passes
+`--allow-rewritten-base`: it warns and validates every commit since the baseline.
+Pull requests and the pre-push hook never accept a rewritten base.
+
 An explicitly requested amend is calculated from the original parent; commits already referenced by a tag or remote-tracking branch are refused. Do not use `git commit -C HEAD` as a new-commit shortcut (Git reports the same hook context as amend); use a normal message. Rebase/cherry-pick/merge workflows require revalidation; the supported initial workflow is the owner's direct, linear main/master work. Never rewrite public history to fix a number. Repairing an unpublished commit still requires explicit approval when an agent is operating.
 
 ## CI / release identity
