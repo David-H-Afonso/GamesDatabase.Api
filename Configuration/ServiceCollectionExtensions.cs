@@ -291,6 +291,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<ICatalogService, CatalogService>();
         services.AddScoped<IPlaylistService, PlaylistService>();
         services.AddScoped<ICollectionService, CollectionService>();
+        services.AddScoped<PlaySessionService>();
         services.AddScoped<IGameDiscoveryService, GameDiscoveryService>();
         services.AddScoped<IOnboardingService, OnboardingService>();
         services.AddScoped<IGameMetadataService, GameMetadataService>();
