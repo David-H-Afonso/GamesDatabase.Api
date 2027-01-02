@@ -72,6 +72,9 @@ upgrading.** [Deployment and recovery](DOCS/DEPLOYMENT.md) covers backups and ro
 | `STEAM_API_KEY` | Server-side key for Steam player features |
 | `GGDEALS_API_KEY` | Optional [gg.deals](https://gg.deals/api/) key; wishlist analyses then read the cheapest key prices in batches |
 | `STEAMGRIDDB_API_KEY` | Optional server-side artwork key; keyless console artwork sources also work |
+| `Sources__Directory` | Optional folder of server-side wishlist source modules; see [wishlist sources](DOCS/SOURCES.md) |
+| `Sources__TimeoutMilliseconds` | Optional per-module lookup deadline, 1-8000 ms (default 8000) |
+| `Wishlist__Links__AllowedSchemes__0` | Extra link schemes the web may show besides `https` (one per index) |
 | `HOUSEHOLD_REDIRECT_URIS` | Comma-separated list of exact Household callback URLs |
 | `HOUSEHOLD_CLIENT_ID` | Household client identifier, if overriding the default |
 
@@ -123,6 +126,7 @@ migrations and the versioning workflow.
 | [Account language](DOCS/ACCOUNT_LANGUAGE.md) | Admin defaults, user preferences and tutorial language |
 | [Collection API](DOCS/COLLECTION_EXPERIENCE.md) | Home, playlists, statistics and discovery |
 | [Metadata review](DOCS/METADATA_REVIEW.md) | Providers, signed proposals and persistent jobs |
+| [Wishlist sources](DOCS/SOURCES.md) | Module contract, link policy, configuration and example |
 | [Steam dates](DOCS/STEAM_DATES.md) | Suggested dates, timezones and field review |
 | [Deployment and recovery](DOCS/DEPLOYMENT.md) | Containers, upgrades, backups and rollback |
 

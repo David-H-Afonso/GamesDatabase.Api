@@ -75,6 +75,9 @@ de seguridad y la vuelta a una versión anterior.
 | `STEAM_API_KEY` | Clave del servidor para las funciones de jugador de Steam |
 | `GGDEALS_API_KEY` | Clave opcional de [gg.deals](https://gg.deals/api/); los análisis de la wishlist leen entonces por lotes las claves más baratas |
 | `STEAMGRIDDB_API_KEY` | Clave opcional de imágenes en el servidor; también hay fuentes para consolas sin clave |
+| `Sources__Directory` | Carpeta opcional de módulos de fuentes de la lista de deseos; ver [fuentes de la lista de deseos](DOCS/SOURCES.es.md) |
+| `Sources__TimeoutMilliseconds` | Plazo opcional por consulta de módulo, 1-8000 ms (8000 por defecto) |
+| `Wishlist__Links__AllowedSchemes__0` | Esquemas de enlace adicionales que la web puede mostrar además de `https` (uno por índice) |
 | `HOUSEHOLD_REDIRECT_URIS` | Callbacks exactos de Household, separados por comas |
 | `HOUSEHOLD_CLIENT_ID` | Identificador de Household, si se cambia el predeterminado |
 
@@ -126,6 +129,7 @@ comprobaciones, las migraciones y el flujo de versionado.
 | [Idioma de la cuenta](DOCS/ACCOUNT_LANGUAGE.es.md) | Asignación por el administrador, preferencias y tutorial |
 | [API de colección (en inglés)](DOCS/COLLECTION_EXPERIENCE.md) | Inicio, playlists, estadísticas y recomendaciones |
 | [Revisión de información](DOCS/METADATA_REVIEW.es.md) | Fuentes, propuestas firmadas y trabajos persistentes |
+| [Fuentes de la lista de deseos](DOCS/SOURCES.es.md) | Contrato de módulos, política de enlaces, configuración y ejemplo |
 | [Fechas de Steam](DOCS/STEAM_DATES.es.md) | Fechas sugeridas, zonas horarias y revisión por campo |
 | [Despliegue y recuperación](DOCS/DEPLOYMENT.es.md) | Contenedores, actualizaciones, copias de seguridad y vuelta atrás |
 
