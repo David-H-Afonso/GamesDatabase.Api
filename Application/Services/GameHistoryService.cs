@@ -42,7 +42,7 @@ public class GameHistoryService : IGameHistoryService
         await PersistEntriesAsync(entries);
     }
 
-    public async Task RecordBulkUpdatedAsync(IReadOnlyCollection<Game> before, System.Text.Json.JsonElement patch, int userId)
+    public async Task RecordBulkUpdatedAsync(IReadOnlyCollection<Game> before, System.Text.Json.JsonElement patch, int userId, IReadOnlyDictionary<int, string?>? comments = null)
     {
         // Names only: loading the platforms would bring every logo.
         var statuses = patch.TryGetProperty("statusId", out var status)
@@ -55,10 +55,18 @@ public class GameHistoryService : IGameHistoryService
         static int? Id(System.Text.Json.JsonElement value) => value.ValueKind == System.Text.Json.JsonValueKind.Number ? value.GetInt32() : null;
 
         await PersistEntriesAsync([.. before.SelectMany(game => BuildUpdatedEntries(
-            game, patch, userId,
+            game, comments is null ? patch : WithComment(patch, comments[game.Id]), userId,
             Name(statuses, game.StatusId), Name(statuses, Id(status)),
             Name(platforms, game.PlatformId), Name(platforms, Id(platform)),
             Name(played, game.PlayedStatusId), Name(played, Id(playedStatus))))]);
+    }
+
+    /// <summary>An appended comment ends up different in each game.</summary>
+    private static System.Text.Json.JsonElement WithComment(System.Text.Json.JsonElement patch, string? comment)
+    {
+        var copy = System.Text.Json.Nodes.JsonObject.Create(patch)!;
+        copy["comment"] = comment;
+        return System.Text.Json.JsonSerializer.SerializeToElement(copy);
     }
 
     public async Task RecordDeletedAsync(Game game, int userId)

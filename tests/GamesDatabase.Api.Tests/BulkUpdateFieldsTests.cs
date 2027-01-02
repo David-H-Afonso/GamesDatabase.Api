@@ -101,12 +101,36 @@ public sealed class BulkUpdateFieldsTests(GamesDatabaseApiFactory factory) : ICl
         Assert.Equal(second.Select(index => library.PeopleIds[index]), games[1].PlayWithIds.Order());
     }
 
+    [Fact]
+    public async Task A_comment_is_appended_replaced_or_cleared_and_each_game_keeps_its_own_history()
+    {
+        var library = await Create();
+        (await library.Client.PutAsJsonAsync($"/api/games/{library.GameIds[0]}", new { comment = "Mine" })).EnsureSuccessStatusCode();
+        async Task Patch(object body) => (await library.Client.PatchAsJsonAsync("/api/games/bulk", body)).EnsureSuccessStatusCode();
+
+        // The second save is the retry of an answer that was lost.
+        foreach (var _ in new[] { 1, 2 }) await Patch(new { gameIds = library.GameIds, comment = " Added ", commentMode = "append" });
+        Assert.Equal(["Mine\nAdded", "Added"], (await Read(library)).Select(game => game.Comment));
+        var history = (await History(library)).Where(entry => entry.Field == "Comment").ToList();
+        Assert.Equal(3, history.Count);
+        Assert.Contains(history, entry => entry.GameId == library.GameIds[0] && entry.OldValue == "Mine" && entry.NewValue == "Mine\nAdded");
+        Assert.Contains(history, entry => entry.GameId == library.GameIds[1] && entry.OldValue == null && entry.NewValue == "Added");
+
+        await Patch(new { gameIds = library.GameIds, comment = "Same" });
+        Assert.All(await Read(library), game => Assert.Equal("Same", game.Comment));
+        await Patch(new { gameIds = library.GameIds, clear = new[] { "comment" } });
+        Assert.All(await Read(library), game => Assert.Null(game.Comment));
+    }
+
     [Theory]
     [InlineData("""{"grade":101}""")]
     [InlineData("""{"finished":"04/03/2026"}""")]
     [InlineData("""{"developer":"   "}""")]
     [InlineData("""{"manualCompletion":"half"}""")]
     [InlineData("""{"playWithMode":"merge"}""")]
+    [InlineData("""{"comment":"  "}""")]
+    [InlineData("""{"comment":"Note","commentMode":"merge"}""")]
+    [InlineData("""{"comment":"Note","clear":["comment"]}""")]
     [InlineData("""{"clear":["statusId"]}""")]
     [InlineData("""{"grade":50,"clear":["grade"]}""")]
     public async Task A_rejected_value_changes_no_game(string fields)

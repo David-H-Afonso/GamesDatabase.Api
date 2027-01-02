@@ -705,12 +705,13 @@ Update a game (only if it belongs to the current user)
 Changes the same fields in several games of the user, in one transaction, and writes the
 history of each one. Body: `gameIds` plus any of `statusId`, `platformId`, `playedStatusId`,
 `isCheaperByKey`, `favorite`, `grade` (0-100), `started`, `finished`, `released`
-(`yyyy-MM-dd`), `developer`, `manualCompletion` (`none`, `completed`, `full`) and
+(`yyyy-MM-dd`), `developer`, `manualCompletion` (`none`, `completed`, `full`),
+`comment` with `commentMode` (`replace` by default, `append` below the existing one) and
 `playWithIds` with `playWithMode` (`replace` by default, `add`, `remove`).
 
 A missing or null value leaves the field as it is. To empty fields, list them in `clear`:
 `platformId`, `playedStatusId`, `playWithIds`, `isCheaperByKey`, `grade`, `started`,
-`finished`, `released`, `developer`. Setting and clearing the same field, or any invalid
+`finished`, `released`, `developer`, `comment`. Setting and clearing the same field, or any invalid
 value, answers 400 and changes no game. Response: `{ updatedCount, totalRequested }`.
 
 #### DELETE `/api/games/{id}`

@@ -685,7 +685,7 @@ public class GameService : IGameService
     };
 
     private static readonly string[] BulkClearable =
-        ["platformId", "playedStatusId", "playWithIds", "isCheaperByKey", "grade", "started", "finished", "released", "developer"];
+        ["platformId", "playedStatusId", "playWithIds", "isCheaperByKey", "grade", "started", "finished", "released", "developer", "comment"];
 
     /// <summary>The requested values by JSON name; a null value empties the field.</summary>
     private static (Dictionary<string, object?> Values, string? Error) ReadBulkValues(BulkUpdateGameDto bulk)
@@ -705,6 +705,7 @@ public class GameService : IGameService
         Set("released", bulk.Released);
         Set("developer", bulk.Developer?.Trim());
         Set("manualCompletion", bulk.ManualCompletion);
+        Set("comment", bulk.Comment?.Trim());
 
         if (bulk.Grade is < 0 or > 100) return (values, "Grade must be between 0 and 100.");
         foreach (var (field, date) in new[] { ("started", bulk.Started), ("finished", bulk.Finished), ("released", bulk.Released) })
@@ -712,6 +713,8 @@ public class GameService : IGameService
         if (bulk.Developer is not null && bulk.Developer.Trim().Length is 0 or > 150) return (values, "Developer must contain 1 to 150 characters.");
         if (bulk.ManualCompletion is not null && !ManualGameCompletion.IsValid(bulk.ManualCompletion))
             return (values, "manualCompletion must be none, completed or full.");
+        if (bulk.Comment is not null && string.IsNullOrWhiteSpace(bulk.Comment)) return (values, "Comment cannot be blank; use clear to empty it.");
+        if (bulk.CommentMode is not (null or "replace" or "append")) return (values, "commentMode must be replace or append.");
         if (bulk.PlayWithMode is not (null or "replace" or "add" or "remove")) return (values, "playWithMode must be replace, add or remove.");
 
         foreach (var field in (bulk.Clear ?? []).Distinct())
@@ -773,6 +776,7 @@ public class GameService : IGameService
             if (values.ContainsKey("started")) game.Started = bulkUpdate.Started;
             if (values.ContainsKey("released")) game.Released = bulkUpdate.Released;
             if (values.TryGetValue("developer", out var developer)) game.Developer = (string?)developer;
+            if (values.TryGetValue("comment", out var comment)) game.Comment = BulkComment(game.Comment, (string?)comment, bulkUpdate.CommentMode);
             if (values.ContainsKey("finished") && game.Finished != bulkUpdate.Finished)
             {
                 // A date chosen here belongs to the person, as in the single editor.
@@ -784,7 +788,8 @@ public class GameService : IGameService
         }
 
         if (_context.ChangeTracker.HasChanges()) await _context.SaveChangesAsync();
-        await _historyService.RecordBulkUpdatedAsync(before, JsonSerializer.SerializeToElement(values), userId);
+        await _historyService.RecordBulkUpdatedAsync(before, JsonSerializer.SerializeToElement(values), userId,
+            values.ContainsKey("comment") ? games.ToDictionary(game => game.Id, game => game.Comment) : null);
         await transaction.CommitAsync();
 
         return GameServiceResult<BulkUpdateResult>.Ok(new BulkUpdateResult
@@ -794,6 +799,14 @@ public class GameService : IGameService
             UpdatedCount = values.Count > 0 ? games.Count : 0,
             TotalRequested = bulkUpdate.GameIds.Length
         });
+    }
+
+    /// <summary>Appending a text that is already at the end changes nothing, so a repeated save does not write it twice.</summary>
+    private static string? BulkComment(string? current, string? text, string? mode)
+    {
+        if (mode != "append" || text is null || string.IsNullOrWhiteSpace(current)) return text;
+        var existing = current.TrimEnd();
+        return existing == text || existing.EndsWith("\n" + text, StringComparison.Ordinal) ? current : $"{existing}\n{text}";
     }
 
     private void ApplyBulkPlayWith(Game game, List<GamePlayWithMapping> current, int[] chosen, string? mode)

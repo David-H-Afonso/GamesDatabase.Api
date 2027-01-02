@@ -12,7 +12,7 @@ public interface IGameHistoryService
         string? oldPlatformName, string? newPlatformName,
         string? oldPlayedStatusName, string? newPlayedStatusName);
     /// <summary>One patch applied to several games. <paramref name="before"/> holds each game as it was.</summary>
-    Task RecordBulkUpdatedAsync(IReadOnlyCollection<Game> before, System.Text.Json.JsonElement patch, int userId);
+    Task RecordBulkUpdatedAsync(IReadOnlyCollection<Game> before, System.Text.Json.JsonElement patch, int userId, IReadOnlyDictionary<int, string?>? comments = null);
     Task RecordDeletedAsync(Game game, int userId);
     Task<PagedResult<GameHistoryEntryDto>> GetGameHistoryAsync(int userId, int gameId, int page, int pageSize);
     Task<PagedResult<GameHistoryEntryDto>> GetAllHistoryAsync(int userId, int page, int pageSize,

@@ -160,6 +160,9 @@ public class BulkUpdateGameDto
     public string? Released { get; set; }
     public string? Developer { get; set; }
     public string? ManualCompletion { get; set; }
+    public string? Comment { get; set; }
+    /// <summary>What to do with Comment: replace (default) or append below the existing one.</summary>
+    public string? CommentMode { get; set; }
     /// <summary>Fields to empty, by JSON name. A null or missing value above means "leave as it is".</summary>
     public string[]? Clear { get; set; }
 }
